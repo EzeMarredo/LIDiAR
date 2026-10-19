@@ -1,0 +1,20 @@
+<?xml version="1.0"?>
+<package format="3">
+  <name>caid_bringup</name>
+  <version>0.1.0</version>
+  <description>Launch y parametros del sistema completo</description>
+  <maintainer email="lidiar@caid.local">LIDiAR</maintainer>
+  <license>MIT</license>
+
+  <buildtool_depend>ament_cmake</buildtool_depend>
+  <exec_depend>caid_description</exec_depend>
+  <exec_depend>caid_camera</exec_depend>
+  <exec_depend>caid_perception</exec_depend>
+  <exec_depend>caid_navigation</exec_depend>
+  <exec_depend>caid_manipulation</exec_depend>
+  <exec_depend>caid_mission</exec_depend>
+
+  <export>
+    <build_type>ament_cmake</build_type>
+  </export>
+</package>

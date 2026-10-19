@@ -1,0 +1,19 @@
+<launch>
+  <let name="params" value="$(find-pkg-share caid_bringup)/config/caid_params.yaml"/>
+
+  <!-- micro-ROS agent (ESP32 principal) -->
+  <node pkg="micro_ros_agent" exec="micro_ros_agent" args="udp4 --port 8888" output="screen"/>
+
+  <!-- Modelo del robot / TF -->
+  <node pkg="robot_state_publisher" exec="robot_state_publisher">
+    <param name="robot_description"
+           value="$(command 'xacro $(find-pkg-share caid_description)/urdf/armadillo.urdf.xacro')"
+           type="str"/>
+  </node>
+
+  <node pkg="caid_camera"       exec="camera_node"       output="screen"><param from="$(var params)"/></node>
+  <node pkg="caid_perception"   exec="perception_node"   output="screen"><param from="$(var params)"/></node>
+  <node pkg="caid_navigation"   exec="navigation_node"   output="screen"><param from="$(var params)"/></node>
+  <node pkg="caid_manipulation" exec="manipulation_node" output="screen"><param from="$(var params)"/></node>
+  <node pkg="caid_mission"      exec="mission_node"      output="screen"><param from="$(var params)"/></node>
+</launch>
