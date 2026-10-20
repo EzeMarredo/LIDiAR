@@ -1,4 +1,217 @@
 <?xml version="1.0"?>
 <robot name="armadillo" xmlns:xacro="http://www.ros.org/wiki/xacro">
-  <link name="base_link"/>
+
+  <!-- ============ MEDIDAS (metros / radianes) ============ -->
+  <!-- Chasis -->
+  <xacro:property name="base_l" value="0.163"/>  <!-- de los STL del chasis -->
+  <xacro:property name="base_w" value="0.14"/>   <!-- TODO medir -->
+  <xacro:property name="base_h" value="0.056"/>  <!-- de los STL del chasis -->
+  <!-- Ruedas -->
+  <xacro:property name="wheel_r" value="0.033"/> <!-- TODO medir -->
+  <xacro:property name="wheel_w" value="0.026"/> <!-- TODO medir -->
+  <xacro:property name="wheel_x" value="0.055"/> <!-- TODO - centro chasis -> eje rueda (x) -->
+  <xacro:property name="wheel_y" value="0.085"/> <!-- TODO - centro chasis -> centro rueda (y) -->
+  <!-- Cámara -->
+  <xacro:property name="cam_x" value="0.07"/>    <!-- TODO -->
+  <xacro:property name="cam_z" value="0.11"/>    <!-- TODO - altura sobre base_link (IMPORTANTE) -->
+  <xacro:property name="cam_pitch" value="0.35"/><!-- TODO - inclinación, + = mira abajo (IMPORTANTE) -->
+  <!-- Brazo -->
+  <xacro:property name="arm_x" value="0.02"/>    <!-- TODO - posición base del brazo -->
+  <xacro:property name="l1" value="0.05"/>       <!-- TODO - base giratoria -> eje hombro -->
+  <xacro:property name="l2" value="0.08"/>       <!-- aprox. Brazo principal (eje a eje) -->
+  <xacro:property name="l3" value="0.115"/>      <!-- aprox. Brazo superior (eje a eje) -->
+  <xacro:property name="finger_l" value="0.06"/> <!-- de los STL de las garras -->
+
+  <!-- ============ MATERIALES ============ -->
+  <material name="gris"><color rgba="0.6 0.6 0.6 1"/></material>
+  <material name="negro"><color rgba="0.1 0.1 0.1 1"/></material>
+  <material name="azul"><color rgba="0.1 0.3 0.8 1"/></material>
+  <material name="naranja"><color rgba="1.0 0.5 0.0 1"/></material>
+
+  <!-- ============ BASE ============ -->
+  <link name="base_footprint"/>
+
+  <link name="base_link">
+    <visual>
+      <origin xyz="0 0 ${base_h/2}"/>
+      <geometry><box size="${base_l} ${base_w} ${base_h}"/></geometry>
+      <material name="gris"/>
+    </visual>
+    <collision>
+      <origin xyz="0 0 ${base_h/2}"/>
+      <geometry><box size="${base_l} ${base_w} ${base_h}"/></geometry>
+    </collision>
+  </link>
+
+  <joint name="base_joint" type="fixed">
+    <parent link="base_footprint"/>
+    <child link="base_link"/>
+    <origin xyz="0 0 ${wheel_r}"/>
+  </joint>
+
+  <!-- ============ RUEDAS 4WD ============ -->
+  <xacro:macro name="wheel" params="name x y">
+    <link name="${name}_wheel">
+      <visual>
+        <origin rpy="${pi/2} 0 0"/>
+        <geometry><cylinder radius="${wheel_r}" length="${wheel_w}"/></geometry>
+        <material name="negro"/>
+      </visual>
+      <collision>
+        <origin rpy="${pi/2} 0 0"/>
+        <geometry><cylinder radius="${wheel_r}" length="${wheel_w}"/></geometry>
+      </collision>
+    </link>
+    <joint name="${name}_wheel_joint" type="continuous">
+      <parent link="base_link"/>
+      <child link="${name}_wheel"/>
+      <origin xyz="${x} ${y} 0"/>
+      <axis xyz="0 1 0"/>
+    </joint>
+  </xacro:macro>
+
+  <xacro:wheel name="front_left"  x="${wheel_x}"  y="${wheel_y}"/>
+  <xacro:wheel name="front_right" x="${wheel_x}"  y="${-wheel_y}"/>
+  <xacro:wheel name="rear_left"   x="${-wheel_x}" y="${wheel_y}"/>
+  <xacro:wheel name="rear_right"  x="${-wheel_x}" y="${-wheel_y}"/>
+
+  <!-- ============ ULTRASÓNICOS HC-SR04 ============ -->
+  <xacro:macro name="ultrasonic" params="name x y yaw">
+    <link name="${name}_link">
+      <visual>
+        <geometry><box size="0.015 0.045 0.02"/></geometry>
+        <material name="azul"/>
+      </visual>
+    </link>
+    <joint name="${name}_joint" type="fixed">
+      <parent link="base_link"/>
+      <child link="${name}_link"/>
+      <origin xyz="${x} ${y} ${base_h/2}" rpy="0 0 ${yaw}"/>
+    </joint>
+  </xacro:macro>
+
+  <xacro:ultrasonic name="us_front" x="${base_l/2}" y="0"            yaw="0"/>
+  <xacro:ultrasonic name="us_left"  x="0"           y="${base_w/2}"  yaw="${pi/2}"/>
+  <xacro:ultrasonic name="us_right" x="0"           y="${-base_w/2}" yaw="${-pi/2}"/>
+
+  <!-- ============ CÁMARA ESP32-CAM ============ -->
+  <link name="camera_link">
+    <visual>
+      <geometry><box size="0.012 0.04 0.03"/></geometry>
+      <material name="negro"/>
+    </visual>
+  </link>
+  <joint name="camera_joint" type="fixed">
+    <parent link="base_link"/>
+    <child link="camera_link"/>
+    <origin xyz="${cam_x} 0 ${cam_z}" rpy="0 ${cam_pitch} 0"/>
+  </joint>
+
+  <!-- Frame óptico estilo OpenCV - z adelante, x derecha, y abajo -->
+  <link name="camera_optical_frame"/>
+  <joint name="camera_optical_joint" type="fixed">
+    <parent link="camera_link"/>
+    <child link="camera_optical_frame"/>
+    <origin rpy="${-pi/2} 0 ${-pi/2}"/>
+  </joint>
+
+  <!-- ============ BRAZO 3 GDL ============ -->
+  <!-- GDL 1 - base giratoria (yaw) -->
+  <link name="arm_base_link">
+    <visual>
+      <origin xyz="0 0 ${l1/2}"/>
+      <geometry><cylinder radius="0.036" length="${l1}"/></geometry>
+      <material name="naranja"/>
+    </visual>
+  </link>
+  <joint name="arm_base_joint" type="revolute">
+    <parent link="base_link"/>
+    <child link="arm_base_link"/>
+    <origin xyz="${arm_x} 0 ${base_h}"/>
+    <axis xyz="0 0 1"/>
+    <limit lower="${-pi/2}" upper="${pi/2}" effort="1.0" velocity="1.0"/>
+  </joint>
+
+  <!-- GDL 2 - hombro -->
+  <link name="arm_link_1">
+    <visual>
+      <origin xyz="0 0 ${l2/2}"/>
+      <geometry><box size="0.015 0.029 ${l2}"/></geometry>
+      <material name="naranja"/>
+    </visual>
+  </link>
+  <joint name="shoulder_joint" type="revolute">
+    <parent link="arm_base_link"/>
+    <child link="arm_link_1"/>
+    <origin xyz="0 0 ${l1}"/>
+    <axis xyz="0 1 0"/>
+    <limit lower="${-pi/2}" upper="${pi/2}" effort="1.0" velocity="1.0"/>
+  </joint>
+
+  <!-- GDL 3 - codo -->
+  <link name="arm_link_2">
+    <visual>
+      <origin xyz="0 0 ${l3/2}"/>
+      <geometry><box size="0.008 0.015 ${l3}"/></geometry>
+      <material name="naranja"/>
+    </visual>
+  </link>
+  <joint name="elbow_joint" type="revolute">
+    <parent link="arm_link_1"/>
+    <child link="arm_link_2"/>
+    <origin xyz="0 0 ${l2}"/>
+    <axis xyz="0 1 0"/>
+    <limit lower="${-pi/2}" upper="${pi/2}" effort="1.0" velocity="1.0"/>
+  </joint>
+
+  <!-- ============ PINZA ============ -->
+  <link name="gripper_base_link">
+    <visual>
+      <origin xyz="0 0 0.005"/>
+      <geometry><box size="0.025 0.054 0.01"/></geometry>
+      <material name="gris"/>
+    </visual>
+  </link>
+  <joint name="gripper_base_joint" type="fixed">
+    <parent link="arm_link_2"/>
+    <child link="gripper_base_link"/>
+    <origin xyz="0 0 ${l3}"/>
+  </joint>
+
+  <!-- Punto de agarre - útil para la IK -->
+  <link name="gripper_tcp"/>
+  <joint name="gripper_tcp_joint" type="fixed">
+    <parent link="gripper_base_link"/>
+    <child link="gripper_tcp"/>
+    <origin xyz="0 0 ${0.01 + finger_l*0.75}"/>
+  </joint>
+
+  <xacro:macro name="finger" params="side">
+    <link name="finger_${side}">
+      <visual>
+        <origin xyz="0 0 ${finger_l/2}"/>
+        <geometry><box size="0.014 0.005 ${finger_l}"/></geometry>
+        <material name="negro"/>
+      </visual>
+    </link>
+  </xacro:macro>
+  <xacro:finger side="left"/>
+  <xacro:finger side="right"/>
+
+  <joint name="gripper_joint" type="prismatic">
+    <parent link="gripper_base_link"/>
+    <child link="finger_left"/>
+    <origin xyz="0 0.005 0.01"/>
+    <axis xyz="0 1 0"/>
+    <limit lower="0" upper="0.02" effort="1.0" velocity="0.5"/>
+  </joint>
+  <joint name="gripper_mimic_joint" type="prismatic">
+    <parent link="gripper_base_link"/>
+    <child link="finger_right"/>
+    <origin xyz="0 -0.005 0.01"/>
+    <axis xyz="0 1 0"/>
+    <limit lower="-0.02" upper="0" effort="1.0" velocity="0.5"/>
+    <mimic joint="gripper_joint" multiplier="-1"/>
+  </joint>
+
 </robot>
