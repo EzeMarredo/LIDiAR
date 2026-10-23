@@ -1,0 +1,138 @@
+"""
+Proyección de un píxel al plano del piso (intersección rayo-plano).
+
+Modelo pinhole con distorsión:
+    1. (u, v) distorsionado  --undistortPoints-->  (x_n, y_n) normalizado
+    2. rayo en el frame óptico:   d_c = [x_n, y_n, 1]
+    3. rayo en el frame del piso: d_g = R_gc d_c,  origen c = t_gc
+    4. punto del rayo a altura z0: p = c + lambda d_g,  lambda = (z0 - c_z) / d_z
+
+Frames: el frame del piso ("ground") tiene z = 0 sobre el suelo (base_footprint
+en nuestro URDF). El frame óptico es el de OpenCV: z hacia adelante,
+x a la derecha, y hacia abajo (camera_optical_frame en el URDF).
+
+Este módulo no depende de ROS: recibe K, D y la transformación como arrays,
+así se puede testear con pytest.
+"""
+
+from dataclasses import dataclass
+from typing import Optional, Tuple
+
+import cv2
+import numpy as np
+
+
+@dataclass
+class GroundProjector:
+    """Proyecta píxeles al piso dada la calibración y la pose de la cámara."""
+
+    K: np.ndarray                 # 3x3
+    D: np.ndarray                 # (k1, k2, p1, p2, k3) u otro largo que acepte OpenCV
+    R_gc: np.ndarray              # 3x3, rotación cámara(óptico) -> piso
+    t_gc: np.ndarray              # 3,   posición de la cámara en el frame del piso
+    min_depression_deg: float = 3.0   # rayos casi horizontales no son confiables
+    max_range: float = 2.5            # m
+
+    def ray(self, u: float, v: float) -> np.ndarray:
+        """Dirección (no unitaria) del rayo del píxel, en el frame del piso."""
+        pts = np.array([[[u, v]]], np.float64)
+        xn, yn = cv2.undistortPoints(pts, self.K, self.D).reshape(2)
+        return self.R_gc @ np.array([xn, yn, 1.0])
+
+    def project(self, u: float, v: float, z0: float = 0.0) -> Optional[np.ndarray]:
+        """
+        Punto (x, y, z0) del piso que ve el píxel, o None si no es confiable.
+
+        Se rechaza si el rayo no baja (mira al horizonte o arriba), si baja
+        demasiado poco (el error crece como d^2 / h, ver marco teórico) o si
+        el punto queda más lejos que max_range.
+        """
+        d = self.ray(u, v)
+        c = self.t_gc
+        horiz = float(np.hypot(d[0], d[1]))
+        depression = np.degrees(np.arctan2(-d[2], horiz))
+        if depression < self.min_depression_deg:
+            return None
+        lam = (z0 - c[2]) / d[2]
+        if lam <= 0:
+            return None
+        p = c + lam * d
+        if np.hypot(p[0] - c[0], p[1] - c[1]) > self.max_range:
+            return None
+        return p
+
+    def nearest_visible(self, width: int, height: int) -> Optional[float]:
+        """
+        Distancia horizontal (m) al punto de piso más cercano que ve la cámara.
+
+        Es el centro de la última fila de la imagen. Todo lo que esté más cerca
+        cae en la zona ciega: si la pinza agarra ahí, el último tramo de la
+        aproximación se hace a ciegas con odometría.
+        """
+        p = self.project(width / 2.0, height - 1.0)
+        return None if p is None else float(np.hypot(p[0], p[1]))
+
+    def cube_center(self, u_bottom: float, v_bottom: float,
+                    cube_size: float = 0.02) -> Optional[np.ndarray]:
+        """
+        Centro de un cubo a partir del punto medio de su borde inferior.
+
+        El borde inferior visible es la arista delantera que toca el piso.
+        El centro está media arista más atrás, en la dirección horizontal
+        cámara -> punto, y a media altura.
+        """
+        p = self.project(u_bottom, v_bottom, 0.0)
+        if p is None:
+            return None
+        horiz = p[:2] - self.t_gc[:2]
+        n = np.linalg.norm(horiz)
+        if n < 1e-6:
+            return None
+        center = p.copy()
+        center[:2] += 0.5 * cube_size * horiz / n
+        center[2] = 0.5 * cube_size
+        return center
+
+    def metric_width(self, u_left: float, u_right: float, v: float,
+                     z0: float = 0.0) -> Optional[float]:
+        """Ancho real (m) de un segmento horizontal de la imagen apoyado en z0."""
+        a = self.project(u_left, v, z0)
+        b = self.project(u_right, v, z0)
+        if a is None or b is None:
+            return None
+        return float(np.linalg.norm(a[:2] - b[:2]))
+
+
+def quat_to_rot(qx: float, qy: float, qz: float, qw: float) -> np.ndarray:
+    """Cuaternión (x, y, z, w) -> matriz de rotación 3x3."""
+    n = qx * qx + qy * qy + qz * qz + qw * qw
+    if n < 1e-12:
+        return np.eye(3)
+    s = 2.0 / n
+    xx, yy, zz = qx * qx * s, qy * qy * s, qz * qz * s
+    xy, xz, yz = qx * qy * s, qx * qz * s, qy * qz * s
+    wx, wy, wz = qw * qx * s, qw * qy * s, qw * qz * s
+    return np.array([
+        [1 - (yy + zz), xy - wz, xz + wy],
+        [xy + wz, 1 - (xx + zz), yz - wx],
+        [xz - wy, yz + wx, 1 - (xx + yy)],
+    ])
+
+
+def camera_pose_from_urdf(cam_x: float, cam_z: float, pitch: float,
+                          base_height: float = 0.0) -> Tuple[np.ndarray, np.ndarray]:
+    """
+    Pose del frame óptico respecto del piso, con los mismos números del URDF.
+
+    Sirve para tests y para usar el proyector antes de tener TF andando.
+    camera_link: x adelante, y izquierda, z arriba, rotado 'pitch' en y
+    (pitch > 0 mira hacia abajo). camera_optical_frame = camera_link rotado
+    rpy(-pi/2, 0, -pi/2).
+    """
+    cp, sp = np.cos(pitch), np.sin(pitch)
+    R_link = np.array([[cp, 0, sp], [0, 1, 0], [-sp, 0, cp]])
+    # columnas = ejes ópticos (x der, y abajo, z adelante) en coords de camera_link
+    R_opt = np.array([[0, 0, 1], [-1, 0, 0], [0, -1, 0]], float)
+    R_gc = R_link @ R_opt
+    t_gc = np.array([cam_x, 0.0, base_height + cam_z])
+    return R_gc, t_gc

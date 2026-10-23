@@ -27,3 +27,48 @@ manipulation_node:
       roi: [100.0, 150.0, 220.0, 240.0]
       min_confidence: 0.5
     topics: {arm_command: /arm/command, arm_state: /arm/state, cube: /perception/cube}
+
+perception_node:
+  ros__parameters:
+    # ROS 2 es estricto con los tipos: enteros SIN punto, decimales CON punto.
+    colors: [red, green, blue]
+    # Cada color: grupos de 6 enteros [H_lo, S_lo, V_lo, H_hi, S_hi, V_hi].
+    # El rojo lleva dos grupos porque su matiz cruza H = 0.
+    # Valores de partida: se reemplazan con la salida de hsv_tuner en la pista.
+    hsv.red:   [0, 120, 70, 8, 255, 255, 172, 120, 70, 179, 255, 255]
+    hsv.green: [40, 80, 50, 85, 255, 255]
+    hsv.blue:  [95, 120, 50, 130, 255, 255]
+    blur_px: 3
+    ground_frame: base_footprint     # z = 0 es el piso
+    output_frame: base_link          # convención de caid_interfaces
+    publish_debug: true
+    topics.image: /camera/image_raw
+    topics.camera_info: /camera/camera_info
+    cube.min_area_px: 25
+    cube.max_area_px: 12000
+    cube.min_solidity: 0.85
+    cube.min_aspect: 0.5
+    cube.max_aspect: 2.0
+    cube.cube_size: 0.02
+    cube.metric_tol: 0.6
+    arrow.min_area_px: 120
+    arrow.min_solidity: 0.55
+    arrow.max_solidity: 0.92
+    arrow.min_body_px: 8.0           # cuerpo de 30 mm visible en >= 8 px (~1.8 m en VGA)
+    arrow.min_wing_ratio: 1.5
+    arrow.max_wing_ratio: 3.4
+    arrow.max_apex_offset: 0.35
+    tracker.window: 5                # n
+    tracker.min_hits: 3              # k: una flecha se confirma con 3 de 5 cuadros
+    tracker.gate_px: 60.0
+    deposit.enabled: true
+    deposit.min_area_px: 4000
+
+
+nav_decision_node:
+  ros__parameters:
+    segment_length: 0.30             # TODO medir en la pista (largo de un "segmento")
+    assoc_gate_fraction: 0.65        # ventana de asociación = 0.65 x segmento
+    min_arrow_confidence: 0.5
+    arrow_ignore_after_junction_s: 1.0
+    odom_frame: odom

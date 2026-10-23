@@ -1,0 +1,214 @@
+"""
+Tests de la lógica de percepción con imágenes sintéticas (sin ROS).
+
+Correr:  cd caid2026-LIDiAR_ws/src/caid_perception && python3 -m pytest test/test_perception.py -v
+"""
+
+import math
+
+from caid_perception.arrows import (analyze_arrow_contour, ArrowParams, BACK, detect_arrows,
+                                    direction_from_angle, FORWARD, LEFT, RIGHT)
+from caid_perception.colors import COLOR_BLUE, COLOR_RED, ColorClass, DEFAULT_COLORS
+from caid_perception.cubes import CubeParams, detect_cubes, pick_target
+from caid_perception.ground_projection import camera_pose_from_urdf, GroundProjector
+from caid_perception.tracking import ArrowTracker, TrackerParams
+import cv2
+import numpy as np
+import pytest
+
+# Cámara VGA típica de la OV2640 (~66 grados de campo horizontal)
+K = np.array([[490.0, 0, 320.0], [0, 490.0, 240.0], [0, 0, 1]])
+D = np.zeros(5)
+# mismos números que el URDF: cam_x 0.07, cam_z 0.11 sobre base_link, base_link a 0.033 del piso
+R_GC, T_GC = camera_pose_from_urdf(0.07, 0.11, 0.35, base_height=0.033)
+COLORS = [ColorClass(n, DEFAULT_COLORS[n]) for n in ('red', 'green', 'blue')]
+BGR = {'red': (30, 30, 200), 'green': (40, 170, 40), 'blue': (200, 60, 20)}
+
+
+def projector():
+    return GroundProjector(K, D, R_GC, T_GC)
+
+
+def world_to_pixel(pts_g):
+    """Proyecta puntos del frame del piso a la imagen (modelo pinhole)."""
+    R_cg = R_GC.T
+    pc = (R_cg @ (np.asarray(pts_g, float) - T_GC).T).T
+    uv = (K @ pc.T).T
+    return uv[:, :2] / uv[:, 2:3]
+
+
+def arrow_polygon_mm(body_len):
+    return np.array([(-15, 0), (15, 0), (15, body_len), (35, body_len), (0, body_len + 50),
+                     (-35, body_len), (-15, body_len)], float)
+
+
+def draw_arrow(img, body_len, px_per_mm, rot_deg, center, color):
+    P = arrow_polygon_mm(body_len)
+    P[:, 1] -= (body_len + 50) / 2
+    th = math.radians(rot_deg)
+    R = np.array([[math.cos(th), -math.sin(th)], [math.sin(th), math.cos(th)]])
+    Q = (P @ R.T) * px_per_mm
+    Q[:, 1] *= -1                       # en la imagen v crece hacia abajo
+    Q += np.array(center)
+    cv2.fillPoly(img, [np.round(Q).astype(np.int32)], color)
+
+
+# ------------------------------------------------------------------ proyección
+@pytest.mark.parametrize('x,y', [(0.20, 0.0), (0.35, 0.08), (0.6, -0.15), (1.0, 0.2)])
+def test_ground_projection_roundtrip(x, y):
+    u, v = world_to_pixel([[x, y, 0.0]])[0]
+    p = projector().project(u, v)
+    assert p is not None
+    assert abs(p[0] - x) < 1e-6 and abs(p[1] - y) < 1e-6
+
+
+def test_projection_rejects_horizon():
+    # un píxel bien arriba en la imagen mira por encima del horizonte
+    assert projector().project(320, 5) is None
+
+
+# ------------------------------------------------------------------ cubos
+def render_cube(img, x, y, size=0.02, color=(30, 30, 200)):
+    h = size / 2
+    corners = [(x + dx, y + dy, z) for dx in (-h, h) for dy in (-h, h) for z in (0, size)]
+    uv = world_to_pixel(corners)
+    hull = cv2.convexHull(np.round(uv).astype(np.int32))
+    cv2.fillConvexPoly(img, hull, color)
+
+
+@pytest.mark.parametrize('x,y', [(0.23, 0.0), (0.30, 0.05), (0.45, -0.08), (0.7, 0.1)])
+def test_cube_position(x, y):
+    img = np.full((480, 640, 3), 140, np.uint8)
+    render_cube(img, x, y)
+    hsv = cv2.cvtColor(img, cv2.COLOR_BGR2HSV)
+    cubes = detect_cubes(hsv, COLORS, CubeParams(), projector())
+    assert len(cubes) == 1
+    c = cubes[0]
+    assert c.color_id == COLOR_RED
+    assert c.position is not None
+    # error en el piso < 1 cm (solo hay error de rasterización)
+    assert np.hypot(c.position[0] - x, c.position[1] - y) < 0.01
+
+
+def test_blind_zone():
+    """
+    Con la pose PROVISORIA del URDF, el piso visible empieza a ~0.21 m.
+
+    Si al medir el robot real este número queda más lejos que el punto de
+    agarre de la pinza, el último tramo de la aproximación es a ciegas.
+    """
+    d = projector().nearest_visible(640, 480)
+    assert 0.19 < d < 0.23
+    img = np.full((480, 640, 3), 140, np.uint8)
+    render_cube(img, 0.15, 0.0)                      # dentro de la zona ciega
+    hsv = cv2.cvtColor(img, cv2.COLOR_BGR2HSV)
+    assert detect_cubes(hsv, COLORS, CubeParams(), projector()) == []
+
+
+def test_big_red_blob_is_not_a_cube():
+    # una mancha roja de 8 cm en el piso: el tamaño físico la descarta
+    img = np.full((480, 640, 3), 140, np.uint8)
+    render_cube(img, 0.35, 0.0, size=0.08)
+    hsv = cv2.cvtColor(img, cv2.COLOR_BGR2HSV)
+    assert detect_cubes(hsv, COLORS, CubeParams(), projector()) == []
+
+
+def test_pick_target_by_color_and_distance():
+    img = np.full((480, 640, 3), 140, np.uint8)
+    render_cube(img, 0.25, 0.06, color=BGR['red'])
+    render_cube(img, 0.40, -0.06, color=BGR['red'])
+    render_cube(img, 0.30, 0.0, color=BGR['blue'])
+    hsv = cv2.cvtColor(img, cv2.COLOR_BGR2HSV)
+    cubes = detect_cubes(hsv, COLORS, CubeParams(), projector())
+    assert len(cubes) == 3
+    red = pick_target(cubes, COLOR_RED)
+    assert abs(red.position[0] - 0.25) < 0.01        # el rojo más cercano
+    assert pick_target(cubes, COLOR_BLUE).color_id == COLOR_BLUE
+    assert pick_target(cubes, None).position[0] < 0.26
+
+
+# ------------------------------------------------------------------ flechas
+CASES = [(30, 1), (60, 2), (100, 3)]
+
+
+@pytest.mark.parametrize('body_len,klass', CASES)
+@pytest.mark.parametrize('rot', [-30, -15, 0, 15, 30, 90, -90, 180])
+@pytest.mark.parametrize('scale', [0.35, 0.5, 1.0, 2.0])
+def test_arrow_class_and_direction(body_len, klass, rot, scale):
+    m = np.zeros((480, 640), np.uint8)
+    draw_arrow(m, body_len, scale, rot, (320, 240), 255)
+    cs, _ = cv2.findContours(m, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_NONE)
+    sh = analyze_arrow_contour(max(cs, key=cv2.contourArea), ArrowParams())
+    assert sh is not None
+    assert sh.length_class == klass
+    assert direction_from_angle(sh.angle) == direction_from_angle(math.radians(90 + rot))
+
+
+@pytest.mark.parametrize('body_len,klass', CASES)
+@pytest.mark.parametrize('k', [0.08, 0.15])
+def test_arrow_under_perspective(body_len, klass, k):
+    """Pared vista en diagonal: homografía que comprime un lado de la imagen."""
+    m = np.zeros((480, 640), np.uint8)
+    draw_arrow(m, body_len, 1.0, 10, (320, 240), 255)
+    src = np.float32([[0, 0], [640, 0], [640, 480], [0, 480]])
+    dst = np.float32([[0, 0], [640, 480 * k], [640, 480 * (1 - k)], [0, 480]])
+    m = cv2.warpPerspective(m, cv2.getPerspectiveTransform(src, dst), (640, 480))
+    cs, _ = cv2.findContours(m, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_NONE)
+    sh = analyze_arrow_contour(max(cs, key=cv2.contourArea), ArrowParams())
+    assert sh is not None and sh.length_class == klass
+
+
+def test_far_arrow_is_discarded_not_misread():
+    m = np.zeros((480, 640), np.uint8)
+    draw_arrow(m, 100, 0.2, 15, (320, 240), 255)      # ~2.5 m: cuerpo de 6 px
+    cs, _ = cv2.findContours(m, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_NONE)
+    assert analyze_arrow_contour(max(cs, key=cv2.contourArea), ArrowParams()) is None
+
+
+def test_squares_and_blobs_are_not_arrows():
+    m = np.zeros((480, 640), np.uint8)
+    cv2.rectangle(m, (100, 100), (160, 160), 255, -1)
+    cv2.circle(m, (400, 200), 40, 255, -1)
+    cv2.fillPoly(m, [np.array([[300, 400], [360, 400], [330, 340]], np.int32)], 255)
+    cs, _ = cv2.findContours(m, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_NONE)
+    for c in cs:
+        assert analyze_arrow_contour(c, ArrowParams()) is None
+
+
+def test_detect_arrows_in_color_image():
+    img = np.full((480, 640, 3), 200, np.uint8)
+    draw_arrow(img, 60, 1.0, 90, (200, 240), BGR['green'])     # apunta a la izquierda
+    draw_arrow(img, 30, 1.0, -90, (460, 240), BGR['red'])      # apunta a la derecha
+    hsv = cv2.cvtColor(img, cv2.COLOR_BGR2HSV)
+    found = {a.color: a for a in detect_arrows(hsv, COLORS, ArrowParams())}
+    assert found['green'].direction == LEFT and found['green'].shape.length_class == 2
+    assert found['red'].direction == RIGHT and found['red'].shape.length_class == 1
+
+
+def test_direction_sectors():
+    assert direction_from_angle(math.radians(90 + 30)) == FORWARD
+    assert direction_from_angle(math.radians(180 - 30)) == LEFT
+    assert direction_from_angle(math.radians(-90 + 25)) == BACK
+    assert direction_from_angle(math.radians(29)) == RIGHT
+
+
+# ------------------------------------------------------------------ filtro temporal
+def _frame(with_arrow, body_len=60):
+    img = np.full((480, 640, 3), 200, np.uint8)
+    if with_arrow:
+        draw_arrow(img, body_len, 1.0, 90, (320, 240), BGR['blue'])
+    return detect_arrows(cv2.cvtColor(img, cv2.COLOR_BGR2HSV), COLORS, ArrowParams())
+
+
+def test_tracker_needs_k_of_n():
+    tr = ArrowTracker(TrackerParams(window=5, min_hits=3))
+    assert tr.update(_frame(True)) == []
+    assert tr.update(_frame(True)) == []
+    out = tr.update(_frame(True))
+    assert len(out) == 1 and out[0].direction == LEFT and out[0].length_class == 2
+
+
+def test_tracker_ignores_single_glitch():
+    tr = ArrowTracker(TrackerParams(window=5, min_hits=3))
+    outs = [tr.update(_frame(f)) for f in (True, False, False, True, False)]
+    assert all(o == [] for o in outs)

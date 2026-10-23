@@ -1,0 +1,68 @@
+# caid_perception
+
+Detecta **cubos**, **flechas** y **depósitos** en la imagen de la ESP32-CAM y publica qué son y dónde están. Visión clásica con OpenCV: no necesita dataset y se ajusta en minutos en la sede.
+
+El marco teórico completo (modelo de cámara, proyección al piso, por qué cada filtro) está en el doc del equipo "CAID 2026 — Percepción y decisión de navegación: marco teórico".
+
+## Archivos
+
+| Archivo | Qué hace | ¿Usa ROS? |
+|---|---|---|
+| `colors.py` | Máscaras HSV por color; el rojo es la unión de dos intervalos | No |
+| `ground_projection.py` | Píxel → punto del piso (intersección rayo-plano) | No |
+| `cubes.py` | Cubos: área, solidez, aspecto y **tamaño físico ~20 mm** | No |
+| `arrows.py` | Flechas: dirección y clase de largo, con geometría invariante afín | No |
+| `tracking.py` | Filtro temporal: una flecha se confirma con 3 de 5 cuadros | No |
+| `deposits.py` | Depósitos por color (versión provisoria) | No |
+| `perception_node.py` | Traduce todo lo anterior a topics ROS | Sí |
+| `tools/hsv_tuner.py` | Sliders para ajustar colores en la pista | No |
+| `tools/calibrate_camera.py` | Calibración de Zhang directo del stream | No |
+
+## Contrato con `caid_camera` (sección 5.4)
+
+Para que percepción funcione, el nodo de cámara tiene que publicar:
+
+| Topic | Tipo | Requisito |
+|---|---|---|
+| `/camera/image_raw` | `sensor_msgs/Image` | `bgr8` o `rgb8`; QoS *sensor data* (best effort) |
+| `/camera/camera_info` | `sensor_msgs/CameraInfo` | K y D de la calibración (el YAML que genera `calibrate_camera`) |
+| `header.frame_id` | — | **`camera_optical_frame`** (existe en el URDF) |
+| `header.stamp` | — | El instante de **captura**, no el de publicación |
+
+Sin `camera_info` (o con K en cero) el nodo funciona igual, pero publica `position_valid = false`.
+
+## Topics que publica
+
+| Topic | Tipo | Contenido |
+|---|---|---|
+| `/perception/cube` | `CubeDetection` | El cubo objetivo (color pedido por `/mission/target_color`, el más cercano). Siempre se publica; `found=false` si no hay |
+| `/perception/cubes` | `CubeDetectionArray` | Todos los cubos del cuadro |
+| `/perception/arrows` | `ArrowDetectionArray` | Solo flechas **confirmadas** por el filtro temporal |
+| `/perception/deposit` | `DepositDetection` | El depósito más grande visible |
+| `/perception/debug_image` | `sensor_msgs/Image` | Dibujo de las detecciones (solo si alguien lo mira) |
+
+## Cambios en `caid_interfaces` (solo agregados, no rompen nada)
+
+- `CubeDetection`: `color` + constantes `COLOR_*`.
+- `CubeDetectionArray`: nuevo.
+- `ArrowDetection`: `color`, `length_class` (1/2/3), `tip_fraction`.
+- `DepositDetection`: `deposit_id` (1/2/3) y `color`.
+- `srv/DecideJunction.srv`: nuevo, para navegación.
+
+`caid_manipulation` sigue funcionando igual: solo hay que recompilar.
+
+## Probar
+
+```bash
+cd caid2026-LIDiAR_ws
+colcon build --packages-select caid_interfaces caid_perception
+source install/setup.bash
+
+# tests de la lógica (imágenes sintéticas, sin cámara)
+colcon test --packages-select caid_perception && colcon test-result --verbose
+
+# nodo con los parámetros del equipo
+ros2 run caid_perception perception_node --ros-args \
+  --params-file install/caid_bringup/share/caid_bringup/config/caid_params.yaml
+ros2 run rqt_image_view rqt_image_view /perception/debug_image
+```
