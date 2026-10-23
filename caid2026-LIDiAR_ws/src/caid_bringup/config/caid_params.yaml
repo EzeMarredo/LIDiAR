@@ -8,9 +8,9 @@ manipulation_node:
       l2: 0.12
     elbow_up: true
     servo:
-      base:     {offset_deg: 90.0, sign: 1.0,  min_deg: 0.0, max_deg: 180.0}
-      shoulder: {offset_deg: 0.0,  sign: 1.0,  min_deg: 0.0, max_deg: 180.0}
-      elbow:    {offset_deg: 0.0, sign: -1.0, min_deg: 0.0, max_deg: 180.0}
+      base:     {offset_deg: 90.0, sign: 1.0,  min_deg: 0.0,  max_deg: 180.0}
+      shoulder: {offset_deg: 0.0,  sign: 1.0,  min_deg: 15.0, max_deg: 165.0}
+      elbow:    {offset_deg: 0.0,  sign: -1.0, min_deg: 15.0, max_deg: 165.0}
     gripper: {open_deg: 90.0, closed_deg: 30.0, time: 0.6}
     poses:
       home:  [90.0, 150.0, 30.0]

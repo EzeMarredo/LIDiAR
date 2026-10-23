@@ -1,4 +1,5 @@
-idf_component_register(
-    SRCS "main.c" "motors.c" "ultrasonic.c" "arm.c" "safety.c" "microros_app.c"
-    INCLUDE_DIRS "include"
-)
+  idf_component_register(
+      SRCS "main.c" "arm.c" "motor_driver.c"
+           "encoder.c" "ultrasonic.c" "safety.c"
+      INCLUDE_DIRS "include"
+  )
