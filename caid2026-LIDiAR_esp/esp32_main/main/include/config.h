@@ -23,7 +23,7 @@
 #define PIN_ENC_RIGHT       GPIO_NUM_21
 #define PIN_ENC_LEFT        GPIO_NUM_26
 #define ENC_PPR             20
-#define ENC_PERIOD_MS       1000    // bajar a 100-200 si se usa para medir giros
+#define ENC_PERIOD_MS       1000    // solo para /wheel_rpm; navegacion usa /wheel_ticks
 
 // ---------- Ultrasonicos HC-SR04 (ECHO con divisor a 3.3 V) ----------
 #define US_FRONT_TRIG       GPIO_NUM_4
@@ -47,4 +47,4 @@
 
 // ---------- Safety ----------
 #define CMD_TIMEOUT_MS      300
-#define FRONT_STOP_CM       15.0f
+#define FRONT_STOP_CM       5.0f    // laberinto de 32 cm: el robot llega a ~7 cm de la pared

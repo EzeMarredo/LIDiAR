@@ -11,6 +11,7 @@
 #include <uros_network_interfaces.h>
 #include <geometry_msgs/msg/twist.h>
 #include <std_msgs/msg/float32_multi_array.h>
+#include <std_msgs/msg/int32_multi_array.h>
 
 #include "config.h"
 #include "motor_driver.h"
@@ -36,17 +37,20 @@ static rcl_subscription_t sub_arm;
 static rcl_publisher_t    pub_ultra;
 static rcl_publisher_t    pub_rpm;
 static rcl_publisher_t    pub_arm_state;
+static rcl_publisher_t    pub_ticks;
 
 static geometry_msgs__msg__Twist        msg_cmd_vel;    // m/s, rad/s
 static std_msgs__msg__Float32MultiArray msg_arm;        // [base, hombro, codo, pinza] grados
 static std_msgs__msg__Float32MultiArray msg_arm_state;  // [base, hombro, codo, pinza] grados actuales
 static std_msgs__msg__Float32MultiArray msg_ultra;      // [front, left, right] m (-1 = sin respuesta)
 static std_msgs__msg__Float32MultiArray msg_rpm;        // [left, right] rpm
+static std_msgs__msg__Int32MultiArray   msg_ticks;      // [left, right] pulsos acumulados
 
-static float arm_buf[4];
-static float arm_state_buf[4];
-static float ultra_buf[3];
-static float rpm_buf[2];
+static float   arm_buf[4];
+static float   arm_state_buf[4];
+static float   ultra_buf[3];
+static float   rpm_buf[2];
+static int32_t ticks_buf[2];
 
 static inline float cm_to_m(float cm)
 {
@@ -83,6 +87,9 @@ static void timer_cb(rcl_timer_t *t, int64_t last)
     rpm_buf[0] = encoder_get_rpm_left();
     rpm_buf[1] = encoder_get_rpm_right();
     rcl_publish(&pub_rpm, &msg_rpm, NULL);
+
+    encoder_get_ticks(&ticks_buf[0], &ticks_buf[1]);
+    rcl_publish(&pub_ticks, &msg_ticks, NULL);
 
     arm_get_state(arm_state_buf);
     rcl_publish(&pub_arm_state, &msg_arm_state, NULL);
@@ -128,6 +135,8 @@ static void uros_task(void *arg)
         ROSIDL_GET_MSG_TYPE_SUPPORT(std_msgs, msg, Float32MultiArray), "ultrasonic"));
     RCCHECK(rclc_publisher_init_default(&pub_rpm, &node,
         ROSIDL_GET_MSG_TYPE_SUPPORT(std_msgs, msg, Float32MultiArray), "wheel_rpm"));
+    RCCHECK(rclc_publisher_init_default(&pub_ticks, &node,
+        ROSIDL_GET_MSG_TYPE_SUPPORT(std_msgs, msg, Int32MultiArray), "wheel_ticks"));
     RCCHECK(rclc_publisher_init_default(&pub_arm_state, &node,
         ROSIDL_GET_MSG_TYPE_SUPPORT(std_msgs, msg, Float32MultiArray), "arm/state"));
 
@@ -135,6 +144,9 @@ static void uros_task(void *arg)
     set_array(&msg_arm_state, arm_state_buf, 4, 4);
     set_array(&msg_ultra,     ultra_buf,     3, 3);
     set_array(&msg_rpm,       rpm_buf,       2, 2);
+    msg_ticks.data.data     = ticks_buf;
+    msg_ticks.data.capacity = 2;
+    msg_ticks.data.size     = 2;
 
     rcl_timer_t timer;
     RCCHECK(rclc_timer_init_default2(&timer, &support, RCL_MS_TO_NS(100), timer_cb, true));

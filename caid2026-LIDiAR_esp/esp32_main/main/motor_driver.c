@@ -6,6 +6,7 @@
 #define MOTOR_MODE     LEDC_HIGH_SPEED_MODE
 #define MOTOR_TIMER    LEDC_TIMER_0
 #define MOTOR_FREQ_HZ  500
+#define MOTOR_DEBUG    0     // 1: imprime duty y direccion en cada cmd_vel (pruebas sin motores)
 
 static const char *TAG = "motor";
 
@@ -72,8 +73,17 @@ static void set_wheel(motor_t *m, float speed_ms)
 
 void motors_set_twist(float v, float w)
 {
-    set_wheel(s_left,  v - w * WHEEL_BASE_M / 2.0f);
-    set_wheel(s_right, v + w * WHEEL_BASE_M / 2.0f);
+    float vl = v - w * WHEEL_BASE_M / 2.0f;
+    float vr = v + w * WHEEL_BASE_M / 2.0f;
+    set_wheel(s_left,  vl);
+    set_wheel(s_right, vr);
+
+#if MOTOR_DEBUG
+    ESP_LOGI(TAG, "v=%.2f w=%.2f -> L=%.2f m/s (duty %lu, dir %d)  R=%.2f m/s (duty %lu, dir %d)",
+             v, w,
+             vl, ledc_get_duty(MOTOR_MODE, s_left->channel),  gpio_get_level(s_left->pin_dir),
+             vr, ledc_get_duty(MOTOR_MODE, s_right->channel), gpio_get_level(s_right->pin_dir));
+#endif
 }
 
 void motors_stop(void)

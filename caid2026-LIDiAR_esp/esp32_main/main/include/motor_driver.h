@@ -16,7 +16,7 @@ typedef struct {
     gpio_num_t     pin_dir;
 } motor_t;
 
-void motors_init(motor_t *m1, motor_t *m2);
+void motors_init(motor_t *left, motor_t *right);
 void motor_set(motor_t *m, uint32_t duty, motor_dir_t dir);
 void motors_set_twist(float v, float w);
 void motors_stop(void);

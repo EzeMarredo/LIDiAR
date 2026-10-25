@@ -10,8 +10,10 @@
 
 static const char *TAG = "encoder";
 
-static volatile uint32_t count_right = 0;
+static volatile uint32_t count_right = 0;    // pulsos del periodo actual (para RPM)
 static volatile uint32_t count_left  = 0;
+static volatile int32_t  total_right = 0;    // pulsos acumulados (para navegacion)
+static volatile int32_t  total_left  = 0;
 static volatile float    rpm_right   = 0.0f;
 static volatile float    rpm_left    = 0.0f;
 static portMUX_TYPE      s_mux       = portMUX_INITIALIZER_UNLOCKED;
@@ -20,6 +22,7 @@ static void IRAM_ATTR isr_right(void *arg)
 {
     portENTER_CRITICAL_ISR(&s_mux);
     count_right++;
+    total_right++;
     portEXIT_CRITICAL_ISR(&s_mux);
 }
 
@@ -27,6 +30,7 @@ static void IRAM_ATTR isr_left(void *arg)
 {
     portENTER_CRITICAL_ISR(&s_mux);
     count_left++;
+    total_left++;
     portEXIT_CRITICAL_ISR(&s_mux);
 }
 
@@ -73,3 +77,11 @@ void encoders_init(void)
 
 float encoder_get_rpm_right(void) { return rpm_right; }
 float encoder_get_rpm_left(void)  { return rpm_left;  }
+
+void encoder_get_ticks(int32_t *left, int32_t *right)
+{
+    portENTER_CRITICAL(&s_mux);
+    *left  = total_left;
+    *right = total_right;
+    portEXIT_CRITICAL(&s_mux);
+}

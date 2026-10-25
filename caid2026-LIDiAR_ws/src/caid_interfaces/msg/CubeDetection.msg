@@ -1,8 +1,9 @@
-# Detección del cubo rojo objetivo.
+# Detección de un cubo (rojo, verde o azul). Se publica un mensaje por cubo visto.
 # header.frame_id: frame de 'position' (normalmente base_link)
 std_msgs/Header header
 
 bool found                      # false si no hay cubo en la imagen
+string color                    # "red" | "green" | "blue"
 
 # Bounding box en la imagen (píxeles)
 int32 u                         # esquina superior izquierda
