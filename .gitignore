@@ -8,7 +8,6 @@ caid2026-LIDiAR_esp/*/build/
 caid2026-LIDiAR_esp/*/sdkconfig
 caid2026-LIDiAR_esp/*/sdkconfig.old
 caid2026-LIDiAR_esp/*/managed_components/
-caid2026-LIDiAR_esp/*/dependencies.lock
 caid2026-LIDiAR_esp/*/components/micro_ros_espidf_component/
 
 # ================= Python =================
