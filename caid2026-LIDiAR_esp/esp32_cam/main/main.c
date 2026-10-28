@@ -29,10 +29,17 @@
 #include "esp_timer.h"
 
 // ======================= CONFIG =======================
-// OJO: el dia de la competencia la red es el router propio del equipo (sin
-// Internet). Cambiar SSID/clave aca y reservar la IP de la camara en el DHCP.
+// Red WiFi. Para usar otra red (la de tu casa, el router de la competencia)
+// sin tocar este archivo ni subir claves a git, crear main/wifi_secrets.h con:
+//     #define WIFI_SSID     "MiRed"
+//     #define WIFI_PASSWORD "MiClave"
+// Ese archivo esta en .gitignore. Si no existe, se usa la red de la Fundacion.
+#if __has_include("wifi_secrets.h")
+#include "wifi_secrets.h"
+#else
 #define WIFI_SSID     "Ingenieria"
 #define WIFI_PASSWORD "!fund4cion."
+#endif
 
 // Orientacion de la imagen segun como quedo montada la camara.
 // Verificar con una flecha: una flecha que apunta a la IZQUIERDA del robot
@@ -328,6 +335,9 @@ static void start_server(void)
     httpd_config_t config = HTTPD_DEFAULT_CONFIG();
     config.stack_size = 8192;
     config.lru_purge_enable = true;
+    // Cada servidor reserva sockets de lwIP; con los dos servidores en 7 (el
+    // valor por defecto) se pasa del limite y aparece "error in accept (23)".
+    config.max_open_sockets = 4;
 
     httpd_uri_t index_uri = {.uri = "/", .method = HTTP_GET, .handler = index_handler};
     httpd_uri_t capture_uri = {.uri = "/capture", .method = HTTP_GET, .handler = capture_handler};
@@ -351,6 +361,9 @@ static void start_server(void)
     // Servidor 2 (puerto 81): solo el stream, para que no bloquee al primero
     config.server_port = 81;
     config.ctrl_port += 1; // cada servidor necesita su propio puerto de control interno
+    // El handler del stream es un bucle: atiende UN cliente a la vez. Mas
+    // conexiones solo ocuparian sockets esperando.
+    config.max_open_sockets = 2;
     httpd_handle_t stream_server = NULL;
     if (httpd_start(&stream_server, &config) == ESP_OK)
     {

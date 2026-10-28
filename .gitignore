@@ -26,3 +26,6 @@ bags/
 datasets/
 *.db3
 *.mcap
+
+# Credenciales WiFi locales de la ESP32-CAM (cada uno la suya)
+caid2026-LIDiAR_esp/esp32_cam/main/wifi_secrets.h

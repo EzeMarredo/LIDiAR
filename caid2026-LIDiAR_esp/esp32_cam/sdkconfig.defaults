@@ -9,3 +9,7 @@ CONFIG_PARTITION_TABLE_SINGLE_APP_LARGE=y
 CONFIG_SPIRAM=y
 
 CONFIG_ESP_DEFAULT_CPU_FREQ_MHZ_240=y
+
+# Sockets de lwIP: dos servidores HTTP (control :80 y stream :81). El valor por
+# defecto (10) queda justo; 16 deja margen.
+CONFIG_LWIP_MAX_SOCKETS=16

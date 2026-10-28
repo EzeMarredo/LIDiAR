@@ -67,7 +67,7 @@ class CameraNode(Node):
         self.pub_info = self.create_publisher(CameraInfo, '/camera/camera_info',
                                               qos_profile_sensor_data)
 
-        self._apply_sensor_settings([n for n in names if n], values)
+        self._apply_sensor_settings(names, values)
 
         self.reader = MjpegReader(self.url, logger=self.get_logger())
         self.reader.start()
@@ -83,6 +83,8 @@ class CameraNode(Node):
             self.get_logger().error('sensor.names y sensor.values tienen distinto largo')
             return
         for name, val in zip(names, values):
+            if not name:
+                continue              # valor por defecto (['']): no hay ajustes que mandar
             q = urllib.parse.urlencode({'var': name, 'val': int(val)})
             try:
                 with urllib.request.urlopen(f'{self.control_url}/control?{q}', timeout=2.0) as r:
