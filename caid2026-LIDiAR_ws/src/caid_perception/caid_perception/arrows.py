@@ -37,6 +37,7 @@ import numpy as np
 # ArrowDetection.*
 FORWARD, LEFT, RIGHT, BACK, UNKNOWN = 0, 1, 2, 3, 255
 
+LENGTH_UNKNOWN = 0                     # ArrowDetection.LENGTH_UNKNOWN
 TIP_LEN_MM = 50.0
 BODY_LEN_MM = {1: 30.0, 2: 60.0, 3: 100.0}
 TIP_FRACTION = {k: TIP_LEN_MM / (TIP_LEN_MM + v) for k, v in BODY_LEN_MM.items()}
@@ -59,13 +60,18 @@ class ArrowParams:
     tail_percentile: float = 2.0         # robustez a píxeles sueltos en el borde de la cola
     open_px: int = 3
     close_px: int = 5
+    # El reglamento original codificaba "segmentos que siguen" en el largo del cuerpo
+    # (30/60/100 mm). En la pista real (29/10) las flechas miden 30x60 de cuerpo y
+    # algunas pueden ser más largas, sin significado confirmado. Con False el largo
+    # no se clasifica (LENGTH_UNKNOWN = 0) y NO penaliza la confianza.
+    use_length_class: bool = False
 
 
 @dataclass
 class ArrowShape:
     angle: float                 # rad, sentido cola->punta; 0 = derecha, +pi/2 = arriba
     tip_fraction: float
-    length_class: int            # 1, 2, 3
+    length_class: int            # 1, 2, 3 (0 = sin clasificar)
     class_conf: float            # 0-1, margen respecto de la frontera entre clases
     wing_ratio: float
     apex_offset: float
@@ -202,7 +208,10 @@ def analyze_arrow_contour(cnt: np.ndarray, p: ArrowParams) -> Optional[ArrowShap
         return None
 
     tip_frac = 1.0 / (1.0 - h['b_tail'])
-    k, conf = classify_fraction(tip_frac)
+    if p.use_length_class:
+        k, conf = classify_fraction(tip_frac)
+    else:
+        k, conf = LENGTH_UNKNOWN, 1.0
     ax = apex - m
     angle = math.atan2(-ax[1], ax[0])       # v de la imagen crece hacia abajo
     return ArrowShape(angle=angle, tip_fraction=tip_frac, length_class=k,

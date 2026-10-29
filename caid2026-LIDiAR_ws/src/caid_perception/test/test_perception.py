@@ -138,7 +138,7 @@ def test_arrow_class_and_direction(body_len, klass, rot, scale):
     m = np.zeros((480, 640), np.uint8)
     draw_arrow(m, body_len, scale, rot, (320, 240), 255)
     cs, _ = cv2.findContours(m, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_NONE)
-    sh = analyze_arrow_contour(max(cs, key=cv2.contourArea), ArrowParams())
+    sh = analyze_arrow_contour(max(cs, key=cv2.contourArea), ArrowParams(use_length_class=True))
     assert sh is not None
     assert sh.length_class == klass
     assert direction_from_angle(sh.angle) == direction_from_angle(math.radians(90 + rot))
@@ -154,7 +154,7 @@ def test_arrow_under_perspective(body_len, klass, k):
     dst = np.float32([[0, 0], [640, 480 * k], [640, 480 * (1 - k)], [0, 480]])
     m = cv2.warpPerspective(m, cv2.getPerspectiveTransform(src, dst), (640, 480))
     cs, _ = cv2.findContours(m, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_NONE)
-    sh = analyze_arrow_contour(max(cs, key=cv2.contourArea), ArrowParams())
+    sh = analyze_arrow_contour(max(cs, key=cv2.contourArea), ArrowParams(use_length_class=True))
     assert sh is not None and sh.length_class == klass
 
 
@@ -180,9 +180,30 @@ def test_detect_arrows_in_color_image():
     draw_arrow(img, 60, 1.0, 90, (200, 240), BGR['green'])     # apunta a la izquierda
     draw_arrow(img, 30, 1.0, -90, (460, 240), BGR['red'])      # apunta a la derecha
     hsv = cv2.cvtColor(img, cv2.COLOR_BGR2HSV)
-    found = {a.color: a for a in detect_arrows(hsv, COLORS, ArrowParams())}
+    found = {a.color: a for a in detect_arrows(hsv, COLORS, ArrowParams(use_length_class=True))}
     assert found['green'].direction == LEFT and found['green'].shape.length_class == 2
     assert found['red'].direction == RIGHT and found['red'].shape.length_class == 1
+
+
+# Flechas de la pista real (medidas del 29/10): cuerpo 30 x 60 mm, punta 70 x 50 mm.
+# Pueden ser más alargadas, nunca más cortas. Por defecto no se clasifica el largo.
+@pytest.mark.parametrize('body_len', [60, 80, 100, 130, 160])
+@pytest.mark.parametrize('rot', [-25, 0, 25, 90, -90, 180])
+@pytest.mark.parametrize('dist', [0.3, 0.6, 1.0])
+def test_track_arrows_direction_without_length_class(body_len, rot, dist):
+    img = np.full((480, 640, 3), 200, np.uint8)
+    draw_arrow(img, body_len, 751e-3 / dist, rot, (320, 240), BGR['red'])   # fx = 751 (OV3660)
+    found = detect_arrows(cv2.cvtColor(img, cv2.COLOR_BGR2HSV), COLORS, ArrowParams())
+    if (body_len + 50) * 751e-3 / dist > 470:
+        # no entra en la imagen (FOV vertical ~36 grados): cortada no se lee,
+        # pero nunca se lee mal
+        assert all(a.direction == direction_from_angle(math.radians(90 + rot)) for a in found)
+        return
+    assert len(found) == 1
+    a = found[0]
+    assert a.direction == direction_from_angle(math.radians(90 + rot))
+    assert a.shape.length_class == 0                 # LENGTH_UNKNOWN
+    assert a.confidence > 0.6                        # el largo ya no la penaliza
 
 
 def test_direction_sectors():
@@ -205,7 +226,7 @@ def test_tracker_needs_k_of_n():
     assert tr.update(_frame(True)) == []
     assert tr.update(_frame(True)) == []
     out = tr.update(_frame(True))
-    assert len(out) == 1 and out[0].direction == LEFT and out[0].length_class == 2
+    assert len(out) == 1 and out[0].direction == LEFT and out[0].length_class == 0
 
 
 def test_tracker_ignores_single_glitch():

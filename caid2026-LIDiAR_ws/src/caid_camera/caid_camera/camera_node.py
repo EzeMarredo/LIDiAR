@@ -17,11 +17,13 @@ Al conectarse (y en cada reconexión), aplica a la cámara los ajustes de
 configuración vive en caid_params.yaml y no hace falta re-flashear.
 """
 
+import os
 import threading
 import time
 import urllib.parse
 import urllib.request
 
+from ament_index_python.packages import get_package_share_directory
 from caid_camera.calib_io import Calibration, load_calibration, scaled
 from caid_camera.mjpeg import MjpegReader
 import cv2
@@ -35,6 +37,20 @@ from rclpy.time import Time
 from sensor_msgs.msg import CameraInfo, CompressedImage, Image
 
 
+def resolve_path(path: str) -> str:
+    """
+    Resuelve 'package://<paquete>/<ruta>' a la carpeta share del paquete.
+
+    Así el YAML del repo no tiene rutas de una PC en particular (/home/...).
+    También acepta '~' y rutas absolutas comunes.
+    """
+    prefix = 'package://'
+    if path.startswith(prefix):
+        pkg, _, rel = path[len(prefix):].partition('/')
+        return os.path.join(get_package_share_directory(pkg), rel)
+    return os.path.expanduser(path)
+
+
 class CameraNode(Node):
 
     def __init__(self):
@@ -42,7 +58,7 @@ class CameraNode(Node):
         self.url = self.declare_parameter('url', 'http://172.16.0.113:81/stream').value
         self.control_url = self.declare_parameter('control_url', 'http://172.16.0.113').value
         self.frame_id = self.declare_parameter('frame_id', 'camera_optical_frame').value
-        calib_file = self.declare_parameter('camera_info_file', '').value
+        calib_file = resolve_path(self.declare_parameter('camera_info_file', '').value)
         self.latency = float(self.declare_parameter('latency_s', 0.0).value)
         self.pub_compressed = bool(self.declare_parameter('publish_compressed', True).value)
         names = list(self.declare_parameter('sensor.names', ['']).value)
