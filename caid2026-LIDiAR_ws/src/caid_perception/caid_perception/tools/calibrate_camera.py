@@ -21,6 +21,9 @@ Uso:
 --save-dir:      carpeta donde se guarda cada vista capturada (PNG, sin pérdida)
 --images:        carpeta con fotos ya guardadas: calibra directo, sin ventana
 
+--fix-k3:        fija k3 = 0 (recomendado con lente normal y tablero chico)
+--zero-tangent:  fija p1 = p2 = 0
+
 Teclas: c = capturar vista (solo si se ve el tablero), k = calibrar, q = salir.
 Capturar 15-25 vistas: cerca y lejos, inclinado en los dos ejes, y con el
 tablero en las esquinas de la imagen (ahí es donde más pesa la distorsión).
@@ -51,7 +54,17 @@ def write_yaml(path, name, w, h, K, D, rms):
 
 
 def calibrate(obj_pts, img_pts, size, names, args):
-    rms, K, D, rvecs, tvecs = cv2.calibrateCamera(obj_pts, img_pts, size, None, None)
+    flags = 0
+    if args.fix_k3:
+        flags |= cv2.CALIB_FIX_K3
+    if args.zero_tangent:
+        flags |= cv2.CALIB_ZERO_TANGENT_DIST
+    rms, K, D, rvecs, tvecs = cv2.calibrateCamera(obj_pts, img_pts, size, None, None,
+                                                  flags=flags)
+    D = np.zeros(5) if D is None else np.ravel(D)
+    k3 = 'fijo en 0' if args.fix_k3 else 'libre'
+    tang = 'en 0' if args.zero_tangent else 'libre'
+    print(f'modelo: k3 {k3}, tangencial {tang}')
     # error por vista: sirve para detectar y descartar vistas malas
     print(f'RMS = {rms:.3f} px   (bueno: < 0.5; aceptable: < 1.0)')
     print('error por vista (px):')
@@ -84,6 +97,10 @@ def main():
     ap.add_argument('--square', type=float, default=0.025)
     ap.add_argument('--out', default='esp32cam.yaml')
     ap.add_argument('--name', default='esp32cam')
+    # Con lentes de campo normal (< ~90 grados) y pocas esquinas por vista, k3 suele
+    # quedar mal condicionado y "explota" en los bordes: conviene fijarlo en 0.
+    ap.add_argument('--fix-k3', action='store_true')
+    ap.add_argument('--zero-tangent', action='store_true')
     args, _ = ap.parse_known_args()
 
     pattern = (args.cols, args.rows)

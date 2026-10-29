@@ -11,7 +11,8 @@ Contrato con caid_perception (ver README_perception.md):
     header.frame_id = camera_optical_frame
     header.stamp    = instante de llegada - latencia estimada (parámetro)
 
-Al arrancar, aplica a la cámara los ajustes de 'sensor.names' / 'sensor.values'
+Al conectarse (y en cada reconexión), aplica a la cámara los ajustes de
+'sensor.names' / 'sensor.values'
 (exposición, balance de blancos, orientación) por HTTP en /control. Así toda la
 configuración vive en caid_params.yaml y no hace falta re-flashear.
 """
@@ -67,9 +68,13 @@ class CameraNode(Node):
         self.pub_info = self.create_publisher(CameraInfo, '/camera/camera_info',
                                               qos_profile_sensor_data)
 
-        self._apply_sensor_settings(names, values)
-
-        self.reader = MjpegReader(self.url, logger=self.get_logger())
+        # Los ajustes (orientación, exposición...) viven en la RAM del sensor: si la
+        # ESP32-CAM se reinicia (brownout, corte) vuelven a los valores del firmware.
+        # Por eso se reaplican en CADA conexión al stream, no solo al arrancar el nodo.
+        # Con la orientación es crítico: una imagen espejada invierte las flechas.
+        self.reader = MjpegReader(
+            self.url, logger=self.get_logger(),
+            on_connect=lambda: self._apply_sensor_settings(names, values))
         self.reader.start()
         self._running = True
         self._worker = threading.Thread(target=self._loop, daemon=True)

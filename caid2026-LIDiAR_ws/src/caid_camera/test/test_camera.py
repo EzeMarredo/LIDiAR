@@ -76,6 +76,33 @@ def test_reader_reconnects_after_server_restart():
             s.shutdown()
 
 
+def test_on_connect_runs_on_every_reconnect():
+    # si la cámara se reinicia pierde vflip/hmirror: hay que reaplicarlos al reconectar
+    cport, sport = _free_port(), _free_port()
+    state, servers = serve([_frame(100)], cport, sport, fps=30.0)
+    calls = []
+    r = MjpegReader(f'http://127.0.0.1:{sport}/stream', timeout=1.0,
+                    on_connect=lambda: calls.append(time.time()))
+    r.start()
+    try:
+        jpg, _, seq = r.wait_frame(0, timeout=3.0)
+        assert jpg is not None and len(calls) == 1
+        state['stop'] = True
+        for s in servers:
+            s.shutdown()
+            s.server_close()
+        time.sleep(1.5)
+        _, servers = serve([_frame(200)], cport, sport, fps=30.0)
+        t0 = time.time()
+        while len(calls) < 2 and time.time() - t0 < 10.0:
+            time.sleep(0.1)
+        assert len(calls) == 2
+    finally:
+        r.stop()
+        for s in servers:
+            s.shutdown()
+
+
 def test_control_endpoint():
     import urllib.request
     cport, sport = _free_port(), _free_port()

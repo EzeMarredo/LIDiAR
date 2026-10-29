@@ -26,12 +26,15 @@ EOI = b'\xff\xd9'
 class MjpegReader:
 
     def __init__(self, url: str, timeout: float = 3.0, chunk: int = 4096,
-                 max_buffer: int = 2_000_000, logger=None):
+                 max_buffer: int = 2_000_000, logger=None, on_connect=None):
         self.url = url
         self.timeout = timeout
         self.chunk = chunk
         self.max_buffer = max_buffer
         self.log = logger
+        # se llama en cada (re)conexión, antes de leer cuadros: sirve para volver
+        # a aplicar los ajustes del sensor si la cámara se reinició
+        self.on_connect = on_connect
         self._lock = threading.Lock()
         self._new = threading.Condition(self._lock)
         self._frame: Optional[bytes] = None
@@ -81,6 +84,12 @@ class MjpegReader:
                     backoff = 0.5
                     if self.log:
                         self.log.info(f'conectado a {self.url}')
+                    if self.on_connect:
+                        try:
+                            self.on_connect()
+                        except Exception as e:  # noqa: B902
+                            if self.log:
+                                self.log.warn(f'on_connect falló: {e}')
                     self._read_stream(resp)
             except Exception as e:  # noqa: B902  red caída, timeout, cámara reiniciada
                 if self.log:
