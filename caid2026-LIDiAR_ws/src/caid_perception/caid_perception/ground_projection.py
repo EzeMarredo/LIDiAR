@@ -102,6 +102,65 @@ class GroundProjector:
             return None
         return float(np.linalg.norm(a[:2] - b[:2]))
 
+    def from_vertical_size(self, u: float, v_top: float, v_bot: float,
+                           size: float = 0.02) -> Optional[np.ndarray]:
+        """
+        Centro 3D de un objeto de altura conocida, sin suponer en qué plano está.
+
+        Para cubos sobre una plataforma a la altura de la cámara la intersección
+        rayo-plano no sirve: el rayo es casi horizontal y el error crece como
+        (h^2 + d^2) / h con h -> 0. En cambio, la altura aparente de una arista
+        vertical de largo conocido S fija la distancia (pinhole: h_px ~ f S / Z).
+
+        Modelo: cubo de lado S con una cara hacia la cámara. Su silueta en una
+        columna va de la arista inferior a la superior más alejadas en la imagen,
+        entre las cuatro aristas horizontales (cercana/lejana x arriba/abajo).
+        Con la cámara a la altura del cubo se ven solo las cercanas (cara frontal,
+        a Z - S/2); si la cámara está más alta se suma la cara superior, más baja
+        la inferior. Usar un solo segmento vertical en el centro daría un sesgo
+        de S/2 (~1 cm) y, con 3 cm de desnivel, ~10 % más.
+
+        Se busca, sobre el rayo del centro del blob, el centro P cuya silueta
+        modelada tenga la altura medida. Proyectar el modelo (en vez de usar
+        Z = f S / h_px) vale con la cámara inclinada y con distorsión. La altura
+        proyectada decrece monótonamente con la distancia: bisección.
+        """
+        h_meas = float(v_bot - v_top)
+        if h_meas <= 0.5:
+            return None
+        d = self.ray(u, 0.5 * (v_top + v_bot))
+        d = d / np.linalg.norm(d)
+        R_cg = self.R_gc.T
+        a = 0.5 * size
+        z = np.array([0.0, 0.0, a])
+
+        def proj_height(lam: float) -> float:
+            P = self.t_gc + lam * d
+            hz = self.t_gc[:2] - P[:2]
+            n = np.linalg.norm(hz)
+            toward = np.array([hz[0] / n, hz[1] / n, 0.0]) * a if n > 1e-9 else np.zeros(3)
+            pts = np.stack([P + toward + z, P + toward - z, P - toward + z, P - toward - z])
+            pc = (R_cg @ (pts - self.t_gc).T).T
+            if np.any(pc[:, 2] <= 1e-6):
+                return float('inf')
+            uv, _ = cv2.projectPoints(pc.reshape(-1, 1, 3), np.zeros(3), np.zeros(3),
+                                      self.K, self.D)
+            vv = uv.reshape(-1, 2)[:, 1]
+            return float(vv.max() - vv.min())
+
+        lo, hi = 0.03, self.max_range
+        if proj_height(hi) > h_meas:
+            return None                        # más chico que un cubo a max_range
+        if proj_height(lo) < h_meas:
+            return None                        # más grande que un cubo pegado a la cámara
+        for _ in range(50):
+            mid = 0.5 * (lo + hi)
+            if proj_height(mid) > h_meas:
+                lo = mid
+            else:
+                hi = mid
+        return self.t_gc + 0.5 * (lo + hi) * d
+
 
 def quat_to_rot(qx: float, qy: float, qz: float, qw: float) -> np.ndarray:
     """Cuaternión (x, y, z, w) -> matriz de rotación 3x3."""

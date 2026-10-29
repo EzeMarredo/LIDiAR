@@ -81,7 +81,7 @@ def test_cube_position(x, y):
     img = np.full((480, 640, 3), 140, np.uint8)
     render_cube(img, x, y)
     hsv = cv2.cvtColor(img, cv2.COLOR_BGR2HSV)
-    cubes = detect_cubes(hsv, COLORS, CubeParams(), projector())
+    cubes = detect_cubes(hsv, COLORS, CubeParams(ranging='ground'), projector())
     assert len(cubes) == 1
     c = cubes[0]
     assert c.color_id == COLOR_RED
@@ -102,7 +102,7 @@ def test_blind_zone():
     img = np.full((480, 640, 3), 140, np.uint8)
     render_cube(img, 0.15, 0.0)                      # dentro de la zona ciega
     hsv = cv2.cvtColor(img, cv2.COLOR_BGR2HSV)
-    assert detect_cubes(hsv, COLORS, CubeParams(), projector()) == []
+    assert detect_cubes(hsv, COLORS, CubeParams(ranging='ground'), projector()) == []
 
 
 def test_big_red_blob_is_not_a_cube():
@@ -110,7 +110,7 @@ def test_big_red_blob_is_not_a_cube():
     img = np.full((480, 640, 3), 140, np.uint8)
     render_cube(img, 0.35, 0.0, size=0.08)
     hsv = cv2.cvtColor(img, cv2.COLOR_BGR2HSV)
-    assert detect_cubes(hsv, COLORS, CubeParams(), projector()) == []
+    assert detect_cubes(hsv, COLORS, CubeParams(ranging='ground'), projector()) == []
 
 
 def test_pick_target_by_color_and_distance():
@@ -119,12 +119,74 @@ def test_pick_target_by_color_and_distance():
     render_cube(img, 0.40, -0.06, color=BGR['red'])
     render_cube(img, 0.30, 0.0, color=BGR['blue'])
     hsv = cv2.cvtColor(img, cv2.COLOR_BGR2HSV)
-    cubes = detect_cubes(hsv, COLORS, CubeParams(), projector())
+    cubes = detect_cubes(hsv, COLORS, CubeParams(ranging='ground'), projector())
     assert len(cubes) == 3
     red = pick_target(cubes, COLOR_RED)
     assert abs(red.position[0] - 0.25) < 0.01        # el rojo más cercano
     assert pick_target(cubes, COLOR_BLUE).color_id == COLOR_BLUE
     assert pick_target(cubes, None).position[0] < 0.26
+
+
+# ------------------------------------------------------------------ cubos sobre plataforma
+# Pista real (29/10): los cubos están sobre una plataforma ~a la altura de la cámara.
+K3660 = np.array([[751.35, 0, 328.93], [0, 752.27, 261.87], [0, 0, 1]])   # calibración real
+
+
+def render_cube_3d(img, R_gc, t_gc, Kc, center, size=0.02, yaw_deg=0.0, color=(30, 30, 200)):
+    """Cubo de centro 'center' (frame del piso), girado yaw alrededor de z."""
+    h = size / 2
+    c, s_ = math.cos(math.radians(yaw_deg)), math.sin(math.radians(yaw_deg))
+    Rz = np.array([[c, -s_, 0], [s_, c, 0], [0, 0, 1]])
+    corners = np.array([[dx, dy, dz] for dx in (-h, h) for dy in (-h, h) for dz in (-h, h)])
+    pts = (Rz @ corners.T).T + np.asarray(center)
+    pc = (R_gc.T @ (pts - t_gc).T).T
+    uv = (Kc @ pc.T).T
+    uv = uv[:, :2] / uv[:, 2:3]
+    cv2.fillConvexPoly(img, cv2.convexHull(np.round(uv).astype(np.int32)), color)
+
+
+@pytest.mark.parametrize('x,y', [(0.15, 0.0), (0.25, 0.04), (0.40, -0.06), (0.60, 0.08)])
+@pytest.mark.parametrize('yaw', [0, 20, 45])
+@pytest.mark.parametrize('pitch,cam_z', [(0.0, 0.10), (0.15, 0.13)])
+def test_cube_on_platform_size_ranging(x, y, yaw, pitch, cam_z):
+    # cámara horizontal a 10 cm (misma altura que el centro del cubo) o inclinada 8.6
+    # grados y 3 cm más alta: la intersección con un plano no serviría en el primer caso
+    R_gc, t_gc = camera_pose_from_urdf(0.07, cam_z, pitch)
+    proj = GroundProjector(K3660, np.zeros(5), R_gc, t_gc)
+    center = (x, y, 0.10)                        # plataforma de 9 cm + medio cubo
+    img = np.full((480, 640, 3), 140, np.uint8)
+    render_cube_3d(img, R_gc, t_gc, K3660, center, yaw_deg=yaw)
+    cubes = detect_cubes(cv2.cvtColor(img, cv2.COLOR_BGR2HSV), COLORS, CubeParams(), proj)
+    ys, xs = np.nonzero(img[:, :, 2] == 200)
+    if ys.max() >= 477 or ys.min() <= 2 or xs.min() <= 2 or xs.max() >= 637:
+        assert cubes == []                       # se sale de la imagen: no se estima
+        return
+    assert len(cubes) == 1 and cubes[0].position is not None
+    p = cubes[0].position
+    dist = math.hypot(x - t_gc[0], y)
+    # error de rasterización: ~1 px sobre la altura aparente (25-100 px)
+    assert np.linalg.norm(p - np.array(center)) < 0.05 * dist + 0.003
+
+
+def test_platform_height_rejects_same_color_elsewhere():
+    R_gc, t_gc = camera_pose_from_urdf(0.07, 0.13, 0.15)
+    proj = GroundProjector(K3660, np.zeros(5), R_gc, t_gc)
+    img = np.full((480, 640, 3), 140, np.uint8)
+    render_cube_3d(img, R_gc, t_gc, K3660, (0.35, 0.05, 0.10))          # sobre la plataforma
+    render_cube_3d(img, R_gc, t_gc, K3660, (0.45, -0.10, 0.15), size=0.03)  # rojo, más alto
+    hsv = cv2.cvtColor(img, cv2.COLOR_BGR2HSV)
+    assert len(detect_cubes(hsv, COLORS, CubeParams(), proj)) == 2
+    kept = detect_cubes(hsv, COLORS, CubeParams(platform_height=0.09), proj)
+    assert len(kept) == 1 and abs(kept[0].position[1] - 0.05) < 0.01
+
+
+def test_cube_cut_by_image_border_has_no_position():
+    R_gc, t_gc = camera_pose_from_urdf(0.07, 0.10, 0.0)
+    proj = GroundProjector(K3660, np.zeros(5), R_gc, t_gc)
+    img = np.full((480, 640, 3), 140, np.uint8)
+    render_cube_3d(img, R_gc, t_gc, K3660, (0.25, 0.135, 0.10))        # medio afuera a la izq.
+    cubes = detect_cubes(cv2.cvtColor(img, cv2.COLOR_BGR2HSV), COLORS, CubeParams(), proj)
+    assert cubes == []
 
 
 # ------------------------------------------------------------------ flechas

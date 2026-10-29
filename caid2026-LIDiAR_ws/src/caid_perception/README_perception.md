@@ -51,6 +51,24 @@ Sin `camera_info` (o con K en cero) el nodo funciona igual, pero publica `positi
 
 `caid_manipulation` sigue funcionando igual: solo hay que recompilar.
 
+## Cubos sobre plataforma (pista real, 29/10)
+
+Los cubos están sobre una plataforma aproximadamente a la altura de la cámara.
+La intersección rayo-piso no sirve ahí (rayo casi horizontal), así que la
+posición se calcula por **tamaño conocido** (`cube.ranging: size`, por defecto):
+la altura aparente del cubo (mediana de la altura de cada columna del blob, que
+no depende del giro del cubo) fija la distancia sobre el rayo del centro.
+Se proyecta un modelo del cubo (aristas cercanas/lejanas, arriba/abajo), así que
+vale con la cámara inclinada y a distinta altura que el cubo.
+
+Error esperado: dZ = Z^2 dh / (f S), con f = 751 px y S = 0,02 m:
+~6 mm por píxel a 0,3 m, ~35 mm por píxel a 0,75 m. Para el agarre conviene
+servo visual en el último tramo (centrar u y avanzar hasta una altura en px).
+
+Parámetros: `cube.platform_height` (cara superior de la plataforma, m, frame
+del piso; -1 desactiva) descarta objetos del mismo color fuera de la plataforma.
+`cube.ranging: ground` vuelve al modo anterior (cubo en el piso).
+
 ## Probar
 
 ```bash
