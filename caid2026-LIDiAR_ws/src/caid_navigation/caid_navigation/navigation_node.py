@@ -1,4 +1,5 @@
-"""Navegación autónoma por el laberinto del Armadillo (CAID 2026).
+"""
+Navegación autónoma por el laberinto del Armadillo (CAID 2026).
 
 Mapa: grilla de celdas de `maze.cell_length` construida durante la prueba
 (celdas visitadas, pasos abiertos entre celdas y flechas vistas de cada color).

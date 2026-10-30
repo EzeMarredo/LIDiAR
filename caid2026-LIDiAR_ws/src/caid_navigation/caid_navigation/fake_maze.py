@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""Laberinto falso para probar navigation_node sin robot.
+"""
+Laberinto falso para probar navigation_node sin robot.
 
 Lee /navigation/status (celda y rumbo) y publica:
   - lo que verian los sensores: /fake_us, /perception/arrows, /perception/cube
