@@ -8,10 +8,14 @@ find_package(geometry_msgs REQUIRED)
 
 rosidl_generate_interfaces(${PROJECT_NAME}
   "msg/CubeDetection.msg"
+  "msg/CubeDetectionArray.msg"
   "msg/ArrowDetection.msg"
   "msg/ArrowDetectionArray.msg"
   "msg/DepositDetection.msg"
   "msg/MissionState.msg"
+  "srv/DecideJunction.srv"
+  "msg/NavCommand.msg"
+  "msg/NavStatus.msg"
   "action/PickPlace.action"
   DEPENDENCIES std_msgs geometry_msgs
 )

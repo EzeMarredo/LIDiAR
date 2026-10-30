@@ -15,8 +15,8 @@ setup(
     zip_safe=True,
     maintainer='catas14',
     maintainer_email='catalina.sbiglio@mi.unc.edu.ar',
-    description='TODO: Package description',
-    license='TODO: License declaration',
+    description='Navegación CAID 2026: capa reactiva + mapa topológico y decisión',
+    license='Apache-2.0',
     extras_require={
         'test': [
             'pytest',
@@ -24,7 +24,9 @@ setup(
     },
     entry_points={
         'console_scripts': [
-            'navigation_node = caid_navigation.navigation_node:main'
+            'navigation_node = caid_navigation.navigation_node:main',
+            'nav_decision_node = caid_navigation.nav_decision_node:main',
+            'fake_maze = caid_navigation.fake_maze:main',
         ],
     },
 )

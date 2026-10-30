@@ -1,0 +1,24 @@
+# La capa reactiva de navegación llegó al centro de una intersección (o a un
+# callejón / curva) y pregunta para dónde seguir. Lo responde el núcleo de
+# decisión (grafo + Trémaux + flechas). NUEVO.
+#
+# Direcciones relativas al robot, mismos valores que ArrowDetection.
+uint8 FORWARD = 0
+uint8 LEFT    = 1
+uint8 RIGHT   = 2
+uint8 BACK    = 3
+uint8 STOP    = 254             # respuesta: exploración terminada / llegué
+
+# Request
+float64 x                       # pose de odometría (frame odom), m
+float64 y
+float64 yaw                     # rad
+bool open_forward               # hay pasillo libre adelante
+bool open_left
+bool open_right
+float64 dist_from_last          # m recorridos desde la intersección anterior (encoders)
+---
+# Response
+uint8 action                    # FORWARD / LEFT / RIGHT / BACK / STOP
+uint8 expected_segments         # segmentos rectos esperados después de girar (0 = no se sabe)
+string reason                   # por qué (debug / rosbag)

@@ -1,19 +1,44 @@
 <launch>
   <let name="params" value="$(find-pkg-share caid_bringup)/config/caid_params.yaml"/>
 
+  <!-- Que levantar (false para probar por partes) -->
+  <arg name="camera"       default="true"/>
+  <arg name="perception"   default="true"/>
+  <arg name="navigation"   default="true"/>
+  <arg name="manipulation" default="true"/>
+  <arg name="mission"      default="true"/>
+  <arg name="nav_decision" default="false"/>  <!-- decisión topológica alternativa (servicio) -->
+  <arg name="fake_joints"  default="true"/>   <!-- false cuando exista /arm/state -> /joint_states -->
+
   <!-- micro-ROS agent (ESP32 principal) -->
-  <node pkg="micro_ros_agent" exec="micro_ros_agent" args="udp4 --port 8888" output="screen"/>
+  <node pkg="micro_ros_agent" exec="micro_ros_agent" name="micro_ros_agent"
+        args="udp4 --port 8888" output="screen"/>
 
   <!-- Modelo del robot / TF -->
-  <node pkg="robot_state_publisher" exec="robot_state_publisher">
+  <node pkg="robot_state_publisher" exec="robot_state_publisher" output="screen">
     <param name="robot_description"
            value="$(command 'xacro $(find-pkg-share caid_description)/urdf/armadillo.urdf.xacro')"
            type="str"/>
   </node>
+  <node pkg="joint_state_publisher" exec="joint_state_publisher" if="$(var fake_joints)"/>
 
-  <node pkg="caid_camera"       exec="camera_node"       output="screen"><param from="$(var params)"/></node>
-  <node pkg="caid_perception"   exec="perception_node"   output="screen"><param from="$(var params)"/></node>
-  <node pkg="caid_navigation"   exec="navigation_node"   output="screen"><param from="$(var params)"/></node>
-  <node pkg="caid_manipulation" exec="manipulation_node" output="screen"><param from="$(var params)"/></node>
-  <node pkg="caid_mission"      exec="mission_node"      output="screen"><param from="$(var params)"/></node>
+  <!-- Nodos del equipo -->
+  <node pkg="caid_camera"       exec="camera_node"       output="screen" if="$(var camera)">
+    <param from="$(var params)"/>
+  </node>
+  <node pkg="caid_perception"   exec="perception_node"   output="screen" if="$(var perception)">
+    <param from="$(var params)"/>
+  </node>
+  <node pkg="caid_navigation"   exec="navigation_node"   output="screen" if="$(var navigation)">
+    <param from="$(var params)"/>
+  </node>
+  <node pkg="caid_navigation"   exec="nav_decision_node" output="screen" if="$(var nav_decision)">
+    <param from="$(var params)"/>
+  </node>
+  <node pkg="caid_manipulation" exec="manipulation_node" output="screen" if="$(var manipulation)">
+    <param from="$(var params)"/>
+  </node>
+  <node pkg="caid_mission"      exec="mission_node"      output="screen" if="$(var mission)">
+    <param from="$(var params)"/>
+  </node>
 </launch>

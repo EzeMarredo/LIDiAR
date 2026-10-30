@@ -8,9 +8,9 @@ manipulation_node:
       l2: 0.12
     elbow_up: true
     servo:
-      base:     {offset_deg: 90.0, sign: 1.0,  min_deg: 0.0, max_deg: 180.0}
-      shoulder: {offset_deg: 0.0,  sign: 1.0,  min_deg: 0.0, max_deg: 180.0}
-      elbow:    {offset_deg: 0.0, sign: -1.0, min_deg: 0.0, max_deg: 180.0}
+      base:     {offset_deg: 90.0, sign: 1.0,  min_deg: 0.0,  max_deg: 180.0}
+      shoulder: {offset_deg: 0.0,  sign: 1.0,  min_deg: 15.0, max_deg: 165.0}
+      elbow:    {offset_deg: 0.0,  sign: -1.0, min_deg: 15.0, max_deg: 165.0}
     gripper: {open_deg: 90.0, closed_deg: 30.0, time: 0.6}
     poses:
       home:  [90.0, 150.0, 30.0]
@@ -27,3 +27,68 @@ manipulation_node:
       roi: [100.0, 150.0, 220.0, 240.0]
       min_confidence: 0.5
     topics: {arm_command: /arm/command, arm_state: /arm/state, cube: /perception/cube}
+
+perception_node:
+  ros__parameters:
+    # ROS 2 es estricto con los tipos: enteros SIN punto, decimales CON punto.
+    colors: [red, green, blue]
+    # Cada color: grupos de 6 enteros [H_lo, S_lo, V_lo, H_hi, S_hi, V_hi].
+    # El rojo lleva dos grupos porque su matiz cruza H = 0.
+    # Valores de partida: se reemplazan con la salida de hsv_tuner en la pista.
+    hsv.red:   [0, 120, 70, 8, 255, 255, 172, 120, 70, 179, 255, 255]
+    hsv.green: [40, 80, 50, 85, 255, 255]
+    hsv.blue:  [95, 120, 50, 130, 255, 255]
+    blur_px: 3
+    ground_frame: base_footprint     # z = 0 es el piso
+    output_frame: base_link          # convención de caid_interfaces
+    publish_debug: true
+    topics.image: /camera/image_raw
+    topics.camera_info: /camera/camera_info
+    cube.min_area_px: 25
+    cube.max_area_px: 12000
+    cube.min_solidity: 0.85
+    cube.min_aspect: 0.5
+    cube.max_aspect: 2.0
+    cube.cube_size: 0.02
+    cube.metric_tol: 0.6
+    arrow.min_area_px: 120
+    arrow.min_solidity: 0.55
+    arrow.max_solidity: 0.92
+    arrow.min_body_px: 8.0           # cuerpo de 30 mm visible en >= 8 px (~1.8 m en VGA)
+    arrow.min_wing_ratio: 1.5
+    arrow.max_wing_ratio: 3.4
+    arrow.max_apex_offset: 0.35
+    tracker.window: 5                # n
+    tracker.min_hits: 3              # k: una flecha se confirma con 3 de 5 cuadros
+    tracker.gate_px: 60.0
+    deposit.enabled: true
+    deposit.min_area_px: 4000
+
+
+nav_decision_node:
+  ros__parameters:
+    segment_length: 0.30             # TODO medir en la pista (largo de un "segmento")
+    assoc_gate_fraction: 0.65        # ventana de asociación = 0.65 x segmento
+    min_arrow_confidence: 0.5
+    arrow_ignore_after_junction_s: 1.0
+    odom_frame: odom
+
+camera_node:
+  ros__parameters:
+    # Con el firmware nuevo el stream va en el puerto 81 y el control en el 80.
+    url: http://172.16.0.65:81/stream
+    control_url: http://172.16.0.65
+    frame_id: camera_optical_frame     # tiene que existir en el URDF
+    # Calibración: reemplazar por la propia (calibrate_camera). Ruta absoluta.
+    # Mientras tanto se puede usar la aproximada que trae el paquete:
+    #   <ws>/install/caid_camera/share/caid_camera/config/esp32cam_aprox.yaml
+    camera_info_file: 'package://caid_camera/config/esp32cam_ov3660.yaml'
+    latency_s: 0.0                     # medir (cronómetro en pantalla) y cargar acá
+    publish_compressed: true
+    # Ajustes que se mandan a la cámara al arrancar (/control?var=..&val=..).
+    # Orientación primero. Para FIJAR exposición y balance de blancos con la
+    # luz de la sede, agregar por ejemplo:
+    #   names:  [vflip, hmirror, awb, awb_gain, wb_mode, aec, aec_value, agc, agc_gain]
+    #   values: [0,     0,       0,   1,        3,       0,   300,       0,   5]
+    sensor.names: [vflip, hmirror]
+    sensor.values: [1, 0]

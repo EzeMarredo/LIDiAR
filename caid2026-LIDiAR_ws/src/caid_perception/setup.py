@@ -4,7 +4,7 @@ package_name = 'caid_perception'
 
 setup(
     name=package_name,
-    version='0.0.0',
+    version='0.1.0',
     packages=find_packages(exclude=['test']),
     data_files=[
         ('share/ament_index/resource_index/packages',
@@ -15,8 +15,8 @@ setup(
     zip_safe=True,
     maintainer='catas14',
     maintainer_email='catalina.sbiglio@mi.unc.edu.ar',
-    description='TODO: Package description',
-    license='TODO: License declaration',
+    description='Percepción CAID 2026: cubos, flechas y depósitos con la ESP32-CAM',
+    license='Apache-2.0',
     extras_require={
         'test': [
             'pytest',
@@ -24,7 +24,9 @@ setup(
     },
     entry_points={
         'console_scripts': [
-            'perception_node = caid_perception.perception_node:main'
+            'perception_node = caid_perception.perception_node:main',
+            'hsv_tuner = caid_perception.tools.hsv_tuner:main',
+            'calibrate_camera = caid_perception.tools.calibrate_camera:main',
         ],
     },
 )
