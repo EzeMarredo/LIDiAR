@@ -3,25 +3,32 @@
 #include "driver/ledc.h"
 
 // Pinout y parametros del robot Armadillo
-// TODO: verificar todos los pines contra el esquematico
 
 // ---------- ROS ----------
 #define CAID_ROS_DOMAIN_ID  77
 
-// ---------- Motores (2 canales: izq y der, 4WD en pares) ----------
-#define MOTOR_L_PWM         GPIO_NUM_25
-#define MOTOR_L_DIR         GPIO_NUM_33
-#define MOTOR_L_CHANNEL     LEDC_CHANNEL_0
-#define MOTOR_R_PWM         GPIO_NUM_27
-#define MOTOR_R_DIR         GPIO_NUM_14
-#define MOTOR_R_CHANNEL     LEDC_CHANNEL_1
+// ---------- Motores: 4 independientes, 2 puentes H L9110S ----------
+// L9110S: xIA = velocidad (PWM), xIB = sentido (DIR)
+// Puente H izquierdo: A = delantero izq, B = trasero izq
+// Puente H derecho:   A = delantero der, B = trasero der
+#define MOTOR_FL_PWM        GPIO_NUM_25   // delantero izq  -> delantero A-1A
+#define MOTOR_FL_DIR        GPIO_NUM_33   //                -> delantero A-1B
+#define MOTOR_FR_PWM        GPIO_NUM_27   // delantero der  -> delantero B-1A
+#define MOTOR_FR_DIR        GPIO_NUM_14   //                -> delantero B-1B
+#define MOTOR_RL_PWM        GPIO_NUM_32   // trasero izq    -> trasero A-1A
+#define MOTOR_RL_DIR        GPIO_NUM_2    //                -> trasero A-1B (arranca en bajo)
+#define MOTOR_RR_PWM        GPIO_NUM_13   // trasero der    -> trasero B-1A
+#define MOTOR_RR_DIR        GPIO_NUM_12   //                -> trasero B-1B (arranca en bajo)
+
 
 #define WHEEL_BASE_M        0.15f   // distancia entre ruedas izq-der (medir)
 #define MAX_WHEEL_SPEED_MS  0.40f   // velocidad lineal a duty maximo (medir)
 
-// ---------- Encoders ----------
-#define PIN_ENC_RIGHT       GPIO_NUM_21
-#define PIN_ENC_LEFT        GPIO_NUM_26
+// ---------- Encoders (uno por rueda) ----------
+#define ENC_FL_PIN          GPIO_NUM_26
+#define ENC_FR_PIN          GPIO_NUM_21
+#define ENC_RL_PIN          GPIO_NUM_39   // solo entrada, sin pull-up interno
+#define ENC_RR_PIN          GPIO_NUM_5
 #define ENC_PPR             20
 #define ENC_PERIOD_MS       1000    // solo para /wheel_rpm; navegacion usa /wheel_ticks
 
