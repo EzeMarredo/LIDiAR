@@ -1,8 +1,8 @@
 r"""
 Detector de flechas: color + geometría invariante afín.
 
-Geometría oficial (mm): punta 70 de ancho x 50 de largo, cuerpo 30 de ancho,
-largo de cuerpo L = 30 / 60 / 100 según la clase.
+Geometría del reglamento final (30/10, mm): punta 30 de ancho x 10 de largo,
+cuerpo 10 de ancho, largo de cuerpo L = 20 / 50 / 85 según el tamaño.
 
          apex                     Puntos que se usan:
           /\\                      - d1, d2: las dos esquinas internas (defectos
@@ -14,14 +14,14 @@ largo de cuerpo L = 30 / 60 / 100 según la clase.
         |____|
 
 Coordenadas oblicuas:  p = m + a * e + b * (apex - m),  con e = (d2 - d1) / 2
-    b = 1 en el vértice, b = 0 sobre la recta d1 d2, b = -L/50 sobre la cola.
+    b = 1 en el vértice, b = 0 sobre la recta d1 d2, b = -L/10 sobre la cola.
 
 Una transformación afín (escala, rotación, escorzo de una pared vista en
 diagonal) manda rectas en rectas, paralelas en paralelas y conserva cocientes
 de longitudes sobre una misma recta. Por eso a y b no cambian, y tampoco:
-    fracción de punta  f = 1 / (1 - b_cola) = 50 / (50 + L)
-        cerca 0.625 | normal 0.455 | lejos 0.333
-    ancho de alas / ancho de cuerpo = 70 / 30 = 2.33  (a en las alas = ±2.33)
+    fracción de punta  f = 1 / (1 - b_cola) = 10 / (10 + L)
+        chica 0.333 | mediana 0.167 | grande 0.105
+    ancho de alas / ancho de cuerpo = 30 / 10 = 3  (a en las alas = ±3)
     vértice centrado: a_apex = 0
 Estas tres cantidades además sirven para rechazar blobs que no son flechas.
 """
@@ -38,32 +38,35 @@ import numpy as np
 FORWARD, LEFT, RIGHT, BACK, UNKNOWN = 0, 1, 2, 3, 255
 
 LENGTH_UNKNOWN = 0                     # ArrowDetection.LENGTH_UNKNOWN
-TIP_LEN_MM = 50.0
-BODY_LEN_MM = {1: 30.0, 2: 60.0, 3: 100.0}
+TIP_LEN_MM = 10.0
+BODY_LEN_MM = {1: 20.0, 2: 50.0, 3: 85.0}
 TIP_FRACTION = {k: TIP_LEN_MM / (TIP_LEN_MM + v) for k, v in BODY_LEN_MM.items()}
-WING_RATIO = 70.0 / 30.0
+WING_RATIO = 30.0 / 10.0
+HEAD_BAND = (0.08, 0.5)                # franja de la punta donde se miden las alas
+# ancho de alas esperado en esa franja: el máximo está en su borde inferior
+WING_IDEAL = WING_RATIO * (1.0 - HEAD_BAND[0])
 
 
 @dataclass
 class ArrowParams:
     min_area_px: int = 120
     max_area_px: int = 120000
-    min_solidity: float = 0.55           # ideal: lejos 0.70, normal 0.75, cerca 0.82
+    min_solidity: float = 0.45           # ideal: 0.64 (L=20), 0.57 (L=50), 0.54 (L=85)
     max_solidity: float = 0.92
     min_defect_px: float = 1.5           # profundidad mínima de las esquinas internas
     min_defect_balance: float = 0.35     # profundidad menor / mayor (las dos esquinas ~iguales)
-    min_wing_ratio: float = 1.5          # ideal ~2.1 en la franja medida
+    min_wing_ratio: float = 1.5          # ideal ~2.8 en la franja medida (~2.2-2.7 con blur)
     max_wing_ratio: float = 3.4
     max_apex_offset: float = 0.35        # descentrado de alas/cuerpo respecto del eje (ideal 0)
-    min_body_px: float = 8.0             # ancho mínimo del cuerpo en la imagen (~1.8 m en VGA)
+    min_body_px: float = 6.0             # cuerpo de 10 mm en >= 6 px: alcance ~1 m (f = 751)
     max_body_ratio: float = 1.6          # ancho de la cola / ancho del cuerpo (ideal 1)
     tail_percentile: float = 2.0         # robustez a píxeles sueltos en el borde de la cola
     open_px: int = 3
     close_px: int = 5
-    # El reglamento original codificaba "segmentos que siguen" en el largo del cuerpo
-    # (30/60/100 mm). En la pista real (29/10) las flechas miden 30x60 de cuerpo y
-    # algunas pueden ser más largas, sin significado confirmado. Con False el largo
-    # no se clasifica (LENGTH_UNKNOWN = 0) y NO penaliza la confianza.
+    # Tres tamaños (cuerpo 20 / 50 / 85 mm), fracción de punta 0.33 / 0.17 / 0.105:
+    # bien separadas (en simulación con JPEG y blur no se solapan). Mientras no se
+    # confirme qué significa el tamaño, queda en False: LENGTH_UNKNOWN = 0 y el
+    # largo no penaliza la confianza.
     use_length_class: bool = False
 
 
@@ -124,6 +127,13 @@ def direction_from_angle(angle: float) -> int:
 
 
 def _two_inner_corners(cnt: np.ndarray, p: ArrowParams):
+    """
+    Las dos esquinas internas aproximadas y el tramo de contorno de cada una.
+
+    Devuelve ((d1, tramo1), (d2, tramo2)): d es el punto más profundo del
+    defecto de convexidad y tramo, los índices del contorno entre los dos
+    vértices del hull que lo encierran (lado del cuerpo + borde trasero del ala).
+    """
     hull = cv2.convexHull(cnt, returnPoints=False)
     if hull is None or len(hull) < 4:
         return None
@@ -140,7 +150,34 @@ def _two_inner_corners(cnt: np.ndarray, p: ArrowParams):
     if depth_b < p.min_defect_px or depth_b / depth_a < p.min_defect_balance:
         return None
     pts = cnt.reshape(-1, 2)
-    return (pts[d_a[2]].astype(np.float64), pts[d_b[2]].astype(np.float64))
+    n = len(pts)
+
+    def span(d):
+        start, end = int(d[0]), int(d[1])
+        return np.arange(start, end + 1) if end >= start else \
+            np.concatenate([np.arange(start, n), np.arange(0, end + 1)])
+    return ((pts[d_a[2]].astype(np.float64), span(d_a)),
+            (pts[d_b[2]].astype(np.float64), span(d_b)))
+
+
+def _refine_corner(pts, idx, m, u):
+    """
+    Ubica la esquina interna con el eje de la flecha ya estimado.
+
+    Con cuerpos largos y finos, el lado del cuerpo es casi paralelo a la recta
+    del hull (cola -> ala): la profundidad del defecto varía muy poco a lo largo
+    del lado y el ruido del contorno corre el "punto más profundo" varios
+    píxeles hacia la cola, distinto en cada lado. La esquina verdadera es el
+    punto del tramo más avanzado hacia la punta (coordenada u) y más cerca del
+    eje: maximiza u - 2 |lateral|. Sobre el lado del cuerpo crece u con lateral
+    constante; sobre el borde trasero del ala u queda fijo y crece lateral. El
+    peso 2 hace que en el redondeo de la esquina (a 45 grados, por el blur y el
+    cierre morfológico) gane el comienzo del redondeo y no un punto cualquiera.
+    """
+    q = pts[idx] - m
+    along = q @ u
+    lateral = np.abs(q @ np.array([-u[1], u[0]]))
+    return pts[idx[np.argmax(along - 2.0 * lateral)]]
 
 
 def _hypothesis(pts, m, e, apex, p: ArrowParams):
@@ -155,7 +192,7 @@ def _hypothesis(pts, m, e, apex, p: ArrowParams):
         return None
     # alas: franja de la punta cerca de su base (no sobre la base misma, que
     # comparte recta con d1 d2 y es ambigua al rasterizar)
-    in_head = (b > 0.08) & (b < 0.5)
+    in_head = (b > HEAD_BAND[0]) & (b < HEAD_BAND[1])
     # cuerpo: franja central entre la base de la punta (b = 0) y la cola
     # (b = b_tail < 0); se dejan afuera los dos extremos
     in_body = (b > 0.8 * b_tail) & (b < 0.2 * b_tail)
@@ -166,9 +203,49 @@ def _hypothesis(pts, m, e, apex, p: ArrowParams):
     body = float(np.ptp(a[in_body]) / 2.0)
     body_center = float((a[in_body].max() + a[in_body].min()) / 2.0)
     offset = max(abs(wing_center) / max(wing, 1e-6), abs(body_center) / max(body, 1e-6))
-    # error relativo a la flecha ideal (alas ~2.1 en esta franja, cuerpo 1)
-    score = abs(wing - 2.1) / 2.1 + abs(body - 1.0) + offset
+    # error relativo a la flecha ideal (alas ~WING_IDEAL en esta franja, cuerpo 1)
+    score = abs(wing - WING_IDEAL) / WING_IDEAL + abs(body - 1.0) + offset
     return {'b_tail': b_tail, 'wing': wing, 'body': body, 'offset': offset, 'score': score}
+
+
+def _axis_apex(pts, m, e, apex0, iters=2):
+    """
+    Vértice "virtual" sobre el eje del cuerpo.
+
+    Con la punta del reglamento final (10 mm de largo) el vértice rasterizado es
+    romo: elegir un píxel u otro de la punta inclina el eje varios grados, y en
+    coordenadas oblicuas esa inclinación se vuelve un corte (shear) que, 85 mm
+    más atrás, ensancha y descentra el cuerpo. El eje se estima mejor con el
+    cuerpo: el centroide de sus dos lados está sobre el eje (es simétrico, y lo
+    sigue siendo ante una afinidad). El vértice se ubica sobre ese eje, a la
+    distancia de la recta d1 d2 del punto más alejado de la punta.
+    """
+    nn = np.array([-e[1], e[0]])
+    nn = nn / np.linalg.norm(nn)
+    if (apex0 - m) @ nn < 0:
+        nn = -nn                            # normal hacia el lado de la punta
+    dist = (pts - m) @ nn
+    hmax = float(dist.max())
+    if hmax <= 1e-6:
+        return None
+    apex = apex0
+    for _ in range(iters):
+        B = np.column_stack([e, apex - m])
+        if abs(np.linalg.det(B)) < 1e-6:
+            return None
+        b = np.linalg.solve(B, (pts - m).T).T[:, 1]
+        b_tail = float(b.min())
+        if b_tail > -0.2:
+            return apex                     # sin cuerpo: lo rechaza _hypothesis
+        body = (b > 0.8 * b_tail) & (b < 0.2 * b_tail)
+        if body.sum() < 6:
+            return apex
+        axis = m - pts[body].mean(axis=0)   # del centro del cuerpo hacia la punta
+        along = axis @ nn
+        if along <= 1e-6:
+            return None
+        apex = m + axis * (hmax / along)
+    return apex
 
 
 def analyze_arrow_contour(cnt: np.ndarray, p: ArrowParams) -> Optional[ArrowShape]:
@@ -176,10 +253,10 @@ def analyze_arrow_contour(cnt: np.ndarray, p: ArrowParams) -> Optional[ArrowShap
     corners = _two_inner_corners(cnt, p)
     if corners is None:
         return None
-    d1, d2 = corners
-    m = 0.5 * (d1 + d2)
-    e = 0.5 * (d2 - d1)                     # medio ancho de cuerpo, a lo largo de la base
-    if 2.0 * np.linalg.norm(e) < p.min_body_px:
+    (d1, span1), (d2, span2) = corners
+    m0 = 0.5 * (d1 + d2)
+    e0 = 0.5 * (d2 - d1)                    # medio ancho de cuerpo, a lo largo de la base
+    if 2.0 * np.linalg.norm(e0) < p.min_body_px:
         return None                         # demasiado lejos: la fracción sería ruido
     pts = cnt.reshape(-1, 2).astype(np.float64)
 
@@ -187,21 +264,34 @@ def analyze_arrow_contour(cnt: np.ndarray, p: ArrowParams) -> Optional[ArrowShap
     # En cada lado, el candidato a vértice es el punto más lejano de esa recta.
     # Se queda la hipótesis cuya forma se parece más a una flecha: con la
     # hipótesis equivocada, la "franja de alas" cae sobre el cuerpo (ancho 1,
-    # no 2.33) y el "vértice" es una esquina de la cola (descentrado).
-    n = np.array([-e[1], e[0]])
-    side = (pts - m) @ n
+    # no 3) y el "vértice" es una esquina de la cola (descentrado).
+    n0 = np.array([-e0[1], e0[0]])
+    side0 = (pts - m0) @ n0
     best = None
     for sign in (1.0, -1.0):
-        sel = side * sign > 0
+        sel = side0 * sign > 0
         if sel.sum() < 3:
             continue
-        apex = pts[sel][np.argmax(np.abs(side[sel]))]
+        apex0 = pts[sel][np.argmax(np.abs(side0[sel]))]
+        u = apex0 - m0
+        if np.linalg.norm(u) < 1e-6:
+            continue
+        u = u / np.linalg.norm(u)
+        # esquinas refinadas con el eje de esta hipótesis, y vértice recalculado
+        c1 = _refine_corner(pts, span1, m0, u)
+        c2 = _refine_corner(pts, span2, m0, u)
+        m, e = 0.5 * (c1 + c2), 0.5 * (c2 - c1)
+        if 2.0 * np.linalg.norm(e) < p.min_body_px:
+            continue
+        apex = _axis_apex(pts, m, e, apex0)
+        if apex is None:
+            continue
         h = _hypothesis(pts, m, e, apex, p)
         if h is not None and (best is None or h['score'] < best[0]['score']):
-            best = (h, apex)
+            best = (h, apex, m)
     if best is None:
         return None
-    h, apex = best
+    h, apex, m = best
     if not (p.min_wing_ratio <= h['wing'] <= p.max_wing_ratio):
         return None
     if h['body'] > p.max_body_ratio or h['offset'] > p.max_apex_offset:

@@ -51,10 +51,11 @@ perception_node:
     cube.max_aspect: 2.0
     cube.cube_size: 0.02
     cube.metric_tol: 0.6
+    cube.platform_height: 0.10       # columnas de 10 cm (reglamento final); -1 = sin filtro
     arrow.min_area_px: 120
-    arrow.min_solidity: 0.55
+    arrow.min_solidity: 0.45         # flecha grande (cuerpo 85 x 10 mm): ideal 0.54
     arrow.max_solidity: 0.92
-    arrow.min_body_px: 8.0           # cuerpo de 30 mm visible en >= 8 px (~1.8 m en VGA)
+    arrow.min_body_px: 6.0           # cuerpo de 10 mm en >= 6 px: alcance ~1 m
     arrow.min_wing_ratio: 1.5
     arrow.max_wing_ratio: 3.4
     arrow.max_apex_offset: 0.35
