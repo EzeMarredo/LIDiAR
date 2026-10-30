@@ -1,0 +1,214 @@
+# esp32_main — Firmware del robot Armadillo (CAID 2026 · LIDiAR)
+
+Firmware de la ESP32 principal del robot. Controla motores, encoders, ultrasónicos y el brazo 3 GDL + pinza, y se comunica con ROS 2 Jazzy mediante **micro-ROS** por WiFi (UDP).
+
+La ESP32 no toma decisiones: ejecuta lo que le pide la PC, informa lo que mide y protege al robot (watchdog y freno por obstáculo). La lógica de alto nivel vive en el workspace de ROS 2.
+
+---
+
+## Estructura
+
+```
+esp32_main/
+├── CMakeLists.txt
+├── sdkconfig
+├── components/
+│   └── micro_ros_espidf_component/   # micro-ROS (colcon.meta modificado)
+└── main/
+    ├── CMakeLists.txt
+    ├── main.c            # app_main + micro-ROS (nodo, tópicos, executor)
+    ├── motor_driver.c    # PWM + DIR, cinemática diferencial (cmd_vel → duty)
+    ├── encoder.c         # conteo de pulsos por ISR → RPM
+    ├── ultrasonic.c      # HC-SR04 en task propia, mediana de N muestras
+    ├── safety.c          # watchdog de cmd_vel + freno por obstáculo frontal
+    ├── arm.c             # servos del brazo con rampa, límites y estado
+    └── include/
+        ├── config.h      # pinout y parámetros (todo lo configurable está acá)
+        ├── motor_driver.h
+        ├── encoder.h
+        ├── ultrasonic.h
+        ├── safety.h
+        └── arm.h
+```
+
+---
+
+## Tópicos ROS 2
+
+| Tópico | Dirección | Tipo | Contenido |
+|---|---|---|---|
+| `/cmd_vel` | PC → ESP32 | `geometry_msgs/Twist` | `linear.x` [m/s], `angular.z` [rad/s] |
+| `/arm/command` | PC → ESP32 | `std_msgs/Float32MultiArray` | `[base, hombro, codo, pinza]` en grados de servo |
+| `/arm/state` | ESP32 → PC | `std_msgs/Float32MultiArray` | `[base, hombro, codo, pinza]` posición actual en grados (10 Hz) |
+| `/ultrasonic` | ESP32 → PC | `std_msgs/Float32MultiArray` | `[frontal, izquierdo, derecho]` en metros (10 Hz) |
+| `/wheel_rpm` | ESP32 → PC | `std_msgs/Float32MultiArray` | `[izquierda, derecha]` en RPM, sin signo (10 Hz) |
+
+- **Nodo:** `/esp32_main`
+- **ROS_DOMAIN_ID:** `77`
+- **QoS:** reliable (default de rclpy)
+
+### Valores especiales en `/ultrasonic`
+- `-1.0` → sensor sin respuesta (desconectado o falla)
+- `3.0` → nada en rango (libre)
+
+### Quién usa cada tópico en el workspace
+
+| Tópico | Paquete |
+|---|---|
+| `/cmd_vel` | publica `caid_navigation` (**único publisher**) |
+| `/ultrasonic`, `/wheel_rpm` | escucha `caid_navigation` |
+| `/arm/command`, `/arm/state` | `caid_manipulation` |
+
+---
+
+## Seguridad (safety.c)
+
+Corre en su propia task (prioridad 10), independiente de micro-ROS, así que frena aunque se cuelgue la comunicación.
+
+1. **Watchdog:** si no llega un `cmd_vel` en `CMD_TIMEOUT_MS` (300 ms), frena los motores.
+   → El nodo de navegación tiene que publicar `/cmd_vel` **de forma continua** (10–20 Hz), incluso ceros para quedarse quieto.
+2. **Obstáculo frontal:** si el ultrasónico frontal mide menos de `FRONT_STOP_CM` (15 cm), bloquea el avance (deja girar y retroceder).
+3. Si el sensor frontal no responde (`-1`), **no** frena, para que un cable flojo no deje al robot clavado. Lo avisa por log.
+
+---
+
+## Brazo (arm.c)
+
+- 4 servos (base, hombro, codo, pinza) a 50 Hz por LEDC low-speed.
+- Movimiento con **rampa** de 100°/s para evitar tirones y picos de corriente.
+- **Límites mecánicos** como última barrera (hombro y codo: 15–165°). La calibración fina (offsets, poses, pinza) está en `caid_params.yaml` del workspace, no en el firmware.
+- Pose de arranque (home): `[90, 150, 30, 90]`, igual a `poses.home` y `gripper.open_deg` del `manipulation_node`.
+
+---
+
+## Requisitos
+
+- ESP-IDF **v5.5**
+- `micro_ros_espidf_component` en `components/`
+- PC con ROS 2 Jazzy y `micro_ros_agent`
+
+### Límites de micro-ROS
+
+El firmware usa 3 publishers y 2 suscripciones. En `components/micro_ros_espidf_component/colcon.meta`:
+
+```
+-DRMW_UXRCE_MAX_PUBLISHERS=5
+-DRMW_UXRCE_MAX_SUBSCRIPTIONS=4
+```
+
+Si se cambian estos valores hay que **recompilar la librería** (ver abajo). Si no, aparece `Fallo ./main/main.c:<línea> (1)` al crear el tercer publisher.
+
+---
+
+## Compilar y flashear
+
+### 1. Configurar
+
+```bash
+idf.py menuconfig
+```
+
+- `micro-ROS Settings` → SSID y contraseña del WiFi, **IP de la PC** (`ip a`) y puerto `8888`
+- `Serial flasher config` → `Flash size` → **4 MB**
+
+> ⚠️ La contraseña del WiFi queda guardada en `sdkconfig`. No subirla a un repo público.
+
+### 2. Compilar
+
+```bash
+idf.py build flash monitor
+```
+
+Si se modificó `colcon.meta`, recompilar micro-ROS primero (tarda varios minutos):
+
+```bash
+idf.py clean-microros
+idf.py build flash monitor
+```
+
+Para verificar que tomó los límites:
+
+```bash
+grep -rn "define RMW_UXRCE_MAX_PUBLISHERS" components/ --include=config.h
+```
+
+---
+
+## Ejecutar
+
+### Terminal 1 — monitor de la ESP32
+```bash
+idf.py monitor
+```
+
+### Terminal 2 — agente micro-ROS
+```bash
+export ROS_DOMAIN_ID=77
+ros2 run micro_ros_agent micro_ros_agent udp4 --port 8888
+```
+
+En el monitor tiene que aparecer:
+```
+I MAIN: micro-ROS listo (domain 77)
+```
+
+### Terminal 3 — verificar
+```bash
+export ROS_DOMAIN_ID=77
+ros2 daemon stop
+ros2 node list      # /esp32_main
+ros2 topic list     # /cmd_vel /arm/command /arm/state /ultrasonic /wheel_rpm
+```
+
+> Recomendado: agregar `export ROS_DOMAIN_ID=77` al `~/.bashrc`.
+
+---
+
+## Pruebas rápidas
+
+```bash
+# Brazo: /arm/state tiene que avanzar de a 2° hasta el objetivo
+ros2 topic echo /arm/state
+ros2 topic pub --once /arm/command std_msgs/msg/Float32MultiArray "{data: [45, 100, 60, 30]}"
+
+# Límites: el hombro tiene que quedar en 15, no en 5
+ros2 topic pub --once /arm/command std_msgs/msg/Float32MultiArray "{data: [90, 5, 60, 90]}"
+
+# Motores + watchdog: sin avisos mientras publica; un solo "Sin cmd_vel" al cortar
+ros2 topic pub -r 10 /cmd_vel geometry_msgs/msg/Twist "{linear: {x: 0.2}}"
+
+# Sensores
+ros2 topic echo /ultrasonic
+ros2 topic echo /wheel_rpm
+```
+
+### Debug de motores sin hardware
+
+En `motor_driver.c`, `#define MOTOR_DEBUG 1` imprime el duty y la dirección de cada lado en cada `cmd_vel`. Ponerlo en `0` con los motores conectados.
+
+---
+
+## Problemas comunes
+
+| Síntoma | Causa | Solución |
+|---|---|---|
+| `Fallo ./main/main.c:<línea> (1)` al crear un publisher | Límite de micro-ROS | Subir límites en `colcon.meta` + `idf.py clean-microros` |
+| `ros2 node list` vacío | `ROS_DOMAIN_ID` distinto de 77 en la terminal | `export ROS_DOMAIN_ID=77` + `ros2 daemon stop` |
+| `Waiting for at least 1 matching subscription` | Igual que el anterior, o la ESP32 se desconectó | Revisar domain ID y el monitor |
+| Varios `/esp32_main` | Nodos fantasma de reinicios anteriores | Reiniciar el agente y apretar EN/RST en la ESP32 |
+| `Sin cmd_vel` salteado mientras se publica | Señal WiFi débil | Acercar la ESP32 al router (RSSI mejor que −70 dBm) |
+| `Obstaculo frontal: freno` sin sensor conectado | GPIO 34 al aire lee ruido | Conectar ECHO a GND o conectar el sensor |
+
+---
+
+## Pendientes
+
+- [ ] Verificar **todos los pines** de `config.h` contra el esquemático (hoy solo los encoders son reales)
+- [ ] Medir `WHEEL_BASE_M` y `MAX_WHEEL_SPEED_MS`
+- [ ] Verificar el sentido de giro de los motores
+- [ ] Medir los límites mecánicos reales del brazo
+- [ ] Probar el freno con el ultrasónico frontal conectado
+- [ ] Bajar `ENC_PERIOD_MS` a 100–200 ms si se usan los encoders para medir giros
+- [ ] Reconexión automática si se cae el agente
+- [ ] Reemplazar `Float32MultiArray` del brazo por un msg de `caid_interfaces`
+- [ ] Consultar con la organización la arquitectura de red (Art. 8–10 del reglamento) y si los encoders están permitidos

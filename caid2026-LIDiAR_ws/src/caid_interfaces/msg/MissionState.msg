@@ -11,4 +11,5 @@ uint8 ERROR     = 255
 
 std_msgs/Header header
 uint8 state
+string target_color             # cubo que se está buscando o llevando
 string detail                   # texto libre para debug ("cubo perdido", etc.)

@@ -14,7 +14,7 @@ from caid_navigation.topo_map import (abs_to_rel, FORWARD, LEFT, quantize_headin
 import pytest
 
 sys.path.insert(0, os.path.dirname(__file__))
-from maze_sim import random_maze, run, wall_follower   # noqa: E402,I100
+from maze_sim import random_maze, run, wall_follower   # noqa: E402,I100,I202
 
 
 def test_heading_quantization():

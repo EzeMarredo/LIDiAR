@@ -26,6 +26,7 @@ setup(
         'console_scripts': [
             'navigation_node = caid_navigation.navigation_node:main',
             'nav_decision_node = caid_navigation.nav_decision_node:main',
+            'fake_maze = caid_navigation.fake_maze:main',
         ],
     },
 )

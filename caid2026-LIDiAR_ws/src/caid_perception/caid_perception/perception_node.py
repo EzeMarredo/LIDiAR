@@ -4,11 +4,12 @@ Nodo de percepción: cubos, flechas y depósitos a partir de la ESP32-CAM.
 Entradas
     /camera/image_raw      sensor_msgs/Image       (best effort)
     /camera/camera_info    sensor_msgs/CameraInfo  (calibración Zhang)
-    /mission/target_color  std_msgs/UInt8          (COLOR_*; 255 = cualquiera)
     TF  ground_frame <- frame óptico de la cámara  (lo publica robot_state_publisher)
 
 Salidas
-    /perception/cube       CubeDetection        el cubo objetivo (siempre se publica)
+    /perception/cube       CubeDetection        UN mensaje por cubo visto, el más cercano
+                                                primero (contrato con navigation_node);
+                                                found = false si en el cuadro no hay ninguno
     /perception/cubes      CubeDetectionArray   todos los cubos del cuadro
     /perception/arrows     ArrowDetectionArray  solo flechas CONFIRMADAS (k de n)
     /perception/deposit    DepositDetection     el depósito más grande visible
@@ -24,8 +25,8 @@ from typing import List, Optional
 from caid_interfaces.msg import (ArrowDetection, ArrowDetectionArray, CubeDetection,
                                  CubeDetectionArray, DepositDetection)
 from caid_perception.arrows import ArrowParams, detect_arrows
-from caid_perception.colors import COLOR_UNKNOWN, colors_from_flat, DEFAULT_COLORS, flatten
-from caid_perception.cubes import CubeCandidate, CubeParams, detect_cubes, pick_target
+from caid_perception.colors import colors_from_flat, DEFAULT_COLORS, flatten
+from caid_perception.cubes import CubeCandidate, CubeParams, detect_cubes
 from caid_perception.deposits import DepositParams, detect_deposits
 from caid_perception.ground_projection import GroundProjector, quat_to_rot
 from caid_perception.tracking import ArrowTracker, TrackerParams
@@ -38,7 +39,7 @@ from rclpy.node import Node
 from rclpy.qos import qos_profile_sensor_data
 from rclpy.time import Time
 from sensor_msgs.msg import CameraInfo, Image
-from std_msgs.msg import Header, UInt8
+from std_msgs.msg import Header
 import tf2_ros
 
 DRAW = {'red': (0, 0, 255), 'green': (0, 200, 0), 'blue': (255, 80, 0)}
@@ -53,6 +54,13 @@ def _iou(a, b) -> float:
     inter = ix * iy
     union = aw * ah + bw * bh - inter
     return inter / union if union > 0 else 0.0
+
+
+def _cube_range(c: CubeCandidate) -> float:
+    """Distancia horizontal al cubo; los que no tienen posición van al final."""
+    if c.position is None:
+        return float('inf')
+    return float(np.hypot(c.position[0], c.position[1]))
 
 
 def _hdr(img_header, frame_id: str) -> Header:
@@ -96,12 +104,10 @@ class PerceptionNode(Node):
         self.tf_listener = tf2_ros.TransformListener(self.tf_buffer, self)
         self.K: Optional[np.ndarray] = None
         self.D: Optional[np.ndarray] = None
-        self.target_color: Optional[int] = None
         self._warned_tf = False
 
         self.create_subscription(Image, t_img, self.on_image, qos_profile_sensor_data)
         self.create_subscription(CameraInfo, t_info, self.on_info, qos_profile_sensor_data)
-        self.create_subscription(UInt8, '/mission/target_color', self.on_target, 10)
 
         self.pub_cube = self.create_publisher(CubeDetection, '/perception/cube', 10)
         self.pub_cubes = self.create_publisher(CubeDetectionArray, '/perception/cubes', 10)
@@ -122,9 +128,6 @@ class PerceptionNode(Node):
         if K[0, 0] <= 0:
             return       # camera_info vacío (cámara sin calibrar)
         self.K, self.D = K, np.array(msg.d, float)
-
-    def on_target(self, msg: UInt8):
-        self.target_color = None if msg.data == COLOR_UNKNOWN else int(msg.data)
 
     def _projector(self, cam_frame: str) -> Optional[GroundProjector]:
         if self.K is None:
@@ -183,10 +186,10 @@ class PerceptionNode(Node):
         m = CubeDetection()
         m.header = _hdr(header, self.output_frame)   # stamp de la IMAGEN, no now()
         m.found = c is not None
-        m.color = CubeDetection.COLOR_UNKNOWN
+        m.color = ''
         if c is None:
             return m
-        m.color = c.color_id
+        m.color = c.color
         m.u, m.v, m.width, m.height = int(c.u), int(c.v), int(c.w), int(c.h)
         m.confidence = float(c.confidence)
         if c.position is not None:
@@ -201,8 +204,10 @@ class PerceptionNode(Node):
         arr.header = _hdr(img_msg.header, self.output_frame)
         arr.cubes = [self._cube_msg(img_msg.header, c) for c in cubes]
         self.pub_cubes.publish(arr)
-        target = pick_target(cubes, self.target_color)
-        self.pub_cube.publish(self._cube_msg(img_msg.header, target))
+        if not cubes:
+            self.pub_cube.publish(self._cube_msg(img_msg.header, None))
+        for c in sorted(cubes, key=_cube_range):
+            self.pub_cube.publish(self._cube_msg(img_msg.header, c))
 
     def _publish_arrows(self, img_msg, confirmed):
         arr = ArrowDetectionArray()
@@ -212,8 +217,8 @@ class PerceptionNode(Node):
             a = ArrowDetection()
             a.direction = ca.direction
             a.angle = float(c.shape.angle)
-            a.color = c.color_id
-            a.length_class = ca.length_class
+            a.color = c.color
+            a.segments = ca.length_class
             a.tip_fraction = float(c.shape.tip_fraction)
             a.u, a.v, a.width, a.height = int(c.u), int(c.v), int(c.w), int(c.h)
             a.position_valid = False            # la flecha está en la pared, no en el piso
@@ -227,7 +232,7 @@ class PerceptionNode(Node):
         m.found = bool(deposits)
         if deposits:
             d = deposits[0]
-            m.deposit_id, m.color = d.deposit_id, d.color_id
+            m.deposit_id, m.color = d.deposit_id, d.color
             m.u, m.v, m.width, m.height = int(d.u), int(d.v), int(d.w), int(d.h)
             m.confidence = float(d.confidence)
             if d.position is not None:

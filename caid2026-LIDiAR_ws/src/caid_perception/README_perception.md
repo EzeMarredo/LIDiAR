@@ -35,19 +35,22 @@ Sin `camera_info` (o con K en cero) el nodo funciona igual, pero publica `positi
 
 | Topic | Tipo | Contenido |
 |---|---|---|
-| `/perception/cube` | `CubeDetection` | El cubo objetivo (color pedido por `/mission/target_color`, el más cercano). Siempre se publica; `found=false` si no hay |
+| `/perception/cube` | `CubeDetection` | **Un mensaje por cubo** visto (el más cercano primero), con `color` `"red"/"green"/"blue"` y `position` en `base_link`. Si no hay ninguno, uno con `found=false`. Es lo que consume `navigation_node` |
 | `/perception/cubes` | `CubeDetectionArray` | Todos los cubos del cuadro |
 | `/perception/arrows` | `ArrowDetectionArray` | Solo flechas **confirmadas** por el filtro temporal |
 | `/perception/deposit` | `DepositDetection` | El depósito más grande visible |
 | `/perception/debug_image` | `sensor_msgs/Image` | Dibujo de las detecciones (solo si alguien lo mira) |
 
-## Cambios en `caid_interfaces` (solo agregados, no rompen nada)
+## Contrato de mensajes (acordado con `caid_navigation`, rama cata)
 
-- `CubeDetection`: `color` + constantes `COLOR_*`.
-- `CubeDetectionArray`: nuevo.
-- `ArrowDetection`: `color`, `length_class` (1/2/3), `tip_fraction`.
-- `DepositDetection`: `deposit_id` (1/2/3) y `color`.
-- `srv/DecideJunction.srv`: nuevo, para navegación.
+- Colores como **texto**: `"red" | "green" | "blue"` en `CubeDetection`, `ArrowDetection`,
+  `DepositDetection`, igual que `NavCommand.target_color` y `MissionState.target_color`.
+- `ArrowDetection.segments`: 1/2/3 si se clasifica el largo; **0 = sin clasificar** (por defecto,
+  `arrow.use_length_class: false`, ver flechas reales). `tip_fraction` queda para debug.
+- `ArrowDetection.position_valid = false`: la flecha está en la pared; navegación la asigna a la
+  próxima bifurcación.
+- `CubeDetectionArray` (`/perception/cubes`), `DepositDetection.deposit_id` (1/2/3) y
+  `srv/DecideJunction.srv` (decisión topológica alternativa) son agregados.
 
 `caid_manipulation` sigue funcionando igual: solo hay que recompilar.
 

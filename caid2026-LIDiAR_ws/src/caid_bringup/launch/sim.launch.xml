@@ -1,0 +1,25 @@
+<launch>
+  <let name="params" value="$(find-pkg-share caid_bringup)/config/caid_params.yaml"/>
+  <let name="model"  value="$(find-pkg-share caid_description)/urdf/armadillo.urdf.xacro"/>
+
+  <!-- Modelo del Armadillo -->
+  <node pkg="robot_state_publisher" exec="robot_state_publisher">
+    <param name="robot_description" value="$(command 'xacro $(var model)')" type="str"/>
+  </node>
+  <node pkg="joint_state_publisher" exec="joint_state_publisher"/>
+
+  <!-- Navegacion con odometria por tiempo y sensores del simulador -->
+  <node pkg="caid_navigation" exec="navigation_node" output="screen">
+    <param from="$(var params)"/>
+    <param name="odometry" value="time"/>
+    <param name="turn.mode" value="time"/>
+    <param name="decision.settle_time" value="0.6"/>
+    <remap from="/ultrasonic" to="/fake_us"/>
+  </node>
+
+  <!-- Laberinto falso -->
+  <node pkg="caid_navigation" exec="fake_maze" output="screen"/>
+
+  <!-- RViz -->
+  <node pkg="rviz2" exec="rviz2" args="-d $(find-pkg-share caid_bringup)/rviz/sim.rviz"/>
+</launch>

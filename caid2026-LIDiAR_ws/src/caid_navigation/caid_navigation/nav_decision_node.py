@@ -9,7 +9,7 @@ Servicio
 Entradas
     /perception/arrows     ArrowDetectionArray   flechas confirmadas
     /odom                  nav_msgs/Odometry     para el rumbo al ver una flecha
-    /mission/target_color  std_msgs/UInt8        color a buscar/llevar (255 = ninguno)
+    /mission/target_color  std_msgs/String       "red" | "green" | "blue" ("" = ninguno)
     /navigation/go_home    std_msgs/Empty        cambiar a "volver al inicio"
     /navigation/go_node    std_msgs/Int32        ir a un nodo conocido (-1 = cancelar)
 
@@ -29,9 +29,11 @@ from nav_msgs.msg import Odometry
 import rclpy
 from rclpy.executors import ExternalShutdownException
 from rclpy.node import Node
-from std_msgs.msg import Empty, Int32, String, UInt8
+from std_msgs.msg import Empty, Int32, String
 from visualization_msgs.msg import Marker, MarkerArray
 
+# Los mensajes usan el nombre del color (contrato del equipo); el explorador, un id.
+COLOR_IDS = {'red': 0, 'green': 1, 'blue': 2}
 ARROW_COLOR_RGB = {0: (1.0, 0.1, 0.1), 1: (0.1, 0.8, 0.1), 2: (0.1, 0.3, 1.0)}
 
 
@@ -58,7 +60,7 @@ class NavDecisionNode(Node):
         self.create_service(DecideJunction, '/navigation/decide', self.on_decide)
         self.create_subscription(ArrowDetectionArray, '/perception/arrows', self.on_arrows, 10)
         self.create_subscription(Odometry, '/odom', self.on_odom, 20)
-        self.create_subscription(UInt8, '/mission/target_color', self.on_target, 10)
+        self.create_subscription(String, '/mission/target_color', self.on_target, 10)
         self.create_subscription(Empty, '/navigation/go_home', lambda _m: self.ex.go_home(), 10)
         self.create_subscription(Int32, '/navigation/go_node', self.on_go_node, 10)
         self.pub_map = self.create_publisher(MarkerArray, '/navigation/map', 1)
@@ -71,8 +73,8 @@ class NavDecisionNode(Node):
             self.ex.start(self.yaw)        # el primer odom define el nodo de inicio
             self.started = True
 
-    def on_target(self, msg: UInt8):
-        self.ex.goal_color = None if msg.data == 255 else int(msg.data)
+    def on_target(self, msg: String):
+        self.ex.goal_color = COLOR_IDS.get(msg.data.strip().lower())
 
     def on_go_node(self, msg: Int32):
         self.ex.go_to(None if msg.data < 0 else int(msg.data))
@@ -85,9 +87,10 @@ class NavDecisionNode(Node):
             if dt < self.ignore_after:
                 return
         for a in msg.arrows:
-            if a.direction == ArrowDetection.UNKNOWN:
+            color_id = COLOR_IDS.get(a.color.strip().lower())
+            if a.direction == ArrowDetection.UNKNOWN or color_id is None:
                 continue
-            self.ex.on_arrow(a.color, a.direction, a.length_class, a.confidence, self.yaw)
+            self.ex.on_arrow(color_id, a.direction, a.segments, a.confidence, self.yaw)
 
     # ------------------------------------------------------------ servicio
     def on_decide(self, req, res):
