@@ -1,0 +1,17 @@
+<launch>
+  <!-- Prueba completa simulada: laberinto falso + navegación + misión + brazo falso.
+       La misión arranca sola a los 4 s (autostart). Ver caid_mission/README_mission.md -->
+  <let name="params" value="$(find-pkg-share caid_bringup)/config/caid_params.yaml"/>
+  <arg name="pick_fail_first" default="0"/>   <!-- PICK que fallan al principio (prueba de reintento) -->
+
+  <include file="$(find-pkg-share caid_bringup)/launch/sim.launch.xml"/>
+
+  <node pkg="caid_mission" exec="fake_arm" output="screen">
+    <param name="pick_fail_first" value="$(var pick_fail_first)"/>
+  </node>
+  <node pkg="caid_mission" exec="mission_node" output="screen">
+    <param from="$(var params)"/>
+    <param name="autostart" value="true"/>
+    <param name="autostart_delay" value="4.0"/>
+  </node>
+</launch>

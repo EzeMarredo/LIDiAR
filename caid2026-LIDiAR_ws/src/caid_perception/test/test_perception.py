@@ -159,7 +159,7 @@ def test_cube_on_platform_size_ranging(x, y, yaw, pitch, cam_z):
     cubes = detect_cubes(cv2.cvtColor(img, cv2.COLOR_BGR2HSV), COLORS, CubeParams(), proj)
     ys, xs = np.nonzero(img[:, :, 2] == 200)
     if ys.max() >= 477 or ys.min() <= 2 or xs.min() <= 2 or xs.max() >= 637:
-        assert cubes == []                       # se sale de la imagen: no se estima
+        assert all(c.position is None for c in cubes)    # cortado: se ve pero no se estima
         return
     assert len(cubes) == 1 and cubes[0].position is not None
     p = cubes[0].position
@@ -180,13 +180,13 @@ def test_platform_height_rejects_same_color_elsewhere():
     assert len(kept) == 1 and abs(kept[0].position[1] - 0.05) < 0.01
 
 
-def test_cube_cut_by_image_border_has_no_position():
+def test_cube_cut_by_image_border_is_reported_without_position():
     R_gc, t_gc = camera_pose_from_urdf(0.07, 0.10, 0.0)
     proj = GroundProjector(K3660, np.zeros(5), R_gc, t_gc)
     img = np.full((480, 640, 3), 140, np.uint8)
-    render_cube_3d(img, R_gc, t_gc, K3660, (0.25, 0.135, 0.10))        # medio afuera a la izq.
+    render_cube_3d(img, R_gc, t_gc, K3660, (0.25, 0.074, 0.10))        # ~25 % afuera a la izq.
     cubes = detect_cubes(cv2.cvtColor(img, cv2.COLOR_BGR2HSV), COLORS, CubeParams(), proj)
-    assert cubes == []
+    assert len(cubes) == 1 and cubes[0].position is None
 
 
 # ------------------------------------------------------------------ flechas

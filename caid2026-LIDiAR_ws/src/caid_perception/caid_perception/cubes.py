@@ -95,9 +95,8 @@ def detect_cubes(hsv: np.ndarray, colors: List[ColorClass], p: CubeParams,
             position = None
             if projector is not None and p.ranging == 'size':
                 H, W = mask.shape
-                if (x <= p.border_px or y <= p.border_px or
-                        x + w >= W - p.border_px or y + h >= H - p.border_px):
-                    continue                 # cortado por el borde: la altura no es la real
+                cut = (x <= p.border_px or y <= p.border_px or
+                       x + w >= W - p.border_px or y + h >= H - p.border_px)
                 # altura aparente = mediana de la altura de cada columna del blob. Con
                 # el cubo girado se ven dos caras, pero todas sus aristas verticales
                 # miden lo mismo: la mediana no depende del giro (el ancho sí, hasta x1.41)
@@ -106,8 +105,10 @@ def detect_cubes(hsv: np.ndarray, colors: List[ColorClass], p: CubeParams,
                 cols = np.count_nonzero(patch, axis=0)
                 h_px = float(np.median(cols[cols > 0]))
                 v_mid = y + h / 2.0
-                position = projector.from_vertical_size(x + w / 2.0, v_mid - h_px / 2.0,
-                                                        v_mid + h_px / 2.0, p.cube_size)
+                # cortado por el borde: la altura medida no es la real. Se publica igual
+                # (sin posición): lo usa manipulation para verificar el cubo en la pinza
+                position = None if cut else projector.from_vertical_size(
+                    x + w / 2.0, v_mid - h_px / 2.0, v_mid + h_px / 2.0, p.cube_size)
                 if position is not None and p.platform_height >= 0.0:
                     z_exp = p.platform_height + 0.5 * p.cube_size
                     if abs(position[2] - z_exp) > p.platform_tol:
