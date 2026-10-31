@@ -1,4 +1,5 @@
-"""Navegación autónoma por el laberinto del Armadillo (CAID 2026).
+"""
+Navegación autónoma por el laberinto del Armadillo (CAID 2026).
 
 Mapa: grilla de celdas de `maze.cell_length` construida durante la prueba
 (celdas visitadas, pasos abiertos entre celdas y flechas vistas de cada color).
@@ -17,9 +18,9 @@ Publica la pose estimada como TF map -> base_footprint (para ver en RViz qué cr
 navigation sobre dónde está el robot).
 """
 
-import math
 from collections import deque
 from enum import Enum
+import math
 
 from caid_interfaces.msg import (ArrowDetection, ArrowDetectionArray, CubeDetection,
                                  NavCommand, NavStatus)
@@ -358,7 +359,7 @@ class NavigationNode(Node):
             self._decide()
 
         self._v_cmd = tw.linear.x
-        self.cmd_pub.publish(tw)        # siempre, incluso ceros: lo necesita el watchdog de la ESP32
+        self.cmd_pub.publish(tw)        # siempre, incluso ceros: watchdog de la ESP32
         self._publish_tf()
 
     # ---------- primitivas de movimiento ----------

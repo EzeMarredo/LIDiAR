@@ -1,11 +1,20 @@
 /*
  * CAID 2026 - ESP32-CAM (AI-Thinker): stream MJPEG por WiFi
  *
- *   http://<IP>/stream   -> stream MJPEG (el que consume el nodo ROS 2)
- *   http://<IP>/capture  -> un solo JPEG (para probar en el navegador)
- *   http://<IP>/         -> pagina con links
+ *   http://<IP>:81/stream -> stream MJPEG (el que consume el nodo ROS 2)
+ *   http://<IP>/capture   -> un solo JPEG (para probar en el navegador)
+ *   http://<IP>/control?var=<nombre>&val=<entero> -> cambia un ajuste del sensor
+ *   http://<IP>/status    -> ajustes actuales en JSON
+ *   http://<IP>/          -> pagina con links
+ *
+ * Por que DOS servidores: el handler de /stream es un bucle infinito y el
+ * servidor HTTP de ESP-IDF atiende las peticiones de a una por tarea. Con un
+ * solo servidor, mientras alguien mira el stream no se puede usar /control.
+ * El stream va en el puerto 81 y lo demas en el 80 (igual que el ejemplo
+ * CameraWebServer de Espressif).
  */
 
+#include <stdlib.h>
 #include <string.h>
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
@@ -20,8 +29,23 @@
 #include "esp_timer.h"
 
 // ======================= CONFIG =======================
+// Red WiFi. Para usar otra red (la de tu casa, el router de la competencia)
+// sin tocar este archivo ni subir claves a git, crear main/wifi_secrets.h con:
+//     #define WIFI_SSID     "MiRed"
+//     #define WIFI_PASSWORD "MiClave"
+// Ese archivo esta en .gitignore. Si no existe, se usa la red de la Fundacion.
+#if __has_include("wifi_secrets.h")
+#include "wifi_secrets.h"
+#else
 #define WIFI_SSID     "Ingenieria"
 #define WIFI_PASSWORD "!fund4cion."
+#endif
+
+// Orientacion de la imagen segun como quedo montada la camara.
+// Verificar con una flecha: una flecha que apunta a la IZQUIERDA del robot
+// tiene que verse apuntando a la izquierda en /capture.
+#define CAM_VFLIP   0
+#define CAM_HMIRROR 0
 // ======================================================
 
 static const char *TAG = "esp32cam";
@@ -133,7 +157,19 @@ static esp_err_t init_camera(void)
         .grab_mode = CAMERA_GRAB_WHEN_EMPTY,
 #endif
     };
-    return esp_camera_init(&config);
+    esp_err_t err = esp_camera_init(&config);
+    if (err != ESP_OK)
+    {
+        return err;
+    }
+    sensor_t *s = esp_camera_sensor_get();
+    s->set_vflip(s, CAM_VFLIP);
+    s->set_hmirror(s, CAM_HMIRROR);
+    s->set_lenc(s, 1); // correccion de vineteado (bordes oscuros de la lente)
+    // Exposicion y balance de blancos arrancan en AUTOMATICO. Se fijan desde
+    // la PC con /control (el nodo caid_camera lo hace solo al arrancar, con
+    // los valores del YAML), asi se calibran con la luz de la sede sin flashear.
+    return ESP_OK;
 }
 
 // ---------- HTTP ----------
@@ -205,37 +241,138 @@ static esp_err_t capture_handler(httpd_req_t *req)
     return res;
 }
 
+// Aplica un ajuste del sensor. Devuelve 0 si salio bien, -1 si el sensor lo
+// rechazo, -2 si el nombre no existe.
+static int apply_setting(sensor_t *s, const char *var, int val)
+{
+    if (!strcmp(var, "quality")) return s->set_quality(s, val);           // 4-63, menor = mejor
+    if (!strcmp(var, "brightness")) return s->set_brightness(s, val);     // -2..2
+    if (!strcmp(var, "contrast")) return s->set_contrast(s, val);         // -2..2
+    if (!strcmp(var, "saturation")) return s->set_saturation(s, val);     // -2..2
+    if (!strcmp(var, "awb")) return s->set_whitebal(s, val);              // balance de blancos auto 0/1
+    if (!strcmp(var, "awb_gain")) return s->set_awb_gain(s, val);         // 0/1
+    if (!strcmp(var, "wb_mode")) return s->set_wb_mode(s, val);           // 0 auto,1 sol,2 nublado,3 oficina,4 casa
+    if (!strcmp(var, "aec")) return s->set_exposure_ctrl(s, val);         // exposicion auto 0/1
+    if (!strcmp(var, "aec2")) return s->set_aec2(s, val);                 // AEC por DSP 0/1
+    if (!strcmp(var, "ae_level")) return s->set_ae_level(s, val);         // -2..2
+    if (!strcmp(var, "aec_value")) return s->set_aec_value(s, val);       // 0..1200, exposicion manual
+    if (!strcmp(var, "agc")) return s->set_gain_ctrl(s, val);             // ganancia auto 0/1
+    if (!strcmp(var, "agc_gain")) return s->set_agc_gain(s, val);         // 0..30, ganancia manual
+    if (!strcmp(var, "gainceiling")) return s->set_gainceiling(s, (gainceiling_t)val); // 0..6
+    if (!strcmp(var, "hmirror")) return s->set_hmirror(s, val);
+    if (!strcmp(var, "vflip")) return s->set_vflip(s, val);
+    if (!strcmp(var, "lenc")) return s->set_lenc(s, val);
+    if (!strcmp(var, "bpc")) return s->set_bpc(s, val);
+    if (!strcmp(var, "wpc")) return s->set_wpc(s, val);
+    if (!strcmp(var, "raw_gma")) return s->set_raw_gma(s, val);
+    if (!strcmp(var, "dcw")) return s->set_dcw(s, val);
+    return -2;
+}
+
+static esp_err_t control_handler(httpd_req_t *req)
+{
+    char query[128], var[32], val_str[16];
+    httpd_resp_set_hdr(req, "Access-Control-Allow-Origin", "*");
+    if (httpd_req_get_url_query_str(req, query, sizeof(query)) != ESP_OK ||
+        httpd_query_key_value(query, "var", var, sizeof(var)) != ESP_OK ||
+        httpd_query_key_value(query, "val", val_str, sizeof(val_str)) != ESP_OK)
+    {
+        httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "uso: /control?var=<nombre>&val=<entero>");
+        return ESP_FAIL;
+    }
+    int val = atoi(val_str);
+    int r = apply_setting(esp_camera_sensor_get(), var, val);
+    if (r == -2)
+    {
+        httpd_resp_send_err(req, HTTPD_404_NOT_FOUND, "ajuste desconocido");
+        return ESP_FAIL;
+    }
+    if (r != 0)
+    {
+        httpd_resp_send_500(req);
+        return ESP_FAIL;
+    }
+    ESP_LOGI(TAG, "control: %s = %d", var, val);
+    return httpd_resp_sendstr(req, "ok");
+}
+
+static esp_err_t status_handler(httpd_req_t *req)
+{
+    sensor_t *s = esp_camera_sensor_get();
+    camera_status_t *st = &s->status;
+    char json[512];
+    int n = snprintf(json, sizeof(json),
+                     "{\"quality\":%u,\"brightness\":%d,\"contrast\":%d,\"saturation\":%d,"
+                     "\"awb\":%u,\"awb_gain\":%u,\"wb_mode\":%u,\"aec\":%u,\"aec2\":%u,"
+                     "\"ae_level\":%d,\"aec_value\":%u,\"agc\":%u,\"agc_gain\":%u,"
+                     "\"gainceiling\":%u,\"hmirror\":%u,\"vflip\":%u,\"lenc\":%u,"
+                     "\"bpc\":%u,\"wpc\":%u,\"raw_gma\":%u,\"dcw\":%u}",
+                     st->quality, st->brightness, st->contrast, st->saturation,
+                     st->awb, st->awb_gain, st->wb_mode, st->aec, st->aec2,
+                     st->ae_level, st->aec_value, st->agc, st->agc_gain,
+                     st->gainceiling, st->hmirror, st->vflip, st->lenc,
+                     st->bpc, st->wpc, st->raw_gma, st->dcw);
+    httpd_resp_set_type(req, "application/json");
+    httpd_resp_set_hdr(req, "Access-Control-Allow-Origin", "*");
+    return httpd_resp_send(req, json, n);
+}
+
 static esp_err_t index_handler(httpd_req_t *req)
 {
     static const char html[] =
         "<h2>CAID 2026 ESP32-CAM</h2>"
-        "<p><a href=\"/stream\">/stream</a> (MJPEG)</p>"
-        "<p><a href=\"/capture\">/capture</a> (un frame)</p>";
+        "<p><a href=\"/capture\">/capture</a> (un frame)</p>"
+        "<p>Stream MJPEG: puerto 81, ruta /stream</p>"
+        "<p><a href=\"/status\">/status</a> (ajustes actuales)</p>"
+        "<p>/control?var=awb&amp;val=0 (cambiar un ajuste)</p>";
     httpd_resp_set_type(req, "text/html");
     return httpd_resp_send(req, html, sizeof(html) - 1);
 }
 
 static void start_server(void)
 {
+    // Servidor 1 (puerto 80): pagina, captura, control y estado
     httpd_config_t config = HTTPD_DEFAULT_CONFIG();
     config.stack_size = 8192;
     config.lru_purge_enable = true;
+    // Cada servidor reserva sockets de lwIP; con los dos servidores en 7 (el
+    // valor por defecto) se pasa del limite y aparece "error in accept (23)".
+    config.max_open_sockets = 4;
 
     httpd_uri_t index_uri = {.uri = "/", .method = HTTP_GET, .handler = index_handler};
-    httpd_uri_t stream_uri = {.uri = "/stream", .method = HTTP_GET, .handler = stream_handler};
     httpd_uri_t capture_uri = {.uri = "/capture", .method = HTTP_GET, .handler = capture_handler};
+    httpd_uri_t control_uri = {.uri = "/control", .method = HTTP_GET, .handler = control_handler};
+    httpd_uri_t status_uri = {.uri = "/status", .method = HTTP_GET, .handler = status_handler};
+    httpd_uri_t stream_uri = {.uri = "/stream", .method = HTTP_GET, .handler = stream_handler};
 
     httpd_handle_t server = NULL;
     if (httpd_start(&server, &config) == ESP_OK)
     {
         httpd_register_uri_handler(server, &index_uri);
-        httpd_register_uri_handler(server, &stream_uri);
         httpd_register_uri_handler(server, &capture_uri);
-        ESP_LOGI(TAG, "Servidor listo: http://<IP>/stream");
+        httpd_register_uri_handler(server, &control_uri);
+        httpd_register_uri_handler(server, &status_uri);
     }
     else
     {
-        ESP_LOGE(TAG, "No se pudo iniciar el servidor HTTP");
+        ESP_LOGE(TAG, "No se pudo iniciar el servidor HTTP (80)");
+    }
+
+    // Servidor 2 (puerto 81): solo el stream, para que no bloquee al primero
+    config.server_port = 81;
+    config.ctrl_port += 1; // cada servidor necesita su propio puerto de control interno
+    // El handler del stream es un bucle: atiende UN cliente a la vez. Mas
+    // conexiones solo ocuparian sockets esperando.
+    config.max_open_sockets = 2;
+    httpd_handle_t stream_server = NULL;
+    if (httpd_start(&stream_server, &config) == ESP_OK)
+    {
+        httpd_register_uri_handler(stream_server, &stream_uri);
+        ESP_LOGI(TAG, "Listo: http://<IP>:81/stream  |  control en http://<IP>/control");
+    }
+    else
+    {
+        ESP_LOGE(TAG, "No se pudo iniciar el servidor del stream (81)");
     }
 }
 

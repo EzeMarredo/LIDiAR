@@ -7,6 +7,7 @@
   <arg name="navigation"   default="true"/>
   <arg name="manipulation" default="true"/>
   <arg name="mission"      default="true"/>
+  <arg name="nav_decision" default="false"/>  <!-- decisión topológica alternativa (servicio) -->
   <arg name="fake_joints"  default="true"/>   <!-- false cuando exista /arm/state -> /joint_states -->
 
   <!-- micro-ROS agent (ESP32 principal) -->
@@ -29,6 +30,9 @@
     <param from="$(var params)"/>
   </node>
   <node pkg="caid_navigation"   exec="navigation_node"   output="screen" if="$(var navigation)">
+    <param from="$(var params)"/>
+  </node>
+  <node pkg="caid_navigation"   exec="nav_decision_node" output="screen" if="$(var nav_decision)">
     <param from="$(var params)"/>
   </node>
   <node pkg="caid_manipulation" exec="manipulation_node" output="screen" if="$(var manipulation)">

@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""Laberinto falso para probar navigation_node sin robot.
+"""
+Laberinto falso para probar navigation_node sin robot.
 
 Lee /navigation/status (celda y rumbo) y publica:
   - lo que verian los sensores: /fake_us, /perception/arrows, /perception/cube
@@ -48,7 +49,8 @@ PASSAGES = [
     ((-1, 3), (-1, 2)), ((-2, 2), (-1, 2)), ((-2, 2), (-2, 1)),
     ((2, 3), (2, 2)), ((2, 2), (2, 1)),
     ((1, 3), (1, 4)), ((0, 4), (1, 4)), ((1, 4), (1, 5)), ((1, 5), (2, 5)), ((2, 5), (2, 4)),
-    ((-2, 3), (-2, 4)), ((-2, 4), (-2, 5)), ((-2, 5), (-1, 5)), ((-1, 5), (0, 5)), ((0, 5), (0, 4)),
+    ((-2, 3), (-2, 4)), ((-2, 4), (-2, 5)), ((-2, 5), (-1, 5)), ((-1, 5), (0, 5)),
+    ((0, 5), (0, 4)),
 ]
 ARROWS = {                                    # (celda de la bifurcacion, color) -> rumbo absoluto
     ((0, 3), 'red'): E, ((0, 3), 'blue'): E, ((0, 3), 'green'): W,
