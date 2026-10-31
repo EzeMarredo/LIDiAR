@@ -118,7 +118,7 @@ class NavigationNode(Node):
         self.w_center = 0.0
         self._prev_e = None
         self._prev_t = 0.0
-        self.ticks = None
+        self.ticks = None                               # (izq, der) pulsos acumulados
         self._last_ticks = None
         self.cubes = {}                                 # color -> (t, x, y) en base_link
 
@@ -251,8 +251,11 @@ class NavigationNode(Node):
         self.w_center = max(-self.w_max, min(self.w_max, w))
 
     def _on_ticks(self, msg):
-        if len(msg.data) >= 2:
-            self.ticks = (int(msg.data[0]), int(msg.data[1]))
+        d = list(msg.data)
+        if len(d) >= 4:                         # [FL, FR, RL, RR]: promedio por lado
+            self.ticks = ((d[0] + d[2]) / 2.0, (d[1] + d[3]) / 2.0)
+        elif len(d) >= 2:                       # [izq, der]
+            self.ticks = (d[0], d[1])
 
     def _on_arrows(self, msg):
         if self.phase == Phase.TURN:        # la dirección relativa cambia mientras gira

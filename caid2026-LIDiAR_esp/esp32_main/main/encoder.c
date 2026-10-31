@@ -10,78 +10,72 @@
 
 static const char *TAG = "encoder";
 
-static volatile uint32_t count_right = 0;    // pulsos del periodo actual (para RPM)
-static volatile uint32_t count_left  = 0;
-static volatile int32_t  total_right = 0;    // pulsos acumulados (para navegacion)
-static volatile int32_t  total_left  = 0;
-static volatile float    rpm_right   = 0.0f;
-static volatile float    rpm_left    = 0.0f;
-static portMUX_TYPE      s_mux       = portMUX_INITIALIZER_UNLOCKED;
+static const gpio_num_t s_pins[ENC_COUNT] = { ENC_FL_PIN, ENC_FR_PIN, ENC_RL_PIN, ENC_RR_PIN };
 
-static void IRAM_ATTR isr_right(void *arg)
-{
-    portENTER_CRITICAL_ISR(&s_mux);
-    count_right++;
-    total_right++;
-    portEXIT_CRITICAL_ISR(&s_mux);
-}
+static volatile uint32_t s_count[ENC_COUNT];   // pulsos del periodo actual (para RPM)
+static volatile int32_t  s_total[ENC_COUNT];   // pulsos acumulados (para navegacion)
+static volatile float    s_rpm[ENC_COUNT];
+static portMUX_TYPE      s_mux = portMUX_INITIALIZER_UNLOCKED;
 
-static void IRAM_ATTR isr_left(void *arg)
+static void IRAM_ATTR enc_isr(void *arg)
 {
+    uintptr_t i = (uintptr_t)arg;
     portENTER_CRITICAL_ISR(&s_mux);
-    count_left++;
-    total_left++;
+    s_count[i]++;
+    s_total[i]++;
     portEXIT_CRITICAL_ISR(&s_mux);
 }
 
 static void speed_timer_cb(void *arg)
 {
+    uint32_t c[ENC_COUNT];
     portENTER_CRITICAL(&s_mux);
-    uint32_t cr = count_right; count_right = 0;
-    uint32_t cl = count_left;  count_left  = 0;
+    for (int i = 0; i < ENC_COUNT; i++) {
+        c[i] = s_count[i];
+        s_count[i] = 0;
+    }
     portEXIT_CRITICAL(&s_mux);
 
     const float k = 60000.0f / ((float)ENC_PPR * (float)ENC_PERIOD_MS);
-    rpm_right = (float)cr * k;
-    rpm_left  = (float)cl * k;
+    for (int i = 0; i < ENC_COUNT; i++) s_rpm[i] = (float)c[i] * k;
 }
 
 void encoders_init(void)
 {
-    gpio_config_t cfg = {
-        .mode         = GPIO_MODE_INPUT,
-        .pull_up_en   = GPIO_PULLUP_ENABLE,
-        .pull_down_en = GPIO_PULLDOWN_DISABLE,
-        .intr_type    = GPIO_INTR_POSEDGE,
-        .pin_bit_mask = (1ULL << PIN_ENC_RIGHT) | (1ULL << PIN_ENC_LEFT),
-    };
-    ESP_ERROR_CHECK(gpio_config(&cfg));
-
     esp_err_t err = gpio_install_isr_service(0);
     if (err != ESP_OK && err != ESP_ERR_INVALID_STATE) ESP_ERROR_CHECK(err);
 
-    ESP_ERROR_CHECK(gpio_isr_handler_add(PIN_ENC_RIGHT, isr_right, NULL));
-    ESP_ERROR_CHECK(gpio_isr_handler_add(PIN_ENC_LEFT,  isr_left,  NULL));
+    for (int i = 0; i < ENC_COUNT; i++) {
+        gpio_num_t p = s_pins[i];
+        gpio_config_t cfg = {
+            .pin_bit_mask = 1ULL << p,
+            .mode         = GPIO_MODE_INPUT,
+            // GPIO 34-39 no tienen pull-up interno
+            .pull_up_en   = (p < GPIO_NUM_34) ? GPIO_PULLUP_ENABLE : GPIO_PULLUP_DISABLE,
+            .pull_down_en = GPIO_PULLDOWN_DISABLE,
+            .intr_type    = GPIO_INTR_POSEDGE,
+        };
+        ESP_ERROR_CHECK(gpio_config(&cfg));
+        ESP_ERROR_CHECK(gpio_isr_handler_add(p, enc_isr, (void *)(uintptr_t)i));
+    }
 
     esp_timer_handle_t timer;
-    const esp_timer_create_args_t timer_args = {
-        .callback = speed_timer_cb,
-        .name     = "encoder_speed",
-    };
-    ESP_ERROR_CHECK(esp_timer_create(&timer_args, &timer));
+    const esp_timer_create_args_t args = { .callback = speed_timer_cb, .name = "encoder_speed" };
+    ESP_ERROR_CHECK(esp_timer_create(&args, &timer));
     ESP_ERROR_CHECK(esp_timer_start_periodic(timer, ENC_PERIOD_MS * 1000ULL));
 
-    ESP_LOGI(TAG, "Inicializado (RIGHT=%d, LEFT=%d, PPR=%d, periodo=%dms)",
-             PIN_ENC_RIGHT, PIN_ENC_LEFT, ENC_PPR, ENC_PERIOD_MS);
+    ESP_LOGI(TAG, "4 encoders (FL=%d FR=%d RL=%d RR=%d, PPR=%d)",
+             ENC_FL_PIN, ENC_FR_PIN, ENC_RL_PIN, ENC_RR_PIN, ENC_PPR);
 }
 
-float encoder_get_rpm_right(void) { return rpm_right; }
-float encoder_get_rpm_left(void)  { return rpm_left;  }
+float encoder_get_rpm(enc_id_t id)
+{
+    return (id < ENC_COUNT) ? s_rpm[id] : 0.0f;
+}
 
-void encoder_get_ticks(int32_t *left, int32_t *right)
+void encoder_get_all_ticks(int32_t out[ENC_COUNT])
 {
     portENTER_CRITICAL(&s_mux);
-    *left  = total_left;
-    *right = total_right;
+    for (int i = 0; i < ENC_COUNT; i++) out[i] = s_total[i];
     portEXIT_CRITICAL(&s_mux);
 }
