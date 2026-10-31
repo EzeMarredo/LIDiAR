@@ -8,6 +8,11 @@ FakeWorld imita lo que importa de navigation_node y manipulation_node:
       mensajes viejos.
     - /perception/cube llega a 10 Hz solo con el robot frente al cubo.
     - /pick_place tarda unos segundos y puede fallar.
+    - Flechas (arrow_script) y cubos en el camino (side_cubes) para la estrategia
+      'first_arrow' y el desvío oportunista.
+
+Los tests de robustez de la FSM corren con strategy='fixed' (orden fijo); los
+de la estrategia nueva, con los parámetros por defecto.
 """
 
 from caid_mission.mission_logic import (APPROACH_DONE, APPROACH_FAILED, APPROACHING, AT_START,
@@ -19,7 +24,8 @@ from caid_mission.mission_logic import (APPROACH_DONE, APPROACH_FAILED, APPROACH
 class FakeWorld:
 
     def __init__(self, findable=('red', 'green', 'blue'), approach=None, pick=None,
-                 explore_time=6.0, lag=0.35, return_route=True, cube_visible=True):
+                 explore_time=6.0, lag=0.35, return_route=True, cube_visible=True,
+                 arrow_script=None, side_cubes=None, place=None):
         self.findable = set(findable)
         self.approach = dict(approach or {})     # color -> lista de True/False por intento
         self.pick = dict(pick or {})             # color -> lista de True/False por intento
@@ -36,6 +42,13 @@ class FakeWorld:
         self.picks = []
         self.places = []
         self.resets = []
+        # EXPLORE de color k -> listas de flechas que aparecen 1 s después (una por EXPLORE)
+        self.arrow_script = {k: [list(x) for x in v] for k, v in (arrow_script or {}).items()}
+        # EXPLORE de color k -> (color del cubo en el camino, demora, distancia), una vez
+        self.side_cubes = dict(side_cubes or {})
+        self.place_ok = list(place or [])
+        self.arrow_events = []                   # [(t, color)]
+        self.side = None                         # (t desde, color, distancia) mientras explora
 
     def apply(self, effects, t):
         for e in effects:
@@ -48,8 +61,9 @@ class FakeWorld:
                 self.picks.append((t, e.color))
                 self.action_end = (t + 3.0, ok, 'ok' if ok else 'no veo el cubo en la pinza')
             elif e.kind == 'place':
-                self.places.append((t, e.color))
-                self.action_end = (t + 2.0, True, 'cubo depositado')
+                self.places.append((t, e.color, e.fallback))
+                ok = self.place_ok.pop(0) if self.place_ok else True
+                self.action_end = (t + 2.0, ok, 'cubo depositado' if ok else 'fuera de alcance')
             elif e.kind == 'cancel_action':
                 self.action_end = None
 
@@ -60,12 +74,19 @@ class FakeWorld:
 
     def _nav(self, e, t):
         self.at_cube = None
+        self.side = None
         self.nav_color = e.color
         if e.mode == NAV_HOLD:
             self.plan = [(t + 0.05, HOLDING)]
         elif e.mode == NAV_EXPLORE:
             end = TARGET_FOUND if e.color in self.findable else EXPLORED_ALL
             self.plan = [(t + self.lag, EXPLORING), (t + self.explore_time, end)]
+            script = self.arrow_script.get(e.color)
+            if script:
+                self.arrow_events += [(t + 1.0, c) for c in script.pop(0)]
+            if e.color in self.side_cubes:
+                color, delay, rng = self.side_cubes.pop(e.color)
+                self.side = (t + delay, color, rng)
         elif e.mode == NAV_APPROACH:
             ok = self._pop(self.approach, e.color)
             self.plan = [(t + 0.05, APPROACHING),
@@ -86,7 +107,12 @@ class FakeWorld:
         if round(t * 20) % 2 == 0:                       # 10 Hz
             eff += m.on_nav_status(self.nav_state, t, self.nav_color)
             if self.at_cube:
-                m.on_cube(self.at_cube, t)
+                eff += m.on_cube(self.at_cube, t)
+            if self.side and t >= self.side[0]:
+                eff += m.on_cube(self.side[1], t, self.side[2])
+            for ev in [a for a in self.arrow_events if a[0] <= t]:
+                self.arrow_events.remove(ev)
+                eff += m.on_arrow(ev[1], t)
         if self.action_end and self.action_end[0] <= t:
             _, ok, msg = self.action_end
             self.action_end = None
@@ -95,8 +121,12 @@ class FakeWorld:
         self.apply(eff, t)
 
 
+def fixed(**kw):
+    return MissionParams(strategy='fixed', opportunistic=False, **kw)
+
+
 def run(world, params=None, t_end=400.0, stop_at=None):
-    m = Mission(params or MissionParams())
+    m = Mission(params or fixed())
     t = 0.0
     world.apply(m.on_start(t), t)
     while t < t_end and m.state not in (DONE, ERROR, IDLE):
@@ -114,7 +144,7 @@ def test_happy_path_three_cubes():
     assert m.state == DONE
     assert m.delivered == ['red', 'green', 'blue']
     assert [c for _, c in w.picks] == ['red', 'green', 'blue']
-    assert [c for _, c in w.places] == ['red', 'green', 'blue']
+    assert [c for _, c, _ in w.places] == ['red', 'green', 'blue']
     # primer viaje borra el mapa; viajes 2 y 3 salen del inicio con reset_pose
     explores = [r for r in w.resets if r[0] == NAV_EXPLORE]
     assert explores == [(NAV_EXPLORE, 'red', True, False), (NAV_EXPLORE, 'green', False, True),
@@ -134,7 +164,7 @@ def test_stale_terminal_status_is_not_taken_as_answer():
 
 def test_lost_cube_is_explored_again_then_skipped():
     w = FakeWorld(approach={'green': [False, False]})
-    m, _ = run(w, MissionParams(max_explore_attempts=2, retry_skipped=False))
+    m, _ = run(w, fixed(max_explore_attempts=2, retry_skipped=False))
     assert m.state == DONE
     assert m.delivered == ['red', 'blue']
     green_explores = [c for c in w.commands if c[1] == NAV_EXPLORE and c[2] == 'green']
@@ -163,7 +193,7 @@ def test_cube_not_found_is_skipped_and_retried_at_the_end():
 
 def test_explored_all_continues_without_reset_pose():
     w = FakeWorld(findable=('green', 'blue'))
-    m, _ = run(w, MissionParams(retry_skipped=False))
+    m, _ = run(w, fixed(retry_skipped=False))
     resets = [r for r in w.resets if r[0] == NAV_EXPLORE]
     # rojo no está: el robot quedó adentro, el verde sale de ahí (sin reset_pose)
     assert resets[0] == (NAV_EXPLORE, 'red', True, False)
@@ -172,7 +202,7 @@ def test_explored_all_continues_without_reset_pose():
 
 def test_time_limit_returns_home_when_not_carrying():
     w = FakeWorld(explore_time=60.0)
-    p = MissionParams(time_limit=100.0, return_margin=30.0)
+    p = fixed(time_limit=100.0, return_margin=30.0)
     m, t = run(w, p)
     assert m.state == DONE
     assert any(c[1] == NAV_RETURN for c in w.commands)
@@ -196,7 +226,7 @@ def test_no_route_home_is_an_error():
 def test_grasp_waits_for_a_fresh_detection():
     # navegación dice APPROACH_DONE pero percepción no ve el cubo: no se manda PICK a ciegas
     w = FakeWorld(cube_visible=False)
-    m, _ = run(w, MissionParams(max_grasp_attempts=2, retry_skipped=False))
+    m, _ = run(w, fixed(max_grasp_attempts=2, retry_skipped=False))
     assert m.state == DONE
     assert w.picks == []
     assert m.delivered == []
@@ -204,7 +234,7 @@ def test_grasp_waits_for_a_fresh_detection():
 
 def test_stale_filter_unit():
     """Un APPROACH_DONE viejo justo después de mandar APPROACH no cuenta."""
-    m = Mission()
+    m = Mission(fixed())
     m.on_start(0.0)                                   # manda EXPLORE red
     m.on_nav_status(EXPLORING, 0.5, 'red')
     eff = m.on_nav_status(TARGET_FOUND, 5.0, 'red')   # -> APPROACH
@@ -222,3 +252,99 @@ def test_stale_filter_unit():
     # ...y si navegación nunca pasa por APPROACHING, se acepta tras el tiempo de gracia
     m.on_nav_status(APPROACH_DONE, 10.1 + m.p.stale_grace + 0.1, 'red')
     assert m.state == 3                               # GRASP
+
+
+# ------------------------------------------------------------------ estrategia 'first_arrow'
+def _explores(w):
+    return [r for r in w.resets if r[0] == NAV_EXPLORE]
+
+
+def test_first_arrow_sets_the_order():
+    w = FakeWorld(arrow_script={'': [['green'], ['blue']]})
+    m, _ = run(w, MissionParams())
+    assert m.state == DONE
+    assert m.delivered == ['green', 'blue', 'red']
+    assert _explores(w) == [
+        (NAV_EXPLORE, '', True, False),         # viaje 1: sin color, mapa nuevo
+        (NAV_EXPLORE, 'green', False, False),   # fija el color de la primera flecha
+        (NAV_EXPLORE, '', False, True),         # viaje 2: sale del inicio sin color
+        (NAV_EXPLORE, 'blue', False, False),
+        (NAV_EXPLORE, 'red', False, True),      # queda uno solo: directo
+    ]
+
+
+def test_arrow_of_another_color_does_not_change_target_but_is_remembered():
+    w = FakeWorld(arrow_script={'': [['green']], 'green': [['blue']]})
+    m, _ = run(w, MissionParams())
+    assert m.delivered == ['green', 'blue', 'red']
+    ex = _explores(w)
+    # mientras busca el verde ve una flecha azul: no cambia de objetivo (ningún
+    # EXPLORE azul antes de entregar el verde)...
+    assert ex[1] == (NAV_EXPLORE, 'green', False, False)
+    assert [c for _, c in w.picks][0] == 'green'
+    # ...pero el viaje 2 sale directo siguiendo el azul (ya conoce su flecha)
+    assert ex[2] == (NAV_EXPLORE, 'blue', False, True)
+    assert len(ex) == 4
+
+
+def test_cube_on_the_way_is_delivered_then_target_resumed():
+    w = FakeWorld(arrow_script={'': [['red']]}, side_cubes={'red': ('blue', 2.0, 0.5)})
+    m, _ = run(w, MissionParams())
+    assert m.state == DONE
+    assert m.delivered == ['blue', 'red', 'green']
+    ex = _explores(w)
+    assert ex[:3] == [(NAV_EXPLORE, '', True, False), (NAV_EXPLORE, 'red', False, False),
+                      (NAV_EXPLORE, 'red', False, True)]   # retoma el rojo desde el inicio
+    assert [c for _, c in w.picks][:2] == ['blue', 'red']
+
+
+def test_far_cube_does_not_divert():
+    w = FakeWorld(arrow_script={'': [['red']]}, side_cubes={'red': ('blue', 2.0, 1.5)})
+    m, _ = run(w, MissionParams())
+    assert m.delivered[0] == 'red'
+
+
+def test_cube_needs_several_detections_to_divert():
+    m = Mission(MissionParams(opp_min_hits=4, opp_window=0.5))
+    m.on_start(0.0)
+    m.on_arrow('red', 1.0)                            # fija rojo
+    assert m.color == 'red'
+    for k in range(3):
+        assert m.on_cube('blue', 2.0 + 0.1 * k, 0.4) == []
+    eff = m.on_cube('blue', 2.3, 0.4)
+    assert eff and eff[0].mode == NAV_APPROACH and eff[0].color == 'blue'
+    assert m.resume == 'red'
+    # detecciones espaciadas: nunca hay 4 dentro de la ventana, no se desvía
+    m2 = Mission(MissionParams(opp_min_hits=4, opp_window=0.5))
+    m2.on_start(0.0)
+    for k in range(8):
+        assert m2.on_cube('green', 1.0 + 0.3 * k, 0.4) == []
+
+
+def test_opportunistic_can_be_disabled():
+    w = FakeWorld(arrow_script={'': [['red']]}, side_cubes={'red': ('blue', 2.0, 0.5)})
+    m, _ = run(w, MissionParams(opportunistic=False))
+    assert m.delivered[0] == 'red'
+
+
+def test_fixed_strategy_ignores_first_arrow():
+    w = FakeWorld(arrow_script={'red': [['green']]})
+    m, _ = run(w, fixed())
+    assert m.delivered == ['red', 'green', 'blue']
+
+
+def test_free_search_without_arrows_falls_back_to_fixed_order():
+    w = FakeWorld()                                   # nunca aparece una flecha
+    m, _ = run(w, MissionParams())
+    assert m.state == DONE
+    assert m.delivered == ['red', 'green', 'blue']
+    ex = _explores(w)
+    assert ex[0] == (NAV_EXPLORE, '', True, False) and ex[1][1] == 'red'
+
+
+def test_failed_deposit_retries_with_fixed_pose():
+    w = FakeWorld(place=[False, True])
+    m, _ = run(w)
+    assert m.delivered == ['red', 'green', 'blue']
+    assert w.places[0] == (w.places[0][0], 'red', False)
+    assert w.places[1][1:] == ('red', True)           # reintento con la postura fija

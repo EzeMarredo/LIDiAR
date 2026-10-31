@@ -95,12 +95,21 @@ Que los reintentos tengan límite es lo que garantiza que la FSM **siempre termi
 
 Si en `grasp_wait`, 2 s, no llega ninguna detección, **no agarra a ciegas**: cuenta como un intento fallido y vuelve a acercarse.
 
-### 1.6 Separar la lógica del nodo (puertos y adaptadores)
+### 1.6 Qué cubo buscar: primera flecha y cubos en el camino
+
+El reglamento final no impone orden de entrega, y en las bifurcaciones cada flecha indica con su color el camino hacia el cubo de ese color.
+
+- **`strategy: first_arrow`.** El primer viaje sale sin color fijado (`target_color: ""`, exploración pura) y fija el color de la **primera flecha confirmada** de un color pendiente. Es la heurística del vecino más cercano: seguir el rastro que aparece primero en lugar de explorar a ciegas hasta encontrar uno elegido de antemano.
+- **Histéresis.** Una vez fijado, el color se mantiene hasta entregar el cubo aunque aparezcan flechas de otros colores. Así se evita oscilar entre objetivos. Esas flechas no se pierden: navegación guarda en su mapa las de todos los colores, y la misión recuerda qué colores ya vio, así que el viaje siguiente fija directamente ese color.
+- **`opportunistic`.** Si mientras explora aparece un cubo de **otro** color pendiente, confirmado (`opp_min_hits` detecciones en `opp_window` s) y cerca (`opp_max_range`), lo agarra, lo entrega y retoma el color fijado. En distancia es un empate: sea X el cubo del camino e Y el objetivo, ignorarlo cuesta S→X→Y→S más un viaje S→X→S, y agarrarlo cuesta S→X→S más S→X→Y→S; los dos suman 3·d(S,X) + d(X,Y) + d(Y,S). Gana en riesgo: el cubo está a la vista ahora, mientras que volver a encontrarlo depende de la odometría, y además asegura puntos si se acaba el tiempo.
+- Si el viaje libre recorre todo sin ver flechas ni cubos, se vuelve al orden fijo.
+
+### 1.7 Separar la lógica del nodo (puertos y adaptadores)
 
 - **`mission_logic.py`** es Python puro: recibe eventos con el tiempo como argumento y devuelve una lista de *efectos*, del tipo "publicar esta orden" o "mandar este goal".
 - **`mission_node.py`** es el **adaptador ROS**: convierte cada mensaje en un evento y ejecuta cada efecto.
 
-Gracias a esa separación, los **11 tests** recorren la prueba completa contra un mundo falso en **0,05 s**, sin ROS ni hardware. Simulan fallas, retrasos y mensajes viejos. Si un test falla, el error está en la lógica y no en la comunicación.
+Gracias a esa separación, los **20 tests** recorren la prueba completa contra un mundo falso en **0,05 s**, sin ROS ni hardware. Simulan fallas, retrasos y mensajes viejos. Si un test falla, el error está en la lógica y no en la comunicación.
 
 ---
 
@@ -199,7 +208,6 @@ ros2 topic pub --once /mission/stop  std_msgs/msg/Empty "{}"      # parada
 
 ## 6. Pendientes / supuestos a confirmar
 
-- [ ] **Depósitos.** Hoy el robot "deposita" en la zona de inicio, con PLACE a la pose fija. Cuando se sepa dónde están los depósitos 1, 2 y 3 y cómo se reconocen, `DELIVER` se convierte en "ir al depósito de ese color". Hace falta un modo de navegación afuera del laberinto, que también está en los pendientes de navegación.
-- [ ] **Orden de los cubos.** Si el reglamento no lo exige, conviene buscar primero el color cuyo cubo ya se vio, porque su celda queda guardada en el mapa.
+- [ ] **Depósitos.** Los canastos están en la zona de inicio. Medir, con el robot parado donde queda al volver (`AT_START`), el punto de cada canasto en `base_link` y cargarlo en `deposit.points.<color>` (decimales: `[0.18, 0.08, 0.06]`). El brazo tiene que alcanzarlo: si no, el PLACE falla y la misión reintenta con la postura fija. Si los canastos quedan fuera de alcance desde una sola pose, hace falta una maniobra por color (pendiente).
 - [ ] **`time_limit`.** Cargar la duración de la prueba según el reglamento.
 - [ ] **Cómo arranca la prueba.** Si el reglamento pide un botón en el robot, la ESP32 puede publicar `/mission/start`.

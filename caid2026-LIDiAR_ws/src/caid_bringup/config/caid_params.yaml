@@ -103,3 +103,24 @@ camera_node:
     #   values: [0,     0,       0,   1,        3,       0,   300,       0,   5]
     sensor.names: [vflip, hmirror]
     sensor.values: [1, 0]
+
+mission_node:
+  ros__parameters:
+    order: [red, green, blue]        # desempate y orden de 'fixed'; el reglamento no fija orden
+    # first_arrow: explora y fija el color de la primera flecha vista (y lo
+    # mantiene hasta entregarlo). fixed: orden fijo de 'order'.
+    strategy: first_arrow
+    opportunistic: true              # cubo de otro color en el camino: llevarlo y retomar
+    opp_max_range: 0.8               # m
+    opp_window: 0.5                  # s: se confirma con opp_min_hits detecciones
+    opp_min_hits: 4                  #    dentro de esta ventana
+    arrow_min_confidence: 0.6
+    cube_min_confidence: 0.5
+    time_limit: 0.0                  # s; cargar el de la ronda (0 = sin límite)
+    # Canastos en la zona de inicio: punto [x, y, z] (m, con decimales) en
+    # base_link, con el robot parado donde queda al volver (AT_START). Medirlos
+    # en la pista. Sin punto configurado se usa la postura fija poses.place.
+    deposit.frame: base_link
+    # deposit.points.red:   [0.18, 0.08, 0.06]
+    # deposit.points.green: [0.18, 0.00, 0.06]
+    # deposit.points.blue:  [0.18, -0.08, 0.06]
