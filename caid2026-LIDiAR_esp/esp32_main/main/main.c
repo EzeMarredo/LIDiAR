@@ -1,19 +1,192 @@
+#include "freertos/FreeRTOS.h"
+#include "freertos/task.h"
 #include "esp_log.h"
+#include "esp_wifi.h"
 
-#include "motors.h"
+#include <rcl/rcl.h>
+#include <rcl/error_handling.h>
+#include <rclc/rclc.h>
+#include <rclc/executor.h>
+#include <rmw_microros/rmw_microros.h>
+#include <uros_network_interfaces.h>
+#include <geometry_msgs/msg/twist.h>
+#include <std_msgs/msg/bool.h>
+#include <std_msgs/msg/float32_multi_array.h>
+#include <std_msgs/msg/int32_multi_array.h>
+
+#include "config.h"
+#include "motor_driver.h"
+#include "encoder.h"
 #include "ultrasonic.h"
 #include "arm.h"
 #include "safety.h"
-#include "microros_app.h"
 
 static const char *TAG = "MAIN";
+
+#define RCCHECK(fn) { rcl_ret_t rc = fn; if (rc != RCL_RET_OK) { \
+    ESP_LOGE(TAG, "Fallo %s:%d (%d): %s", __FILE__, __LINE__, (int)rc, \
+             rcl_get_error_string().str); \
+    rcl_reset_error(); vTaskDelete(NULL); } }
+
+// ---------- micro-ROS ----------
+static rcl_subscription_t sub_cmd_vel;
+static rcl_subscription_t sub_arm;
+static rcl_subscription_t sub_arm_enable;
+static rcl_publisher_t    pub_ultra;
+static rcl_publisher_t    pub_rpm;
+static rcl_publisher_t    pub_arm_state;
+static rcl_publisher_t    pub_ticks;
+
+static geometry_msgs__msg__Twist        msg_cmd_vel;     // m/s, rad/s
+static std_msgs__msg__Float32MultiArray msg_arm;         // [base, hombro, codo, pinza] grados
+static std_msgs__msg__Bool              msg_arm_enable;  // false = servos sueltos
+static std_msgs__msg__Float32MultiArray msg_arm_state;   // [base, hombro, codo, pinza] grados actuales
+static std_msgs__msg__Float32MultiArray msg_ultra;       // [front, left, right] m (-1 = sin respuesta)
+static std_msgs__msg__Float32MultiArray msg_rpm;         // [FL, FR, RL, RR] rpm
+static std_msgs__msg__Int32MultiArray   msg_ticks;       // [FL, FR, RL, RR] pulsos acumulados
+
+static float   arm_buf[4];
+static float   arm_state_buf[4];
+static float   ultra_buf[3];
+static float   rpm_buf[ENC_COUNT];
+static int32_t ticks_buf[ENC_COUNT];
+
+static inline float cm_to_m(float cm)
+{
+    return cm < 0.0f ? -1.0f : cm / 100.0f;
+}
+
+static void cmd_vel_cb(const void *in)
+{
+    const geometry_msgs__msg__Twist *m = in;
+    safety_feed_watchdog();
+    motors_set_twist(safety_filter_linear(m->linear.x), m->angular.z);
+}
+
+static void arm_cb(const void *in)
+{
+    const std_msgs__msg__Float32MultiArray *m = in;
+    if (m->data.size < 4) return;
+    arm_set_joint(JOINT_BASE,     m->data.data[0]);
+    arm_set_joint(JOINT_SHOULDER, m->data.data[1]);
+    arm_set_joint(JOINT_ELBOW,    m->data.data[2]);
+    arm_set_gripper_deg(m->data.data[3]);
+    arm_enable(true);                       // cualquier comando activa los servos
+}
+
+static void arm_enable_cb(const void *in)
+{
+    const std_msgs__msg__Bool *m = in;
+    arm_enable(m->data);
+}
+
+static void timer_cb(rcl_timer_t *t, int64_t last)
+{
+    (void)last;
+    if (!t) return;
+
+    ultra_buf[0] = cm_to_m(ultrasonic_get_cm(US_FRONT));
+    ultra_buf[1] = cm_to_m(ultrasonic_get_cm(US_LEFT));
+    ultra_buf[2] = cm_to_m(ultrasonic_get_cm(US_RIGHT));
+    rcl_publish(&pub_ultra, &msg_ultra, NULL);
+
+    for (int i = 0; i < ENC_COUNT; i++) rpm_buf[i] = encoder_get_rpm((enc_id_t)i);
+    rcl_publish(&pub_rpm, &msg_rpm, NULL);
+
+    encoder_get_all_ticks(ticks_buf);
+    rcl_publish(&pub_ticks, &msg_ticks, NULL);
+
+    arm_get_state(arm_state_buf);
+    rcl_publish(&pub_arm_state, &msg_arm_state, NULL);
+}
+
+static void set_array(std_msgs__msg__Float32MultiArray *m, float *buf, size_t cap, size_t size)
+{
+    m->data.data     = buf;
+    m->data.capacity = cap;
+    m->data.size     = size;
+}
+
+static void uros_task(void *arg)
+{
+    rcl_allocator_t alloc = rcl_get_default_allocator();
+    rclc_support_t  support;
+
+    rcl_init_options_t opts = rcl_get_zero_initialized_init_options();
+    RCCHECK(rcl_init_options_init(&opts, alloc));
+    RCCHECK(rcl_init_options_set_domain_id(&opts, CAID_ROS_DOMAIN_ID));
+
+    rmw_init_options_t *rmw_opts = rcl_init_options_get_rmw_init_options(&opts);
+    RCCHECK(rmw_uros_options_set_udp_address(CONFIG_MICRO_ROS_AGENT_IP,
+                                             CONFIG_MICRO_ROS_AGENT_PORT, rmw_opts));
+
+    while (rmw_uros_ping_agent_options(1000, 1, rmw_opts) != RMW_RET_OK) {
+        ESP_LOGW(TAG, "Esperando micro-ROS agent...");
+        vTaskDelay(pdMS_TO_TICKS(500));
+    }
+    RCCHECK(rclc_support_init_with_options(&support, 0, NULL, &opts, &alloc));
+
+    rcl_node_t node;
+    RCCHECK(rclc_node_init_default(&node, "esp32_main", "", &support));
+
+    // Entradas
+    RCCHECK(rclc_subscription_init_default(&sub_cmd_vel, &node,
+        ROSIDL_GET_MSG_TYPE_SUPPORT(geometry_msgs, msg, Twist), "cmd_vel"));
+    RCCHECK(rclc_subscription_init_default(&sub_arm, &node,
+        ROSIDL_GET_MSG_TYPE_SUPPORT(std_msgs, msg, Float32MultiArray), "arm/command"));
+    RCCHECK(rclc_subscription_init_default(&sub_arm_enable, &node,
+        ROSIDL_GET_MSG_TYPE_SUPPORT(std_msgs, msg, Bool), "arm/enable"));
+
+    // Salidas
+    RCCHECK(rclc_publisher_init_default(&pub_ultra, &node,
+        ROSIDL_GET_MSG_TYPE_SUPPORT(std_msgs, msg, Float32MultiArray), "ultrasonic"));
+    RCCHECK(rclc_publisher_init_default(&pub_rpm, &node,
+        ROSIDL_GET_MSG_TYPE_SUPPORT(std_msgs, msg, Float32MultiArray), "wheel_rpm"));
+    RCCHECK(rclc_publisher_init_default(&pub_ticks, &node,
+        ROSIDL_GET_MSG_TYPE_SUPPORT(std_msgs, msg, Int32MultiArray), "wheel_ticks"));
+    RCCHECK(rclc_publisher_init_default(&pub_arm_state, &node,
+        ROSIDL_GET_MSG_TYPE_SUPPORT(std_msgs, msg, Float32MultiArray), "arm/state"));
+
+    set_array(&msg_arm,       arm_buf,       4,         0);
+    set_array(&msg_arm_state, arm_state_buf, 4,         4);
+    set_array(&msg_ultra,     ultra_buf,     3,         3);
+    set_array(&msg_rpm,       rpm_buf,       ENC_COUNT, ENC_COUNT);
+    msg_ticks.data.data     = ticks_buf;
+    msg_ticks.data.capacity = ENC_COUNT;
+    msg_ticks.data.size     = ENC_COUNT;
+
+    rcl_timer_t timer;
+    RCCHECK(rclc_timer_init_default2(&timer, &support, RCL_MS_TO_NS(100), timer_cb, true));
+
+    rclc_executor_t exec;
+    RCCHECK(rclc_executor_init(&exec, &support.context, 4, &alloc));
+    RCCHECK(rclc_executor_add_subscription(&exec, &sub_cmd_vel, &msg_cmd_vel,
+                                           cmd_vel_cb, ON_NEW_DATA));
+    RCCHECK(rclc_executor_add_subscription(&exec, &sub_arm, &msg_arm,
+                                           arm_cb, ON_NEW_DATA));
+    RCCHECK(rclc_executor_add_subscription(&exec, &sub_arm_enable, &msg_arm_enable,
+                                           arm_enable_cb, ON_NEW_DATA));
+    RCCHECK(rclc_executor_add_timer(&exec, &timer));
+
+    ESP_LOGI(TAG, "micro-ROS listo (domain %d)", CAID_ROS_DOMAIN_ID);
+    while (1) {
+        rclc_executor_spin_some(&exec, RCL_MS_TO_NS(10));
+        vTaskDelay(pdMS_TO_TICKS(10));
+    }
+}
 
 void app_main(void)
 {
     ESP_LOGI(TAG, "CAID 2026 LIDiAR - esp32_main");
+
     motors_init();
-    ultrasonic_init();
-    arm_init();
-    safety_init();
-    microros_app_init();
+    encoders_init();
+    ultrasonics_start();
+    arm_init();      // servos sueltos hasta el primer /arm/command
+    safety_init();   // prioridad 10, independiente de micro-ROS
+
+    ESP_ERROR_CHECK(uros_network_interface_initialize());
+    esp_wifi_set_ps(WIFI_PS_NONE);   // sin ahorro de energia: menos latencia en micro-ROS
+
+    xTaskCreate(uros_task, "uros", 16000, NULL, 5, NULL);
 }

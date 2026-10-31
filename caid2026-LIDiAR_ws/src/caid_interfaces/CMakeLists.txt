@@ -12,6 +12,8 @@ rosidl_generate_interfaces(${PROJECT_NAME}
   "msg/ArrowDetectionArray.msg"
   "msg/DepositDetection.msg"
   "msg/MissionState.msg"
+  "msg/NavCommand.msg"
+  "msg/NavStatus.msg"
   "action/PickPlace.action"
   DEPENDENCIES std_msgs geometry_msgs
 )

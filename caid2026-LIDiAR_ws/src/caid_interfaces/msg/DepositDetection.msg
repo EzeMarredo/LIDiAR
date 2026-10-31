@@ -1,7 +1,8 @@
-# Bandeja / zona de depósito.
+# Depósito de un cubo (afuera del laberinto).
 std_msgs/Header header
 
 bool found
+string color                    # color del cubo que va en este depósito
 int32 u
 int32 v
 int32 width

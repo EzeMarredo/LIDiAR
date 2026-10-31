@@ -24,7 +24,8 @@ setup(
     },
     entry_points={
         'console_scripts': [
-            'navigation_node = caid_navigation.navigation_node:main'
+            'navigation_node = caid_navigation.navigation_node:main',
+            'fake_maze = caid_navigation.fake_maze:main',
         ],
     },
 )

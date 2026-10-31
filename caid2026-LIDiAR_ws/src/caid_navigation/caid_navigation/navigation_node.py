@@ -1,5 +1,611 @@
-def main():
-    print('Hi from caid_navigation.')
+"""Navegación autónoma por el laberinto del Armadillo (CAID 2026).
+
+Mapa: grilla de celdas de `maze.cell_length` construida durante la prueba
+(celdas visitadas, pasos abiertos entre celdas y flechas vistas de cada color).
+Celda (0, 0) = zona de inicio, afuera del laberinto. Rumbo 0 = hacia adentro (+y).
+
+Modos (NavCommand):
+  EXPLORE   buscar el cubo de un color. En cada celda: flecha de ese color >
+            celda vecina sin visitar > ir a la frontera más cercana (BFS).
+            Se detiene sola al ver el cubo buscado (TARGET_FOUND).
+  APPROACH  acercarse al cubo detectado hasta la distancia de agarre
+  RETURN    volver a la zona de inicio por el camino más corto conocido (BFS)
+  GOTO      ir a una celda conocida (BFS)
+  HOLD      quieto
+
+Publica la pose estimada como TF map -> base_footprint (para ver en RViz qué cree
+navigation sobre dónde está el robot).
+"""
+
+import math
+from collections import deque
+from enum import Enum
+
+from caid_interfaces.msg import (ArrowDetection, ArrowDetectionArray, CubeDetection,
+                                 NavCommand, NavStatus)
+from geometry_msgs.msg import TransformStamped, Twist
+from rcl_interfaces.msg import ParameterDescriptor
+import rclpy
+from rclpy.node import Node
+from std_msgs.msg import Float32MultiArray, Int32MultiArray
+from tf2_ros import TransformBroadcaster
+
+DXY = ((0, 1), (1, 0), (0, -1), (-1, 0))          # rumbo 0..3 -> paso en la grilla
+START = (0, 0)
+FIRST_CELL = (0, 1)
+REL = {'straight': 0, 'right': 1, 'left': -1}
+REL_NAME = {0: 'recto', 1: 'derecha', -1: 'izquierda', 2: 'media vuelta'}
+ARROW_REL = {ArrowDetection.FORWARD: 0, ArrowDetection.LEFT: -1,
+             ArrowDetection.RIGHT: 1, ArrowDetection.BACK: 2}
+
+
+def edge(a, b):
+    return (a, b) if a <= b else (b, a)
+
+
+def step(cell, heading):
+    dx, dy = DXY[heading % 4]
+    return (cell[0] + dx, cell[1] + dy)
+
+
+def heading_to_yaw(h):
+    return math.pi / 2.0 - h * math.pi / 2.0      # rumbo 0 = +y, 1 = +x
+
+
+class Phase(Enum):
+    HOLD = 0        # quieto, publicando ceros
+    MOVE = 1        # avanzando una celda
+    SETTLE = 2      # quieto en el centro de la celda, esperando lecturas frescas
+    TURN = 3        # girando en el lugar
+    APPROACH = 4    # acercándose al cubo
+    BACKUP = 5      # volviendo marcha atrás al centro de la celda
+
+
+class NavigationNode(Node):
+
+    def __init__(self):
+        super().__init__('navigation_node')
+
+        # ---------- parámetros ----------
+        self.rate = float(self._p('rate_hz', 20.0))
+        self.odom_mode = str(self._p('odometry', 'ticks'))            # ticks | time
+
+        self.cell = float(self._p('maze.cell_length', 0.32))
+        self.side_wall = float(self._p('maze.side_wall_max', 0.20))
+        self.front_wall = float(self._p('maze.front_wall_max', 0.22))
+        self.front_stop = float(self._p('maze.front_stop', 0.07))
+        self.side_target = float(self._p('maze.side_target', 0.06))
+
+        wheel_d = float(self._p('robot.wheel_diameter', 0.065))
+        ppr = int(self._p('robot.encoder_ppr', 20))
+        self.m_per_tick = math.pi * wheel_d / ppr
+
+        self.v_cruise = float(self._p('speed.linear', 0.15))
+        self.w_turn = float(self._p('speed.turn', 1.2))
+        self.v_backup = float(self._p('speed.backup', 0.08))
+
+        self.kp = float(self._p('centering.kp', 4.0))
+        self.kd = float(self._p('centering.kd', 0.3))
+        self.dead = float(self._p('centering.dead_zone', 0.01))
+        self.w_max = float(self._p('centering.max_angular', 1.0))
+
+        self.turn_mode = str(self._p('turn.mode', 'ticks'))            # ticks | time
+        self.ticks_90 = int(self._p('turn.ticks_90', 6))
+        self.time_90 = float(self._p('turn.time_90', 1.3))
+
+        self.settle_time = float(self._p('decision.settle_time', 0.4))
+        self.preference = [REL[s] for s in
+                           self._p('decision.preference', ['straight', 'right', 'left'])]
+
+        self.arrow_timeout = float(self._p('arrows.timeout', 4.0))
+        self.arrow_min_conf = float(self._p('arrows.min_confidence', 0.6))
+
+        self.grasp_x = float(self._p('approach.grasp_distance', 0.15))
+        self.app_tol = float(self._p('approach.tolerance', 0.01))
+        self.app_kp = float(self._p('approach.kp', 1.0))
+        self.app_vmax = float(self._p('approach.max_speed', 0.06))
+        self.app_fresh = float(self._p('approach.fresh', 0.5))
+        self.app_lost = float(self._p('approach.lost_timeout', 2.0))
+        self.cube_min_conf = float(self._p('approach.min_confidence', 0.5))
+
+        self.publish_tf = bool(self._p('tf.publish', True))
+        self.map_frame = str(self._p('tf.map_frame', 'map'))
+        self.base_frame = str(self._p('tf.base_frame', 'base_footprint'))
+
+        # ---------- estado ----------
+        self.front = self.left = self.right = None      # metros, None = sin lectura
+        self.w_center = 0.0
+        self._prev_e = None
+        self._prev_t = 0.0
+        self.ticks = None                               # (izq, der) pulsos acumulados
+        self._last_ticks = None
+        self.cubes = {}                                 # color -> (t, x, y) en base_link
+
+        self.mode = NavCommand.HOLD
+        self.target = ''
+        self.goal = START
+        self.status = NavStatus.HOLDING
+        self.detail = 'esperando comando'
+        self._reset_map()
+
+        self.phase = Phase.HOLD
+        self._phase_t0 = self._now()
+        self._last_loop_t = self._now()
+        self._turn_rel = 0
+        self._turn_progress = 0.0
+        self._v_cmd = 0.0
+
+        # ---------- ROS ----------
+        self.cmd_pub = self.create_publisher(Twist, '/cmd_vel', 10)
+        self.status_pub = self.create_publisher(NavStatus, '/navigation/status', 10)
+        self.tf_pub = TransformBroadcaster(self) if self.publish_tf else None
+        self.create_subscription(Float32MultiArray, '/ultrasonic', self._on_us, 10)
+        self.create_subscription(Int32MultiArray, '/wheel_ticks', self._on_ticks, 10)
+        self.create_subscription(ArrowDetectionArray, '/perception/arrows', self._on_arrows, 10)
+        self.create_subscription(CubeDetection, '/perception/cube', self._on_cube, 10)
+        self.create_subscription(NavCommand, '/navigation/command', self._on_cmd, 10)
+        self.create_timer(1.0 / self.rate, self._loop)
+        self.create_timer(0.1, self._publish_status)
+
+        self.get_logger().info(
+            f'navigation_node listo (celda {self.cell} m, odometría {self.odom_mode}, '
+            f'giros por {self.turn_mode})')
+
+    # ================= helpers =================
+    def _p(self, name, default):
+        desc = ParameterDescriptor(dynamic_typing=True)
+        return self.declare_parameter(name, default, desc).value
+
+    def _now(self):
+        return self.get_clock().now().nanoseconds * 1e-9
+
+    def _reset_pose(self):
+        self.cell_xy = START
+        self.heading = 0
+        self.offset = 0.0           # avance desde el centro de cell_xy, en el rumbo actual [m]
+
+    def _reset_map(self):
+        self._reset_pose()
+        self.visited = {START}
+        self.edges = set()          # pasos abiertos entre celdas vecinas
+        self.arrows = {}            # (celda, color) -> rumbo absoluto
+        self.arrows_used = set()    # celdas cuya flecha ya se siguió en este EXPLORE
+        self.pending = {}           # color -> (t, rumbo absoluto): flechas sin posición
+
+    def _start(self, phase):
+        self.phase = phase
+        self._phase_t0 = self._now()
+        self._turn_progress = 0.0
+
+    def _neighbor(self, rel):
+        return step(self.cell_xy, self.heading + rel)
+
+    def _rel_to(self, target):
+        d = (target[0] - self.cell_xy[0], target[1] - self.cell_xy[1])
+        if d not in DXY:
+            self.get_logger().error(f'{target} no es vecina de {self.cell_xy}')
+            return None
+        return {0: 0, 1: 1, 2: 2, 3: -1}[(DXY.index(d) - self.heading) % 4]
+
+    def _open_neighbors(self, cell):
+        return [n for n in (step(cell, h) for h in range(4)) if edge(cell, n) in self.edges]
+
+    def _bfs(self, start, is_goal):
+        prev = {start: None}
+        q = deque([start])
+        while q:
+            c = q.popleft()
+            if is_goal(c):
+                path = []
+                while c is not None:
+                    path.append(c)
+                    c = prev[c]
+                return path[::-1]
+            for n in self._open_neighbors(c):
+                if n not in prev:
+                    prev[n] = c
+                    q.append(n)
+        return None
+
+    def _is_frontier(self, cell):
+        return any(n not in self.visited for n in self._open_neighbors(cell))
+
+    def _store_arrow(self, cell, color, abs_dir):
+        if self.arrows.get((cell, color)) != abs_dir:
+            self.arrows[(cell, color)] = abs_dir
+            self.get_logger().info(f'Flecha {color} en {cell}: rumbo {abs_dir}')
+
+    def _target_seen(self):
+        det = self.cubes.get(self.target)
+        return det is not None and self._now() - det[0] <= self.app_fresh
+
+    # ================= callbacks =================
+    def _on_us(self, msg):
+        if len(msg.data) < 3:
+            return
+        self.front, self.left, self.right = [d if d >= 0.0 else None for d in msg.data[:3]]
+        self._update_centering()
+
+    def _update_centering(self):
+        l, r = self.left, self.right
+        lw = l is not None and l < self.side_wall
+        rw = r is not None and r < self.side_wall
+        if lw and rw:
+            e = (l - r) / 2.0               # > 0: más cerca de la derecha -> girar a la izquierda
+        elif lw:
+            e = l - self.side_target
+        elif rw:
+            e = self.side_target - r
+        else:
+            self.w_center, self._prev_e = 0.0, None
+            return
+        if abs(e) < self.dead:
+            e = 0.0
+        t = self._now()
+        de = 0.0
+        if self._prev_e is not None and t > self._prev_t:
+            de = (e - self._prev_e) / (t - self._prev_t)
+        self._prev_e, self._prev_t = e, t
+        w = self.kp * e + self.kd * de
+        self.w_center = max(-self.w_max, min(self.w_max, w))
+
+    def _on_ticks(self, msg):
+        d = list(msg.data)
+        if len(d) >= 4:                         # [FL, FR, RL, RR]: promedio por lado
+            self.ticks = ((d[0] + d[2]) / 2.0, (d[1] + d[3]) / 2.0)
+        elif len(d) >= 2:                       # [izq, der]
+            self.ticks = (d[0], d[1])
+
+    def _on_arrows(self, msg):
+        if self.phase == Phase.TURN:        # la dirección relativa cambia mientras gira
+            return
+        for a in msg.arrows:
+            rel = ARROW_REL.get(a.direction)
+            color = a.color.strip().lower()
+            if rel is None or not color or a.confidence < self.arrow_min_conf:
+                continue
+            abs_dir = (self.heading + rel) % 4
+            if a.position_valid and a.position.x > 0.0:
+                # la pared de la celda k adelante está a (k + 0.5) * cell del centro actual
+                k = max(0, round((a.position.x + self.offset) / self.cell - 0.5))
+                cell = self.cell_xy
+                for _ in range(k):
+                    cell = step(cell, self.heading)
+                self._store_arrow(cell, color, abs_dir)
+            else:
+                self.pending[color] = (self._now(), abs_dir)
+
+    def _on_cube(self, msg):
+        color = msg.color.strip().lower()
+        if msg.found and msg.position_valid and color and msg.confidence >= self.cube_min_conf:
+            self.cubes[color] = (self._now(), msg.position.x, msg.position.y)
+
+    def _on_cmd(self, msg):
+        if msg.reset_map:
+            self._reset_map()
+        elif msg.reset_pose:
+            self._reset_pose()
+        self.target = msg.target_color.strip().lower()
+        m = msg.mode
+
+        if m == NavCommand.HOLD:
+            self.mode = m
+            self.status, self.detail = NavStatus.HOLDING, 'HOLD por comando'
+            self._start(Phase.HOLD)
+        elif m == NavCommand.APPROACH:
+            self.mode = m
+            self.status, self.detail = NavStatus.APPROACHING, f'acercándome al cubo {self.target}'
+            self._start(Phase.APPROACH)
+        elif m in (NavCommand.EXPLORE, NavCommand.RETURN, NavCommand.GOTO):
+            self.mode = m
+            if m == NavCommand.EXPLORE:
+                self.arrows_used = set()
+            self.goal = START if m == NavCommand.RETURN else (msg.goal_x, msg.goal_y)
+            if self.phase in (Phase.HOLD, Phase.APPROACH):
+                self._resume()
+        else:
+            self.get_logger().warn(f'Modo desconocido: {m}')
+            return
+        self.get_logger().info(
+            f'Comando: modo {m} color "{self.target}" '
+            f'(reset_map={msg.reset_map}, reset_pose={msg.reset_pose})')
+
+    def _resume(self):
+        """Antes de decidir, volver al centro de la celda si quedó corrido."""
+        self._start(Phase.BACKUP if abs(self.offset) > self.app_tol else Phase.SETTLE)
+
+    # ================= lazo principal =================
+    def _tick_delta(self):
+        if self.ticks is None:
+            return 0.0
+        if self._last_ticks is None:
+            self._last_ticks = self.ticks
+            return 0.0
+        d = ((self.ticks[0] - self._last_ticks[0]) + (self.ticks[1] - self._last_ticks[1])) / 2.0
+        self._last_ticks = self.ticks
+        return d
+
+    def _dist_step(self, dt, dticks):
+        """Avance lineal desde el ciclo anterior, con el signo del último comando."""
+        mag = dticks * self.m_per_tick if self.odom_mode == 'ticks' else abs(self._v_cmd) * dt
+        return math.copysign(mag, self._v_cmd) if self._v_cmd != 0.0 else 0.0
+
+    def _loop(self):
+        t = self._now()
+        dt = t - self._last_loop_t
+        self._last_loop_t = t
+        dticks = self._tick_delta()
+
+        # EXPLORE termina sola al ver el cubo buscado
+        if (self.mode == NavCommand.EXPLORE and self.phase in (Phase.MOVE, Phase.SETTLE)
+                and self._target_seen()):
+            self.mode = NavCommand.HOLD
+            self.status = NavStatus.TARGET_FOUND
+            self.detail = f'veo el cubo {self.target}'
+            self.get_logger().info(self.detail)
+            self._start(Phase.HOLD)
+
+        tw = Twist()
+        if self.phase == Phase.MOVE:
+            tw = self._step_move(dt, dticks)
+        elif self.phase == Phase.TURN:
+            tw = self._step_turn(dt, dticks)
+        elif self.phase == Phase.APPROACH:
+            tw = self._step_approach(dt, dticks)
+        elif self.phase == Phase.BACKUP:
+            tw = self._step_backup(dt, dticks)
+        elif self.phase == Phase.SETTLE and t - self._phase_t0 >= self.settle_time:
+            self._decide()
+
+        self._v_cmd = tw.linear.x
+        self.cmd_pub.publish(tw)        # siempre, incluso ceros: lo necesita el watchdog de la ESP32
+        self._publish_tf()
+
+    # ---------- primitivas de movimiento ----------
+    def _step_move(self, dt, dticks):
+        self.offset += self._dist_step(dt, dticks)
+        f = self.front
+        if f is not None and f <= self.front_stop:
+            return self._arrive(by_wall=True)
+        if self.offset >= self.cell:
+            return self._arrive(by_wall=False)
+
+        v = self.v_cruise
+        if f is not None:
+            v = min(v, max(0.05, 1.5 * (f - self.front_stop)))   # frena al acercarse a una pared
+        tw = Twist()
+        tw.linear.x = v
+        tw.angular.z = self.w_center
+        return tw
+
+    def _arrive(self, by_wall):
+        # si una pared lo frenó antes de media celda, sigue en la misma celda (y se re-sincroniza)
+        if not (by_wall and self.offset < self.cell / 2.0):
+            prev = self.cell_xy
+            self.cell_xy = step(prev, self.heading)
+            self.edges.add(edge(prev, self.cell_xy))
+            self.visited.add(self.cell_xy)
+        self.offset = 0.0
+        self._start(Phase.SETTLE)
+        return Twist()
+
+    def _turn_total(self):
+        n = 2 if self._turn_rel == 2 else 1
+        return (self.ticks_90 if self.turn_mode == 'ticks' else self.time_90) * n
+
+    def _step_turn(self, dt, dticks):
+        self._turn_progress += dticks if self.turn_mode == 'ticks' else dt
+        done = self._turn_progress >= self._turn_total()
+
+        n = 2 if self._turn_rel == 2 else 1
+        if not done and self._now() - self._phase_t0 > 3.0 * self.time_90 * n:
+            self.get_logger().warn('Giro terminado por timeout (¿llegan los /wheel_ticks?)')
+            done = True
+
+        if done:
+            self.heading = (self.heading + self._turn_rel) % 4
+            self.pending.clear()
+            self._prev_e = None
+            self.offset = 0.0
+            self._start(Phase.MOVE)
+            return Twist()
+
+        tw = Twist()
+        tw.angular.z = self.w_turn if self._turn_rel in (-1, 2) else -self.w_turn
+        return tw
+
+    def _step_backup(self, dt, dticks):
+        before = self.offset
+        self.offset += self._dist_step(dt, dticks)
+        crossed = before != 0.0 and (before > 0.0) != (self.offset > 0.0)
+        if abs(self.offset) <= self.app_tol or crossed:
+            self.offset = 0.0
+            self._start(Phase.SETTLE)
+            return Twist()
+        tw = Twist()
+        tw.linear.x = -self.v_backup if self.offset > 0.0 else self.v_backup
+        return tw
+
+    def _step_approach(self, dt, dticks):
+        now = self._now()
+        det = self.cubes.get(self.target)
+        fresh = det is not None and now - det[0] <= self.app_fresh
+
+        if not fresh:
+            last_seen = det[0] if det is not None else self._phase_t0
+            if now - max(last_seen, self._phase_t0) > self.app_lost:
+                self.mode = NavCommand.HOLD
+                self.status = NavStatus.APPROACH_FAILED
+                self.detail = f'perdí el cubo {self.target}'
+                self.get_logger().warn(self.detail)
+                self._start(Phase.HOLD)
+            return Twist()              # sin detección fresca: espera quieto
+
+        self.offset += self._dist_step(dt, dticks)
+        e = det[1] - self.grasp_x
+        if abs(e) <= self.app_tol:
+            self.mode = NavCommand.HOLD
+            self.status = NavStatus.APPROACH_DONE
+            self.detail = f'cubo {self.target} a distancia de agarre'
+            self.get_logger().info(self.detail)
+            self._start(Phase.HOLD)
+            return Twist()
+
+        v = max(-self.app_vmax, min(self.app_vmax, self.app_kp * e))
+        if v > 0.0 and self.front is not None and self.front <= self.front_stop:
+            v = 0.0
+        tw = Twist()
+        tw.linear.x = v
+        tw.angular.z = self.w_center    # la base del brazo compensa el corrimiento lateral
+        return tw
+
+    # ---------- decisión ----------
+    def _sense_cell(self):
+        """Registra los pasos abiertos que ven los sensores. Devuelve los rel abiertos."""
+        opened = []
+        if self.front is not None and self.front > self.front_wall:
+            opened.append(0)
+        if self.right is not None and self.right > self.side_wall:
+            opened.append(1)
+        if self.left is not None and self.left > self.side_wall:
+            opened.append(-1)
+
+        for rel in opened:
+            n = self._neighbor(rel)
+            if self.cell_xy == START and n != FIRST_CELL:
+                continue                    # afuera del laberinto todo se ve abierto
+            self.edges.add(edge(self.cell_xy, n))
+
+        # flechas sin posición: se asignan a la próxima bifurcación o pared de frente
+        is_junction = len(opened) >= 2 or 0 not in opened
+        if is_junction and self.pending:
+            now = self._now()
+            for color, (t, abs_dir) in self.pending.items():
+                if now - t <= self.arrow_timeout:
+                    self._store_arrow(self.cell_xy, color, abs_dir)
+            self.pending.clear()
+        return opened
+
+    def _decide_explore(self):
+        self.status = NavStatus.EXPLORING
+        cell = self.cell_xy
+
+        abs_dir = self.arrows.get((cell, self.target))
+        if abs_dir is not None and cell not in self.arrows_used:
+            n = step(cell, abs_dir)
+            if edge(cell, n) in self.edges:
+                self.arrows_used.add(cell)
+                self.detail = f'flecha {self.target}'
+                return self._rel_to(n)
+            self.get_logger().warn(f'La flecha {self.target} de {cell} apunta a una pared')
+
+        for rel in self.preference:
+            n = self._neighbor(rel)
+            if edge(cell, n) in self.edges and n not in self.visited:
+                self.detail = 'celda nueva'
+                return rel
+
+        route = self._bfs(cell, self._is_frontier)
+        if route and len(route) > 1:
+            self.detail = f'hacia la zona sin explorar {route[-1]}'
+            return self._rel_to(route[1])
+
+        self.mode = NavCommand.HOLD
+        self.status = NavStatus.EXPLORED_ALL
+        self.detail = f'recorrí todo sin encontrar el cubo {self.target}'
+        return None
+
+    def _decide_goto(self):
+        cell, goal = self.cell_xy, self.goal
+        if cell == goal:
+            self.mode = NavCommand.HOLD
+            self.status = NavStatus.AT_START if goal == START else NavStatus.AT_GOAL
+            self.detail = 'en la zona de inicio' if goal == START else f'en la celda {goal}'
+            return None
+        route = self._bfs(cell, lambda c: c == goal)
+        if not route:
+            self.mode = NavCommand.HOLD
+            self.status = NavStatus.NO_ROUTE
+            self.detail = f'no conozco un camino a {goal}'
+            return None
+        self.status = NavStatus.RETURNING if goal == START else NavStatus.GOING
+        self.detail = f'hacia {goal} ({len(route) - 1} celdas)'
+        return self._rel_to(route[1])
+
+    def _decide(self):
+        if self.mode in (NavCommand.HOLD, NavCommand.APPROACH):
+            self._start(Phase.HOLD)
+            return
+        opened = self._sense_cell()
+        rel = self._decide_explore() if self.mode == NavCommand.EXPLORE else self._decide_goto()
+
+        if rel is None:
+            self.get_logger().info(f'Detenido: {self.detail}')
+            self._start(Phase.HOLD)
+            return
+
+        self.get_logger().info(
+            f'celda {self.cell_xy} rumbo {self.heading} abiertos {opened}: '
+            f'{REL_NAME[rel]} ({self.detail})')
+        if rel == 0:
+            self.offset = 0.0
+            self._start(Phase.MOVE)
+        else:
+            self._turn_rel = rel
+            self._start(Phase.TURN)
+
+    # ---------- salidas ----------
+    def _pose(self):
+        """Pose estimada: centro de la celda + avance + giro en curso (interpolado)."""
+        dx, dy = DXY[self.heading]
+        x = self.cell_xy[0] * self.cell + self.offset * dx
+        y = self.cell_xy[1] * self.cell + self.offset * dy
+        yaw = heading_to_yaw(self.heading)
+        if self.phase == Phase.TURN:
+            total = self._turn_total()
+            frac = min(1.0, self._turn_progress / total) if total > 0 else 0.0
+            if self._turn_rel == 2:
+                yaw += math.pi * frac                       # media vuelta a la izquierda
+            else:
+                yaw -= self._turn_rel * (math.pi / 2.0) * frac
+        return x, y, yaw
+
+    def _publish_tf(self):
+        if self.tf_pub is None:
+            return
+        x, y, yaw = self._pose()
+        tf = TransformStamped()
+        tf.header.stamp = self.get_clock().now().to_msg()
+        tf.header.frame_id = self.map_frame
+        tf.child_frame_id = self.base_frame
+        tf.transform.translation.x = x
+        tf.transform.translation.y = y
+        tf.transform.rotation.z = math.sin(yaw / 2.0)
+        tf.transform.rotation.w = math.cos(yaw / 2.0)
+        self.tf_pub.sendTransform(tf)
+
+    def _publish_status(self):
+        s = NavStatus()
+        s.header.stamp = self.get_clock().now().to_msg()
+        s.state = self.status
+        s.detail = self.detail
+        s.target_color = self.target
+        s.cell_x, s.cell_y = self.cell_xy
+        s.heading = self.heading
+        s.cells_visited = len(self.visited)
+        self.status_pub.publish(s)
+
+
+def main(args=None):
+    rclpy.init(args=args)
+    node = NavigationNode()
+    try:
+        rclpy.spin(node)
+    except KeyboardInterrupt:
+        pass
+    finally:
+        node.destroy_node()
+        rclpy.try_shutdown()
 
 
 if __name__ == '__main__':
