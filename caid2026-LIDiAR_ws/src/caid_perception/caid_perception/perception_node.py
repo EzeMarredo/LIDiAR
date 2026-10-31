@@ -20,6 +20,7 @@ ground_projection, deposits) que se testean con pytest. Este archivo solo
 traduce mensajes y parámetros.
 """
 
+import sys
 from typing import List, Optional
 
 from caid_interfaces.msg import (ArrowDetection, ArrowDetectionArray, CubeDetection,
@@ -280,8 +281,13 @@ def main(args=None):
     node = PerceptionNode()
     try:
         rclpy.spin(node)
-    except (KeyboardInterrupt, ExternalShutdownException):
-        pass
+    except KeyboardInterrupt:
+        print('[perception_node] cerrado con Ctrl+C', file=sys.stderr)
+    except ExternalShutdownException:
+        # rclpy convierte SIGINT/SIGTERM en un apagado "limpio" (código 0):
+        # sin este aviso el nodo desaparecía sin dejar rastro en la terminal
+        print('[perception_node] cerrado por una señal de apagado (SIGINT/SIGTERM)',
+              file=sys.stderr)
     finally:
         node.destroy_node()
         rclpy.try_shutdown()
