@@ -37,18 +37,20 @@ def world_to_pixel(pts_g):
     return uv[:, :2] / uv[:, 2:3]
 
 
-# Reglamento final (30/10): cuerpo 10 mm de ancho, punta 30 de ancho x 10 de largo.
-TIP_MM = 10
+# Anexo del reglamento final: cuerpo 10 mm de ancho, punta 70 de ancho x 50 de alto.
+TIP_MM = 50
+HEAD_W_MM = 70
 
 
-def arrow_polygon_mm(body_len):
-    return np.array([(-5, 0), (5, 0), (5, body_len), (15, body_len), (0, body_len + TIP_MM),
-                     (-15, body_len), (-5, body_len)], float)
+def arrow_polygon_mm(body_len, head_w=HEAD_W_MM, head_l=TIP_MM):
+    return np.array([(-5, 0), (5, 0), (5, body_len), (head_w / 2, body_len),
+                     (0, body_len + head_l), (-head_w / 2, body_len), (-5, body_len)], float)
 
 
-def draw_arrow(img, body_len, px_per_mm, rot_deg, center, color):
-    P = arrow_polygon_mm(body_len)
-    P[:, 1] -= (body_len + TIP_MM) / 2
+def draw_arrow(img, body_len, px_per_mm, rot_deg, center, color, head_w=HEAD_W_MM,
+               head_l=TIP_MM):
+    P = arrow_polygon_mm(body_len, head_w, head_l)
+    P[:, 1] -= (body_len + head_l) / 2
     th = math.radians(rot_deg)
     R = np.array([[math.cos(th), -math.sin(th)], [math.sin(th), math.cos(th)]])
     Q = (P @ R.T) * px_per_mm
@@ -194,12 +196,12 @@ def test_cube_cut_by_image_border_is_reported_without_position():
 
 
 # ------------------------------------------------------------------ flechas
-CASES = [(20, 1), (50, 2), (85, 3)]
+CASES = [(30, 1), (60, 2), (100, 3)]
 
 
 @pytest.mark.parametrize('body_len,klass', CASES)
 @pytest.mark.parametrize('rot', [-30, -15, 0, 15, 30, 90, -90, 180])
-@pytest.mark.parametrize('scale', [0.8, 1.0, 1.5, 3.0])     # px/mm: ~0.95 a 0.25 m
+@pytest.mark.parametrize('scale', [0.8, 1.0, 1.5, 2.5])     # px/mm: ~0.95 a 0.3 m
 def test_arrow_class_and_direction(body_len, klass, rot, scale):
     m = np.zeros((480, 640), np.uint8)
     draw_arrow(m, body_len, scale, rot, (320, 240), 255)
@@ -226,7 +228,7 @@ def test_arrow_under_perspective(body_len, klass, k):
 
 def test_far_arrow_is_discarded_not_misread():
     m = np.zeros((480, 640), np.uint8)
-    draw_arrow(m, 85, 0.4, 15, (320, 240), 255)       # ~1.9 m: cuerpo de 4 px
+    draw_arrow(m, 100, 0.4, 15, (320, 240), 255)      # ~1.9 m: cuerpo de 4 px
     cs, _ = cv2.findContours(m, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_NONE)
     assert analyze_arrow_contour(max(cs, key=cv2.contourArea), ArrowParams()) is None
 
@@ -243,8 +245,8 @@ def test_squares_and_blobs_are_not_arrows():
 
 def test_detect_arrows_in_color_image():
     img = np.full((480, 640, 3), 200, np.uint8)
-    draw_arrow(img, 50, 2.0, 90, (200, 240), BGR['green'])     # apunta a la izquierda
-    draw_arrow(img, 20, 2.0, -90, (460, 240), BGR['red'])      # apunta a la derecha
+    draw_arrow(img, 60, 1.5, 90, (170, 240), BGR['green'])     # apunta a la izquierda
+    draw_arrow(img, 30, 1.5, -90, (470, 240), BGR['red'])      # apunta a la derecha
     hsv = cv2.cvtColor(img, cv2.COLOR_BGR2HSV)
     found = {a.color: a for a in detect_arrows(hsv, COLORS, ArrowParams(use_length_class=True))}
     assert found['green'].direction == LEFT and found['green'].shape.length_class == 2
@@ -253,9 +255,9 @@ def test_detect_arrows_in_color_image():
 
 # Los tres tamaños del reglamento final, a distancias reales. Por defecto no se
 # clasifica el largo.
-@pytest.mark.parametrize('body_len', [20, 50, 85])
+@pytest.mark.parametrize('body_len', [30, 60, 100])
 @pytest.mark.parametrize('rot', [-25, 0, 25, 90, -90, 180])
-@pytest.mark.parametrize('dist', [0.25, 0.5, 0.8])
+@pytest.mark.parametrize('dist', [0.3, 0.5, 0.8])
 def test_track_arrows_direction_without_length_class(body_len, rot, dist):
     img = np.full((480, 640, 3), 200, np.uint8)
     draw_arrow(img, body_len, 751e-3 / dist, rot, (320, 240), BGR['red'])   # fx = 751 (OV3660)
@@ -272,11 +274,12 @@ def test_track_arrows_direction_without_length_class(body_len, rot, dist):
     assert a.confidence > 0.6                        # el largo ya no la penaliza
 
 
-def _realistic_arrow_hsv(body_len, dist, rot, seed):
+def _realistic_arrow_hsv(body_len, dist, rot, seed, head_w=HEAD_W_MM, head_l=TIP_MM):
     """Flecha roja como la entrega la cámara: antialias, ruido, JPEG y el blur del nodo."""
     ss = 4
     img = np.full((480 * ss, 640 * ss, 3), 190, np.uint8)
-    draw_arrow(img, body_len, 751e-3 / dist * ss, rot, (320 * ss, 240 * ss), (35, 35, 190))
+    draw_arrow(img, body_len, 751e-3 / dist * ss, rot, (320 * ss, 240 * ss), (35, 35, 190),
+               head_w, head_l)
     img = cv2.resize(img, (640, 480), interpolation=cv2.INTER_AREA)
     rng = np.random.default_rng(seed)
     img = np.clip(img + rng.normal(0, 4, img.shape), 0, 255).astype(np.uint8)
@@ -287,20 +290,33 @@ def _realistic_arrow_hsv(body_len, dist, rot, seed):
 
 @pytest.mark.parametrize('body_len,klass', CASES)
 @pytest.mark.parametrize('rot', [-30, 0, 30, 90, 180])
-@pytest.mark.parametrize('dist', [0.35, 0.6, 0.8])
-def test_thin_arrow_after_jpeg(body_len, klass, rot, dist):
-    """
-    Cuerpo fino y punta corta: el vértice rasterizado es romo.
-
-    Antes de estimar el eje con el cuerpo, elegir un píxel u otro de la punta
-    inclinaba el eje y la flecha grande se descartaba casi siempre.
-    """
+@pytest.mark.parametrize('dist', [0.35, 0.6, 0.9])
+def test_official_arrow_after_jpeg(body_len, klass, rot, dist):
+    """Flecha oficial (cuerpo fino, punta grande) tal como la entrega la cámara."""
     hsv = _realistic_arrow_hsv(body_len, dist, rot, seed=body_len + rot + 100)
     found = [a for a in detect_arrows(hsv, COLORS, ArrowParams(use_length_class=True))
              if a.color == 'red']
     assert len(found) == 1
     assert found[0].direction == direction_from_angle(math.radians(90 + rot))
     assert found[0].shape.length_class == klass
+
+
+@pytest.mark.parametrize('body_len', [20, 50, 85])
+@pytest.mark.parametrize('rot', [-30, 0, 30, 90, 180])
+@pytest.mark.parametrize('dist', [0.35, 0.6, 0.8])
+def test_short_head_arrow_direction(body_len, rot, dist):
+    """
+    Variante con punta corta y angosta (34 x 14 mm, como las primeras impresas).
+
+    Con los parámetros oficiales el sentido se tiene que leer igual: punta
+    roma, cuerpo largo y fino. Antes de estimar el eje con el cuerpo, elegir un
+    píxel u otro de la punta inclinaba el eje y la flecha larga se descartaba.
+    """
+    hsv = _realistic_arrow_hsv(body_len, dist, rot, seed=body_len + rot + 107,
+                               head_w=34, head_l=14)
+    found = [a for a in detect_arrows(hsv, COLORS, ArrowParams()) if a.color == 'red']
+    assert len(found) == 1
+    assert found[0].direction == direction_from_angle(math.radians(90 + rot))
 
 
 def test_direction_sectors():
@@ -311,10 +327,10 @@ def test_direction_sectors():
 
 
 # ------------------------------------------------------------------ filtro temporal
-def _frame(with_arrow, body_len=50):
+def _frame(with_arrow, body_len=60):
     img = np.full((480, 640, 3), 200, np.uint8)
     if with_arrow:
-        draw_arrow(img, body_len, 2.0, 90, (320, 240), BGR['blue'])
+        draw_arrow(img, body_len, 1.5, 90, (320, 240), BGR['blue'])
     return detect_arrows(cv2.cvtColor(img, cv2.COLOR_BGR2HSV), COLORS, ArrowParams())
 
 

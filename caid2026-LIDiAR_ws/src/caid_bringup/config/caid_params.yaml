@@ -53,12 +53,22 @@ perception_node:
     cube.metric_tol: 0.6
     cube.platform_height: 0.10       # columnas de 10 cm (reglamento final); -1 = sin filtro
     arrow.min_area_px: 120
-    arrow.min_solidity: 0.45         # flecha grande (cuerpo 85 x 10 mm): ideal 0.54
+    arrow.min_solidity: 0.40         # flecha "lejos" (L = 100): ideal 0.48
     arrow.max_solidity: 0.92
     arrow.min_body_px: 6.0           # cuerpo de 10 mm en >= 6 px: alcance ~1 m
-    arrow.min_wing_ratio: 1.5
-    arrow.max_wing_ratio: 3.4
+    arrow.min_wing_ratio: 1.5        # alas/cuerpo: ~6.4 la oficial, ~2.5-3 puntas angostas
+    arrow.max_wing_ratio: 9.0
     arrow.max_apex_offset: 0.35
+    # Geometría del anexo del reglamento (mm). Si las flechas impresas difieren,
+    # cargar acá las medidas reales: solo importan los cocientes.
+    arrow.head_len_mm: 50.0
+    arrow.head_width_mm: 70.0
+    arrow.body_width_mm: 10.0
+    arrow.body_len_mm: [30.0, 60.0, 100.0]
+    # true: publica segments = 1 / 2 / 3 (segmentos rectos antes de la curva).
+    # Activar con flechas que respeten las medidas de arriba: el filtro temporal
+    # exige mayoría también en el largo.
+    arrow.use_length_class: false
     tracker.window: 5                # n
     tracker.min_hits: 3              # k: una flecha se confirma con 3 de 5 cuadros
     tracker.gate_px: 60.0
