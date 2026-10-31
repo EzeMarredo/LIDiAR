@@ -326,6 +326,17 @@ def test_tracker_needs_k_of_n():
     assert len(out) == 1 and out[0].direction == LEFT and out[0].length_class == 0
 
 
+def test_tracker_survives_track_with_empty_window():
+    """Regresión: flecha vista, 5 cuadros sin verla y vuelve a aparecer."""
+    tr = ArrowTracker(TrackerParams(window=5, min_hits=3, max_missed=5))
+    tr.update(_frame(True))
+    for _ in range(5):
+        assert tr.update(_frame(False)) == []
+    assert tr.update(_frame(True)) == []                # pista nueva, no confirmada
+    tr.update(_frame(True))
+    assert len(tr.update(_frame(True))) == 1
+
+
 def test_tracker_ignores_single_glitch():
     tr = ArrowTracker(TrackerParams(window=5, min_hits=3))
     outs = [tr.update(_frame(f)) for f in (True, False, False, True, False)]

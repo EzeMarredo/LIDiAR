@@ -66,9 +66,10 @@ class ArrowTracker:
     def update(self, detections: List[ArrowCandidate]) -> List[ConfirmedArrow]:
         unmatched = list(detections)
         for tr in self.tracks:
+            ref = tr.last
             best, best_d = None, self.p.gate_px
             for det in unmatched:
-                if det.color_id != tr.color_id:
+                if ref is None or det.color_id != tr.color_id:
                     continue
                 d = float(np.linalg.norm(np.array([det.u + det.w / 2.0,
                                                    det.v + det.h / 2.0]) - tr.center()))
@@ -87,7 +88,12 @@ class ArrowTracker:
             self._next_id += 1
             tr.hits.append(det)
             self.tracks.append(tr)
-        self.tracks = [t for t in self.tracks if t.missed <= self.p.max_missed]
+        # Una pista sin ninguna detección dentro de la ventana no tiene posición
+        # (last = None) y no puede asociarse: se borra aunque missed <= max_missed.
+        # Con window = max_missed = 5 eso pasaba al quinto cuadro sin ver la
+        # flecha, y la próxima detección del mismo color rompía center().
+        self.tracks = [t for t in self.tracks
+                       if t.missed <= self.p.max_missed and t.last is not None]
         return [c for c in (self._confirm(t) for t in self.tracks) if c is not None]
 
     def _confirm(self, tr: ArrowTrack) -> Optional[ConfirmedArrow]:
