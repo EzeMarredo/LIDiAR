@@ -1,4 +1,11 @@
-# ESP32-CAM (AI-Thinker): PSRAM necesaria para la camara
+# AI-Thinker ESP32-CAM: ESP32 con 4 MB de flash y PSRAM
+CONFIG_IDF_TARGET="esp32"
+CONFIG_ESPTOOLPY_FLASHSIZE_4MB=y
+
+# Particion de app grande (1.5 MB), ya viene con ESP-IDF
+CONFIG_PARTITION_TABLE_SINGLE_APP_LARGE=y
+
+# PSRAM (necesaria para VGA con 2 frame buffers)
 CONFIG_SPIRAM=y
-CONFIG_FREERTOS_HZ=1000
-CONFIG_ESP_MAIN_TASK_STACK_SIZE=8192
+
+CONFIG_ESP_DEFAULT_CPU_FREQ_MHZ_240=y
