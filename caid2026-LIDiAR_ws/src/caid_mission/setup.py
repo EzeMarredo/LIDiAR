@@ -26,6 +26,7 @@ setup(
         'console_scripts': [
             'mission_node = caid_mission.mission_node:main',
             'fake_arm = caid_mission.fake_arm:main',
+            'sim_judge = caid_mission.sim_judge:main',
         ],
     },
 )

@@ -78,7 +78,7 @@ perception_node:
 
 nav_decision_node:
   ros__parameters:
-    segment_length: 0.30             # TODO medir en la pista (largo de un "segmento")
+    segment_length: 0.40             # grilla final ~40 cm (medir en la pista)
     assoc_gate_fraction: 0.65        # ventana de asociación = 0.65 x segmento
     min_arrow_confidence: 0.5
     arrow_ignore_after_junction_s: 1.0
@@ -124,3 +124,17 @@ mission_node:
     # deposit.points.red:   [0.18, 0.08, 0.06]
     # deposit.points.green: [0.18, 0.00, 0.06]
     # deposit.points.blue:  [0.18, -0.08, 0.06]
+
+navigation_node:
+  ros__parameters:
+    # Grilla final informada por la organización: ~40 cm entre centros de celda.
+    # MEDIR EN LA PISTA (centro a centro de dos pasillos paralelos) y ajustar:
+    # la odometría cuenta celdas con este valor (2 cm de error = 1 celda cada 20).
+    maze.cell_length: 0.40
+    # Con ~38 cm de pasillo libre y ~20 cm entre los ultrasónicos laterales, el
+    # robot centrado lee ~9 cm a cada pared. Umbrales a mitad de camino entre
+    # "pared al lado/enfrente" y "abierto". Verificar con el robot en la pista.
+    maze.side_target: 0.09
+    maze.side_wall_max: 0.25
+    maze.front_wall_max: 0.30
+    maze.front_stop: 0.07

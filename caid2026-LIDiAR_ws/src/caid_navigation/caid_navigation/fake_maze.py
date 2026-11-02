@@ -26,12 +26,22 @@ Laberinto (rumbo 0 = +y, hacia adentro):
 Cubos: R rojo, G verde, B azul. Hay un bucle por arriba.
 Flechas en las bifurcaciones (0,3), (1,3), (1,4) y (-1,3).
 
-Uso: ros2 launch caid_bringup sim.launch.xml
+Con el parámetro 'world' carga en cambio un laberinto de Gazebo generado por
+caid_04_a_world.py (paredes, islas, cubos, flechas en pared) y decide qué
+flechas "ve" con un modelo de la cámara real: campo visual, alcance, ángulo de
+incidencia sobre la pared y línea de visión (ver maze_world.py). Así se prueba
+la lógica completa sobre los laberintos del equipo, con flechas que el robot de
+verdad podría leer.
+
+Uso:
+    ros2 launch caid_bringup sim.launch.xml
+    ros2 launch caid_bringup sim_mission.launch.xml world:=<ruta>/caid_laberinto_2.world
 """
 
 import math
 
 from caid_interfaces.msg import ArrowDetection, ArrowDetectionArray, CubeDetection, NavStatus
+from caid_navigation.maze_world import CameraModel, load_world, Maze
 from geometry_msgs.msg import Point
 import rclpy
 from rclpy.node import Node
@@ -62,6 +72,7 @@ CUBES = {(2, 4): 'red', (-1, 5): 'green', (2, 1): 'blue'}
 
 CELL = 0.32                                   # largo de celda [m] (igual a maze.cell_length)
 OPEN, WALL_FRONT, WALL_SIDE = 0.60, 0.10, 0.06
+ROBOT_US_SPAN = 0.20                          # m entre ultrasónicos laterales (aprox.)
 REL_TO_ARROW = {0: ArrowDetection.FORWARD, 1: ArrowDetection.RIGHT,
                 2: ArrowDetection.BACK, 3: ArrowDetection.LEFT}
 
@@ -73,6 +84,7 @@ COLORS = {
     'start': (0.3, 0.8, 0.3, 0.6),
     'visited': (0.4, 0.7, 1.0, 0.6),
     'wall': (0.25, 0.25, 0.3, 1.0),
+    'island': (0.35, 0.35, 0.4, 1.0),
 }
 
 
@@ -108,6 +120,27 @@ class FakeMaze(Node):
         self.cell, self.heading = START, 0
         self.visited = {START}
 
+        world = str(self.declare_parameter('world', '').value)
+        # celda con la que navigation_node publica la pose (maze.cell_length): el
+        # dibujo se escala a esa medida para que el robot quede sobre su celda en RViz
+        self.disp = float(self.declare_parameter('display_cell', CELL).value)
+        # pared lateral con el robot centrado: (pasillo libre - ancho entre sensores) / 2
+        self.side = max(0.03, (self.disp - 0.02 - ROBOT_US_SPAN) / 2.0)
+        self.cam = CameraModel(
+            hfov_deg=float(self.declare_parameter('camera.hfov_deg', 46.0).value),
+            max_range=float(self.declare_parameter('camera.max_range', 0.9).value),
+            max_incidence_deg=float(
+                self.declare_parameter('camera.max_incidence_deg', 40.0).value))
+        self.maze: Maze = None
+        if world:
+            self.maze = load_world(world)
+            self.get_logger().info(
+                f'laberinto {self.maze.name}: {len(self.maze.cells) - 1} celdas, paso '
+                f'{self.maze.pitch:.3f} m, {len(self.maze.arrows)} flechas, cubos '
+                f'{sorted(self.maze.cubes.values())}. Cámara: FOV {self.cam.hfov_deg:.0f} '
+                f'grados, {self.cam.max_range} m, incidencia <= '
+                f'{self.cam.max_incidence_deg:.0f} grados')
+
         self.us_pub = self.create_publisher(Float32MultiArray, '/fake_us', 10)
         self.arrow_pub = self.create_publisher(ArrowDetectionArray, '/perception/arrows', 10)
         self.cube_pub = self.create_publisher(CubeDetection, '/perception/cube', 10)
@@ -117,6 +150,13 @@ class FakeMaze(Node):
         self.create_timer(0.1, self.publish_sensors)
         self.create_timer(0.5, self.publish_markers)
         self.get_logger().info('Laberinto falso listo')
+
+    # ---------- el laberinto activo: el de Gazebo o el de este archivo ----------
+    def _open(self, a, b):
+        return self.maze.is_open(a, b) if self.maze else is_open(a, b)
+
+    def _cubes(self):
+        return self.maze.cubes if self.maze else CUBES
 
     def on_status(self, msg):
         self.cell, self.heading = (msg.cell_x, msg.cell_y), msg.heading
@@ -130,27 +170,36 @@ class FakeMaze(Node):
         stamp = self.get_clock().now().to_msg()
 
         # ultrasonicos [frente, izq, der]
-        front = OPEN if is_open(c, step(c, h)) else WALL_FRONT
-        right = OPEN if is_open(c, step(c, h + 1)) else WALL_SIDE
-        left = OPEN if is_open(c, step(c, h + 3)) else WALL_SIDE
+        front = OPEN if self._open(c, step(c, h)) else WALL_FRONT
+        right = OPEN if self._open(c, step(c, h + 1)) else self.side
+        left = OPEN if self._open(c, step(c, h + 3)) else self.side
         if c == START:                           # afuera del laberinto
             left = right = OPEN
         self.us_pub.publish(Float32MultiArray(data=[front, left, right]))
 
-        # flechas: solo mientras el robot se acerca a la bifurcacion (como la camara real)
         arr = ArrowDetectionArray()
         arr.header.stamp = stamp
         arr.header.frame_id = 'base_link'
-        for (cell, col), abs_dir in ARROWS.items():
-            if step(c, h) == cell:
+        if self.maze:
+            # flechas en pared que la cámara real podría leer desde esta pose
+            for a in self.maze.visible_arrows(c, h, self.cam):
+                if a.points is None:
+                    continue
                 arr.arrows.append(ArrowDetection(
-                    direction=REL_TO_ARROW[(abs_dir - h) % 4], color=col,
-                    segments=1, confidence=0.9, position_valid=False))
+                    direction=REL_TO_ARROW[(a.points - h) % 4], color=a.color,
+                    segments=a.length_class, confidence=0.9, position_valid=False))
+        else:
+            # flechas: solo mientras el robot se acerca a la bifurcacion
+            for (cell, col), abs_dir in ARROWS.items():
+                if step(c, h) == cell:
+                    arr.arrows.append(ArrowDetection(
+                        direction=REL_TO_ARROW[(abs_dir - h) % 4], color=col,
+                        segments=1, confidence=0.9, position_valid=False))
         if arr.arrows:
             self.arrow_pub.publish(arr)
 
         # cubo: a distancia de agarre cuando el robot esta en su celda
-        col = CUBES.get(c)
+        col = self._cubes().get(c)
         if col:
             cube = CubeDetection(found=True, color=col, position_valid=True, confidence=0.9)
             cube.header.stamp = stamp
@@ -172,15 +221,18 @@ class FakeMaze(Node):
         return m
 
     def publish_markers(self):
+        if self.maze:
+            self.marker_pub.publish(self._world_markers())
+            return
         ma = MarkerArray()
         mid = 0
 
         for c in sorted(maze_cells()):
-            cx, cy = c[0] * CELL, c[1] * CELL
+            cx, cy = c[0] * self.disp, c[1] * self.disp
 
             name = 'start' if c == START else ('visited' if c in self.visited else 'floor')
             ma.markers.append(self._marker('floor', mid, Marker.CUBE, cx, cy, -0.003,
-                                           CELL * 0.97, CELL * 0.97, 0.004, color(name)))
+                                           self.disp * 0.97, self.disp * 0.97, 0.004, color(name)))
             mid += 1
 
             if c == START:                       # el inicio esta afuera: sin paredes
@@ -189,8 +241,8 @@ class FakeMaze(Node):
                 if is_open(c, step(c, h)):
                     continue
                 dx, dy = DXY[h]
-                wx, wy = cx + dx * CELL / 2.0, cy + dy * CELL / 2.0
-                sx, sy = (CELL, 0.01) if dy != 0 else (0.01, CELL)
+                wx, wy = cx + dx * self.disp / 2.0, cy + dy * self.disp / 2.0
+                sx, sy = (self.disp, 0.01) if dy != 0 else (0.01, self.disp)
                 ma.markers.append(self._marker('walls', mid, Marker.CUBE, wx, wy, 0.10,
                                                sx, sy, 0.20, color('wall')))
                 mid += 1
@@ -201,7 +253,7 @@ class FakeMaze(Node):
             k = per_cell.get(c, 0)
             per_cell[c] = k + 1
             ma.markers.append(self._marker('arrows', mid, Marker.ARROW,
-                                           c[0] * CELL, c[1] * CELL, 0.12 + 0.05 * k,
+                                           c[0] * self.disp, c[1] * self.disp, 0.12 + 0.05 * k,
                                            0.14, 0.03, 0.03, color(col),
                                            yaw=heading_to_yaw(abs_dir)))
             mid += 1
@@ -209,11 +261,52 @@ class FakeMaze(Node):
         # cubos: en una esquina de la celda para que el robot no los tape (dibujados de 30 mm)
         for c, col in CUBES.items():
             ma.markers.append(self._marker('cubes', mid, Marker.CUBE,
-                                           c[0] * CELL + 0.10, c[1] * CELL + 0.10,
+                                           c[0] * self.disp + 0.10, c[1] * self.disp + 0.10,
                                            0.015, 0.03, 0.03, 0.03, color(col)))
             mid += 1
 
         self.marker_pub.publish(ma)
+
+    def _world_markers(self):
+        mz = self.maze
+        k = self.disp / mz.pitch                 # metros del .world -> metros de RViz
+        P = self.disp
+        ma = MarkerArray()
+        mid = 0
+        for c in sorted(mz.cells):
+            name = 'start' if c == START else ('visited' if c in self.visited else 'floor')
+            ma.markers.append(self._marker('floor', mid, Marker.CUBE, c[0] * P, c[1] * P,
+                                           -0.003, P * 0.97, P * 0.97, 0.004, color(name)))
+            mid += 1
+        for c in sorted(mz.solid):
+            ma.markers.append(self._marker('islands', mid, Marker.CUBE, c[0] * P, c[1] * P,
+                                           0.10, P, P, 0.20, color('island')))
+            mid += 1
+        for (x0, y0), (x1, y1) in mz.walls():
+            horizontal = abs(y1 - y0) < 1e-6
+            sx, sy = (abs(x1 - x0) * k, 0.02) if horizontal else (0.02, abs(y1 - y0) * k)
+            ma.markers.append(self._marker('walls', mid, Marker.CUBE, (x0 + x1) / 2 * k,
+                                           (y0 + y1) / 2 * k, 0.10, sx, sy, 0.20,
+                                           color('wall')))
+            mid += 1
+        for a in mz.arrows:
+            if a.points is None:
+                continue
+            nx, ny = -DXY[a.wall][0], -DXY[a.wall][1]
+            ma.markers.append(self._marker('arrows', mid, Marker.ARROW,
+                                           a.pos[0] * k + 0.02 * nx, a.pos[1] * k + 0.02 * ny,
+                                           0.10, 0.08 + 0.02 * a.length_class, 0.02, 0.02,
+                                           color(a.color), yaw=heading_to_yaw(a.points)))
+            mid += 1
+        for c, col in mz.cubes.items():
+            ma.markers.append(self._marker('cubes', mid, Marker.CUBE, c[0] * P, c[1] * P,
+                                           0.09, 0.03, 0.03, 0.03, color(col)))
+            mid += 1
+        for col, (x, y) in mz.deposits.items():
+            ma.markers.append(self._marker('deposits', mid, Marker.CYLINDER, x * k, y * k,
+                                           0.02, 0.10, 0.10, 0.04, color(col)))
+            mid += 1
+        return ma
 
 
 def main(args=None):

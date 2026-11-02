@@ -1,6 +1,20 @@
 <launch>
+  <!-- Simulación lógica: navigation_node + laberinto falso (sin física).
+         ros2 launch caid_bringup sim.launch.xml
+         ros2 launch caid_bringup sim.launch.xml world:=<ruta>/caid_laberinto_2.world
+       Con world, fake_maze carga el laberinto de Gazebo del equipo y "ve" solo las
+       flechas que la cámara real podría leer (incidence = ángulo máximo sobre la pared). -->
   <let name="params" value="$(find-pkg-share caid_bringup)/config/caid_params.yaml"/>
   <let name="model"  value="$(find-pkg-share caid_description)/urdf/armadillo.urdf.xacro"/>
+  <arg name="world"     default=""/>
+  <arg name="rviz"      default="true"/>
+  <arg name="cell"      default="0.40"/>   <!-- paso de la grilla final (~40 cm entre centros) -->
+  <arg name="incidence" default="40.0"/>   <!-- grados: medido con las flechas de PLA -->
+  <arg name="range"     default="0.9"/>    <!-- m -->
+  <arg name="v"         default="0.15"/>   <!-- m/s; más alto acelera la simulación -->
+  <arg name="w"         default="1.2"/>    <!-- rad/s -->
+  <arg name="t90"       default="1.3"/>    <!-- s por giro de 90 grados (modo tiempo) -->
+  <arg name="settle"    default="0.6"/>    <!-- s quieto antes de decidir -->
 
   <!-- Modelo del Armadillo -->
   <node pkg="robot_state_publisher" exec="robot_state_publisher">
@@ -13,13 +27,23 @@
     <param from="$(var params)"/>
     <param name="odometry" value="time"/>
     <param name="turn.mode" value="time"/>
-    <param name="decision.settle_time" value="0.6"/>
+    <param name="maze.cell_length" value="$(var cell)"/>
+    <param name="speed.linear" value="$(var v)"/>
+    <param name="speed.turn" value="$(var w)"/>
+    <param name="turn.time_90" value="$(var t90)"/>
+    <param name="decision.settle_time" value="$(var settle)"/>
     <remap from="/ultrasonic" to="/fake_us"/>
   </node>
 
   <!-- Laberinto falso -->
-  <node pkg="caid_navigation" exec="fake_maze" output="screen"/>
+  <node pkg="caid_navigation" exec="fake_maze" output="screen">
+    <param name="world" value="$(var world)"/>
+    <param name="display_cell" value="$(var cell)"/>
+    <param name="camera.max_incidence_deg" value="$(var incidence)"/>
+    <param name="camera.max_range" value="$(var range)"/>
+  </node>
 
   <!-- RViz -->
-  <node pkg="rviz2" exec="rviz2" args="-d $(find-pkg-share caid_bringup)/rviz/sim.rviz"/>
+  <node pkg="rviz2" exec="rviz2" args="-d $(find-pkg-share caid_bringup)/rviz/sim.rviz"
+        if="$(var rviz)"/>
 </launch>

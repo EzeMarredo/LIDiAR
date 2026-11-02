@@ -1,17 +1,50 @@
 <launch>
   <!-- Prueba completa simulada: laberinto falso + navegación + misión + brazo falso.
-       La misión arranca sola a los 4 s (autostart). Ver caid_mission/README_mission.md -->
+       La misión arranca sola a los 4 s (autostart). Ver caid_mission/README_mission.md
+         ros2 launch caid_bringup sim_mission.launch.xml world:=<ruta>.world
+       Con judge:=true, sim_judge anota el resultado en 'results' (CSV) y cierra todo
+       al terminar: es lo que usa sim_batch.sh para correr muchos laberintos. -->
   <let name="params" value="$(find-pkg-share caid_bringup)/config/caid_params.yaml"/>
   <arg name="pick_fail_first" default="0"/>   <!-- PICK que fallan al principio (prueba de reintento) -->
+  <arg name="world"     default=""/>
+  <arg name="rviz"      default="true"/>
+  <arg name="cell"      default="0.40"/>
+  <arg name="incidence" default="40.0"/>
+  <arg name="range"     default="0.9"/>
+  <arg name="v"         default="0.15"/>
+  <arg name="w"         default="1.2"/>
+  <arg name="t90"       default="1.3"/>
+  <arg name="settle"    default="0.6"/>
+  <arg name="strategy"  default="first_arrow"/>
+  <arg name="judge"     default="false"/>
+  <arg name="results"   default="~/caid_sim_resultados.csv"/>
+  <arg name="timeout"   default="1800.0"/>
+  <arg name="label"     default="$(var world)"/>
 
-  <include file="$(find-pkg-share caid_bringup)/launch/sim.launch.xml"/>
+  <include file="$(find-pkg-share caid_bringup)/launch/sim.launch.xml">
+    <arg name="world" value="$(var world)"/>
+    <arg name="rviz" value="$(var rviz)"/>
+    <arg name="cell" value="$(var cell)"/>
+    <arg name="incidence" value="$(var incidence)"/>
+    <arg name="range" value="$(var range)"/>
+    <arg name="v" value="$(var v)"/>
+    <arg name="w" value="$(var w)"/>
+    <arg name="t90" value="$(var t90)"/>
+    <arg name="settle" value="$(var settle)"/>
+  </include>
 
   <node pkg="caid_mission" exec="fake_arm" output="screen">
     <param name="pick_fail_first" value="$(var pick_fail_first)"/>
   </node>
   <node pkg="caid_mission" exec="mission_node" output="screen">
     <param from="$(var params)"/>
+    <param name="strategy" value="$(var strategy)"/>
     <param name="autostart" value="true"/>
     <param name="autostart_delay" value="4.0"/>
+  </node>
+  <node pkg="caid_mission" exec="sim_judge" output="screen" if="$(var judge)" on_exit="shutdown">
+    <param name="label" value="$(var label)"/>
+    <param name="results" value="$(var results)"/>
+    <param name="timeout" value="$(var timeout)"/>
   </node>
 </launch>

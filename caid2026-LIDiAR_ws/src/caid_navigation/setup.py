@@ -1,3 +1,5 @@
+from glob import glob
+
 from setuptools import find_packages, setup
 
 package_name = 'caid_navigation'
@@ -10,6 +12,7 @@ setup(
         ('share/ament_index/resource_index/packages',
             ['resource/' + package_name]),
         ('share/' + package_name, ['package.xml']),
+        ('share/' + package_name + '/worlds', glob('worlds/*.world')),
     ],
     install_requires=['setuptools'],
     zip_safe=True,
@@ -27,6 +30,7 @@ setup(
             'navigation_node = caid_navigation.navigation_node:main',
             'nav_decision_node = caid_navigation.nav_decision_node:main',
             'fake_maze = caid_navigation.fake_maze:main',
+            'maze_audit = caid_navigation.maze_world:main',
         ],
     },
 )
