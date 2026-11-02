@@ -27,18 +27,23 @@
 #include "esp_camera.h"
 #include "esp_http_server.h"
 #include "esp_timer.h"
+#include "mdns.h"
 
 // ======================= CONFIG =======================
-// Red WiFi. Para usar otra red (la de tu casa, el router de la competencia)
-// sin tocar este archivo ni subir claves a git, crear main/wifi_secrets.h con:
+// Red WiFi: main/wifi_secrets.h (esta en .gitignore, las claves no van a git):
 //     #define WIFI_SSID     "MiRed"
 //     #define WIFI_PASSWORD "MiClave"
-// Ese archivo esta en .gitignore. Si no existe, se usa la red de la Fundacion.
+//     #define CAM_HOSTNAME  "lidiar-cam"   // opcional: nombre mDNS (<nombre>.local)
 #if __has_include("wifi_secrets.h")
 #include "wifi_secrets.h"
 #else
-#define WIFI_SSID     "Ingenieria"
-#define WIFI_PASSWORD "!fund4cion."
+#error "Falta main/wifi_secrets.h con WIFI_SSID y WIFI_PASSWORD (ver comentario arriba)"
+#endif
+
+// Nombre en la red por mDNS: la PC encuentra la camara como <CAM_HOSTNAME>.local
+// sin importar que IP le de el DHCP del router (casa, Fundacion, competencia).
+#ifndef CAM_HOSTNAME
+#define CAM_HOSTNAME "lidiar-cam"
 #endif
 
 // Orientacion de la imagen segun como quedo montada la camara.
@@ -91,6 +96,26 @@ static void wifi_event_handler(void *arg, esp_event_base_t base, int32_t id, voi
     }
 }
 
+// ---------- mDNS ----------
+// Responde a las consultas multicast "quien es <CAM_HOSTNAME>.local?" con la IP
+// actual. En la PC lo resuelve avahi (Ubuntu lo trae instalado), asi que
+// camera_node puede usar http://lidiar-cam.local:81/stream en cualquier red.
+// Limite: algunas redes bloquean el multicast entre clientes; ahi se vuelve a
+// poner la IP (la imprime este log) en caid_params.yaml.
+static void start_mdns(void)
+{
+    esp_err_t err = mdns_init();
+    if (err != ESP_OK)
+    {
+        ESP_LOGE(TAG, "mDNS no inicio: %s (usar la IP)", esp_err_to_name(err));
+        return;
+    }
+    mdns_hostname_set(CAM_HOSTNAME);
+    mdns_instance_name_set("LIDiAR ESP32-CAM");
+    mdns_service_add(NULL, "_http", "_tcp", 80, NULL, 0);
+    ESP_LOGI(TAG, "mDNS: %s.local", CAM_HOSTNAME);
+}
+
 static void wifi_connect(void)
 {
     s_wifi_events = xEventGroupCreate();
@@ -98,6 +123,7 @@ static void wifi_connect(void)
     ESP_ERROR_CHECK(esp_netif_init());
     ESP_ERROR_CHECK(esp_event_loop_create_default());
     esp_netif_create_default_wifi_sta();
+    start_mdns();   // antes de conectar: se activa solo cuando la interfaz obtiene IP
 
     wifi_init_config_t cfg = WIFI_INIT_CONFIG_DEFAULT();
     ESP_ERROR_CHECK(esp_wifi_init(&cfg));
@@ -368,7 +394,7 @@ static void start_server(void)
     if (httpd_start(&stream_server, &config) == ESP_OK)
     {
         httpd_register_uri_handler(stream_server, &stream_uri);
-        ESP_LOGI(TAG, "Listo: http://<IP>:81/stream  |  control en http://<IP>/control");
+        ESP_LOGI(TAG, "Listo: http://%s.local:81/stream  (o http://<IP>:81/stream)  |  control en :80/control", CAM_HOSTNAME);
     }
     else
     {
