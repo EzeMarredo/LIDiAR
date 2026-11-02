@@ -1,4 +1,5 @@
-"""Cinemática del brazo 3GDL del Armadillo (sin dependencias de ROS).
+"""
+Cinemática del brazo 3GDL del Armadillo (sin dependencias de ROS).
 
 Convención de ángulos (rad):
   base     -> 0 mira hacia +x del frame del brazo, positivo hacia +y
