@@ -109,9 +109,13 @@ def detect_cubes(hsv: np.ndarray, colors: List[ColorClass], p: CubeParams,
                 # (sin posición): lo usa manipulation para verificar el cubo en la pinza
                 position = None if cut else projector.from_vertical_size(
                     x + w / 2.0, v_mid - h_px / 2.0, v_mid + h_px / 2.0, p.cube_size)
-                if position is not None and p.platform_height >= 0.0:
+                if p.platform_height >= 0.0:
+                    if position is None and not cut:
+                        # entero pero sin distancia posible (más chico que un cubo a
+                        # max_range): una mancha lejana o ruido de color, no un cubo
+                        continue
                     z_exp = p.platform_height + 0.5 * p.cube_size
-                    if abs(position[2] - z_exp) > p.platform_tol:
+                    if position is not None and abs(position[2] - z_exp) > p.platform_tol:
                         continue             # algo del mismo color fuera de la plataforma
             elif projector is not None:
                 u_mid = x + w / 2.0

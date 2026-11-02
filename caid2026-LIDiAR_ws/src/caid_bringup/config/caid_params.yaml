@@ -44,7 +44,7 @@ perception_node:
     publish_debug: true
     topics.image: /camera/image_raw
     topics.camera_info: /camera/camera_info
-    cube.min_area_px: 25
+    cube.min_area_px: 80             # cubo de 20 mm a ~1.7 m; manchas chicas de ruido afuera
     cube.max_area_px: 12000
     cube.min_solidity: 0.85
     cube.min_aspect: 0.5

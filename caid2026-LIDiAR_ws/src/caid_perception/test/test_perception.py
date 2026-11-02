@@ -186,12 +186,28 @@ def test_platform_height_rejects_same_color_elsewhere():
     assert len(kept) == 1 and abs(kept[0].position[1] - 0.05) < 0.01
 
 
+def test_platform_filter_drops_specks_without_distance():
+    """Una mancha de 5 px (un cubo a ~3 m, fuera de alcance) no se publica como cubo."""
+    R_gc, t_gc = camera_pose_from_urdf(0.07, 0.10, 0.0)
+    proj = GroundProjector(K3660, np.zeros(5), R_gc, t_gc)
+    img = np.full((480, 640, 3), 140, np.uint8)
+    cv2.rectangle(img, (300, 230), (305, 235), BGR['green'], -1)
+    hsv = cv2.cvtColor(img, cv2.COLOR_BGR2HSV)
+    loose = detect_cubes(hsv, COLORS, CubeParams(min_area_px=9), proj)
+    assert len(loose) == 1 and loose[0].position is None     # sin filtro: se ve, sin posición
+    assert detect_cubes(hsv, COLORS, CubeParams(min_area_px=9, platform_height=0.10), proj) == []
+
+
 def test_cube_cut_by_image_border_is_reported_without_position():
     R_gc, t_gc = camera_pose_from_urdf(0.07, 0.10, 0.0)
     proj = GroundProjector(K3660, np.zeros(5), R_gc, t_gc)
     img = np.full((480, 640, 3), 140, np.uint8)
     render_cube_3d(img, R_gc, t_gc, K3660, (0.25, 0.074, 0.10))        # ~25 % afuera a la izq.
     cubes = detect_cubes(cv2.cvtColor(img, cv2.COLOR_BGR2HSV), COLORS, CubeParams(), proj)
+    assert len(cubes) == 1 and cubes[0].position is None
+    # con el filtro de plataforma, el cortado se sigue publicando (lo usa manipulation)
+    cubes = detect_cubes(cv2.cvtColor(img, cv2.COLOR_BGR2HSV), COLORS,
+                         CubeParams(platform_height=0.09), proj)
     assert len(cubes) == 1 and cubes[0].position is None
 
 
