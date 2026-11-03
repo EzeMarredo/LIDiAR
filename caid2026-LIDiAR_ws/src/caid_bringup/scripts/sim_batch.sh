@@ -29,7 +29,14 @@ fi
 
 LOGDIR=${LOGDIR:-$HOME/caid_sim_logs}
 mkdir -p "$LOGDIR"
+ran=0
 for w in "${WORLDS[@]}"; do
+  # un patrón que no coincidió con nada llega literal (p. ej. "~/laberintos/*.world")
+  if [ ! -f "$w" ]; then
+    echo "!! no existe: $w (¿generaste los laberintos? ¿la ruta es correcta?)"
+    continue
+  fi
+  ran=$((ran + 1))
   name=$(basename "$w")
   echo "== $name (log en $LOGDIR/$name.log)"
   # shellcheck disable=SC2086
@@ -40,5 +47,14 @@ for w in "${WORLDS[@]}"; do
 done
 
 echo
-echo "Resultados acumulados en $RES:"
-column -s, -t < "$RES"
+if [ "$ran" -eq 0 ]; then
+  echo "No se corrió ningún laberinto."
+  exit 1
+fi
+if [ -f "$RES" ]; then
+  echo "Resultados acumulados en $RES:"
+  column -s, -t < "$RES"
+else
+  echo "No se escribió $RES: ninguna corrida llegó al juez. Mirá los logs en $LOGDIR"
+  exit 1
+fi
