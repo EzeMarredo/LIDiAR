@@ -1,0 +1,51 @@
+Visualization Manager:
+  Class: ""
+  Displays:
+    - Class: rviz_default_plugins/Grid
+      Name: Grid
+      Enabled: true
+      Cell Size: 0.34
+      Plane Cell Count: 40
+      Color: 160; 160; 164
+    - Class: rviz_default_plugins/MarkerArray
+      Name: Laberinto (markers)
+      Enabled: true
+      Topic:
+        Depth: 1
+        Durability Policy: Transient Local
+        History Policy: Keep Last
+        Reliability Policy: Reliable
+        Value: /caid/maze_markers
+    - Class: rviz_default_plugins/Map
+      Name: Mapa 2D (/map)
+      Enabled: false
+      Alpha: 0.7
+      Color Scheme: map
+      Topic:
+        Depth: 1
+        Durability Policy: Transient Local
+        History Policy: Keep Last
+        Reliability Policy: Reliable
+        Value: /map
+  Global Options:
+    Fixed Frame: map
+    Background Color: 48; 48; 48
+  Name: root
+  Tools:
+    - Class: rviz_default_plugins/MoveCamera
+  Value: true
+  Views:
+    Current:
+      Class: rviz_default_plugins/Orbit
+      Name: Vista 3D
+      Distance: 6.39
+      Focal Point:
+        X: 1.700
+        Y: 1.970
+        Z: 0
+      Pitch: 0.75
+      Yaw: -1.5708
+    Saved: ~
+Window Geometry:
+  Width: 1100
+  Height: 900

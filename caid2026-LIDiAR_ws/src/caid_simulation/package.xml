@@ -1,0 +1,21 @@
+<?xml version="1.0"?>
+<package format="3">
+  <name>caid_simulation</name>
+  <version>0.1.0</version>
+  <description>Laberintos de la CAID 2026: generador, conversor a Gazebo, probador y vista en RViz</description>
+  <maintainer email="lidiar@caid.local">LIDiAR</maintainer>
+  <license>MIT</license>
+
+  <buildtool_depend>ament_cmake</buildtool_depend>
+  <exec_depend>rclpy</exec_depend>
+  <exec_depend>caid_interfaces</exec_depend>
+  <exec_depend>caid_navigation</exec_depend>
+  <exec_depend>caid_bringup</exec_depend>
+  <exec_depend>caid_description</exec_depend>
+  <exec_depend>visualization_msgs</exec_depend>
+  <exec_depend>nav_msgs</exec_depend>
+  <exec_depend>rviz2</exec_depend>
+  <export>
+    <build_type>ament_cmake</build_type>
+  </export>
+</package>
