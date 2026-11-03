@@ -3,7 +3,8 @@
        La misión arranca sola a los 4 s (autostart). Ver caid_mission/README_mission.md
          ros2 launch caid_bringup sim_mission.launch.xml world:=<ruta>.world
        Con judge:=true, sim_judge anota el resultado en 'results' (CSV) y cierra todo
-       al terminar: es lo que usa sim_batch.sh para correr muchos laberintos. -->
+       al terminar: es lo que usa sim_batch.sh para correr muchos laberintos.
+       Los argumentos de sim.launch.xml (arrows, sim_time, scale, f_*, seed) pasan igual. -->
   <let name="params" value="$(find-pkg-share caid_bringup)/config/caid_params.yaml"/>
   <arg name="pick_fail_first" default="0"/>   <!-- PICK que fallan al principio (prueba de reintento) -->
   <arg name="world"     default=""/>
@@ -15,11 +16,23 @@
   <arg name="w"         default="1.2"/>
   <arg name="t90"       default="1.3"/>
   <arg name="settle"    default="0.6"/>
+  <arg name="arrows"    default="frente"/>
+  <arg name="arrow_pos" default="true"/>
+  <arg name="sim_time"  default="false"/>
+  <arg name="scale"     default="10.0"/>
+  <arg name="f_drop"    default="0.0"/>
+  <arg name="f_blind"   default="0.0"/>
+  <arg name="f_flip"    default="0.0"/>
+  <arg name="f_cube"    default="0.0"/>
+  <arg name="f_us"      default="0.0"/>
+  <arg name="f_range"   default="0.05"/>
+  <arg name="seed"      default="1"/>
   <arg name="strategy"  default="first_arrow"/>
   <arg name="judge"     default="false"/>
   <arg name="results"   default="~/caid_sim_resultados.csv"/>
   <arg name="timeout"   default="1800.0"/>
   <arg name="label"     default="$(var world)"/>
+  <arg name="tag"       default="-"/>
 
   <include file="$(find-pkg-share caid_bringup)/launch/sim.launch.xml">
     <arg name="world" value="$(var world)"/>
@@ -31,20 +44,35 @@
     <arg name="w" value="$(var w)"/>
     <arg name="t90" value="$(var t90)"/>
     <arg name="settle" value="$(var settle)"/>
+    <arg name="arrows" value="$(var arrows)"/>
+    <arg name="arrow_pos" value="$(var arrow_pos)"/>
+    <arg name="sim_time" value="$(var sim_time)"/>
+    <arg name="scale" value="$(var scale)"/>
+    <arg name="f_drop" value="$(var f_drop)"/>
+    <arg name="f_blind" value="$(var f_blind)"/>
+    <arg name="f_flip" value="$(var f_flip)"/>
+    <arg name="f_cube" value="$(var f_cube)"/>
+    <arg name="f_us" value="$(var f_us)"/>
+    <arg name="f_range" value="$(var f_range)"/>
+    <arg name="seed" value="$(var seed)"/>
   </include>
 
   <node pkg="caid_mission" exec="fake_arm" output="screen">
+    <param name="use_sim_time" value="$(var sim_time)"/>
     <param name="pick_fail_first" value="$(var pick_fail_first)"/>
   </node>
   <node pkg="caid_mission" exec="mission_node" output="screen">
     <param from="$(var params)"/>
+    <param name="use_sim_time" value="$(var sim_time)"/>
     <param name="strategy" value="$(var strategy)"/>
     <param name="autostart" value="true"/>
     <param name="autostart_delay" value="4.0"/>
   </node>
   <node pkg="caid_mission" exec="sim_judge" output="screen" if="$(var judge)" on_exit="shutdown">
-    <param name="label" value="$(var label)"/>
+    <param name="use_sim_time" value="$(var sim_time)"/>
+    <param name="label" value="$(var label)" type="str"/>
     <param name="results" value="$(var results)"/>
     <param name="timeout" value="$(var timeout)"/>
+    <param name="tag" value="$(var tag)" type="str"/>
   </node>
 </launch>

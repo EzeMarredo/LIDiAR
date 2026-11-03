@@ -33,19 +33,24 @@ class FakeArm(Node):
                                     callback_group=ReentrantCallbackGroup())
         self.get_logger().info('fake_arm listo (acción /pick_place)')
 
+    def _now(self):
+        return self.get_clock().now().nanoseconds * 1e-9
+
     def execute(self, gh):
         g = gh.request
         pick = g.mode == PickPlace.Goal.PICK
         dur = self.pick_time if pick else self.place_time
         stages = ['bajando', 'cerrando pinza', 'levantando'] if pick else ['soltando']
-        t0 = time.monotonic()
+        # reloj de ROS (con use_sim_time, el simulado): el grupo reentrante deja que
+        # /clock se siga procesando mientras esto espera
+        t0 = self._now()
         for st in stages:
             gh.publish_feedback(PickPlace.Feedback(stage=st))
-            while time.monotonic() - t0 < dur * (stages.index(st) + 1) / len(stages):
+            while self._now() - t0 < dur * (stages.index(st) + 1) / len(stages):
                 if gh.is_cancel_requested:
                     gh.canceled()
                     return PickPlace.Result(success=False, message='cancelado')
-                time.sleep(0.05)
+                time.sleep(0.005)
         res = PickPlace.Result()
         if pick and self.fail_left > 0:
             self.fail_left -= 1

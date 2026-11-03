@@ -33,20 +33,44 @@ incidencia sobre la pared y línea de visión (ver maze_world.py). Así se prueb
 la lógica completa sobre los laberintos del equipo, con flechas que el robot de
 verdad podría leer.
 
+Flechas: con arrows.layout = frente (por defecto) se recolocan como dice el
+reglamento (place_arrows_front); con world se usan las del .world. Con
+arrows.position cada flecha sale con su posición en base_link, como la
+publica percepción midiéndola por el tamaño de la punta; para eso se usa la
+pose que navigation_node publica por TF (map -> base_footprint), así la
+posición es relativa a donde está el robot y no al centro de la celda.
+
+Fallas inyectables (parámetros fault.*, probabilidades 0-1; semilla fault.seed):
+    arrow_drop   cada flecha visible falta en un cuadro (oclusión, desenfoque)
+    arrow_blind  fracción de flechas que no se detectan nunca (mal iluminada,
+                 despintada): se sortea una vez al cargar el laberinto
+    arrow_flip   una flecha sale con otro sentido en un cuadro (lectura errónea
+                 que pasó el filtro temporal de percepción)
+    cube_drop    el cubo falta en un cuadro
+    us_glitch    un ultrasónico frente a una pared lee "libre" (eco perdido,
+                 típico del HC-SR04)
+    range_sigma  error relativo (desvío estándar) de la distancia a la flecha
+El ultrasónico de adelante baja a medida que el robot avanza hacia una pared
+(con la pose de TF): si navegación cree que hay paso donde hay pared, frena
+contra ella como frenaría el robot real.
+
 Uso:
     ros2 launch caid_bringup sim.launch.xml
     ros2 launch caid_bringup sim_mission.launch.xml world:=<ruta>/caid_laberinto_2.world
 """
 
 import math
+import random
 
 from caid_interfaces.msg import ArrowDetection, ArrowDetectionArray, CubeDetection, NavStatus
-from caid_navigation.maze_world import CameraModel, load_world, Maze
+from caid_navigation.maze_world import CameraModel, load_world, Maze, place_arrows_front
 from geometry_msgs.msg import Point
 from rcl_interfaces.msg import ParameterDescriptor
 import rclpy
 from rclpy.node import Node
+from rclpy.time import Time
 from std_msgs.msg import ColorRGBA, Float32MultiArray
+import tf2_ros
 from visualization_msgs.msg import Marker, MarkerArray
 
 DXY = ((0, 1), (1, 0), (0, -1), (-1, 0))     # rumbo 0 = norte (+y), 1 = este (+x)
@@ -131,15 +155,40 @@ class FakeMaze(Node):
             hfov_deg=self._float('camera.hfov_deg', 46.0),
             max_range=self._float('camera.max_range', 0.9),
             max_incidence_deg=self._float('camera.max_incidence_deg', 40.0))
+        self.markers_on = bool(self.declare_parameter('markers', True).value)
+        layout = str(self.declare_parameter('arrows.layout', 'frente').value)
+        self.arrow_pos = bool(self.declare_parameter('arrows.position', True).value)
+        self.f_drop = self._float('fault.arrow_drop', 0.0)
+        f_blind = self._float('fault.arrow_blind', 0.0)
+        self.f_flip = self._float('fault.arrow_flip', 0.0)
+        self.f_cube = self._float('fault.cube_drop', 0.0)
+        self.f_us = self._float('fault.us_glitch', 0.0)
+        self.f_range = self._float('fault.range_sigma', 0.05)
+        self.rng = random.Random(int(self.declare_parameter('fault.seed', 1).value))
+        self.blind = set()
         self.maze: Maze = None
         if world:
             self.maze = load_world(world)
+            self.maze.cache_visibility = True
+            if layout == 'frente':
+                for note in place_arrows_front(self.maze):
+                    self.get_logger().warn(note)
+            self.blind = {a.name for a in self.maze.arrows if self.rng.random() < f_blind}
+            mounts = [a.mount for a in self.maze.arrows]
             self.get_logger().info(
                 f'laberinto {self.maze.name}: {len(self.maze.cells) - 1} celdas, paso '
-                f'{self.maze.pitch:.3f} m, {len(self.maze.arrows)} flechas, cubos '
-                f'{sorted(self.maze.cubes.values())}. Cámara: FOV {self.cam.hfov_deg:.0f} '
-                f'grados, {self.cam.max_range} m, incidencia <= '
+                f'{self.maze.pitch:.3f} m, {len(self.maze.arrows)} flechas ({layout}: '
+                f'{mounts.count("frente")} de frente, {mounts.count("lateral")} laterales), '
+                f'cubos {sorted(self.maze.cubes.values())}. Cámara: FOV '
+                f'{self.cam.hfov_deg:.0f} grados, {self.cam.max_range} m, incidencia <= '
                 f'{self.cam.max_incidence_deg:.0f} grados')
+        if any((self.f_drop, f_blind, self.f_flip, self.f_cube, self.f_us)):
+            self.get_logger().info(
+                f'fallas: drop {self.f_drop}, blind {f_blind} ({len(self.blind)} flechas), '
+                f'flip {self.f_flip}, cubo {self.f_cube}, us {self.f_us}, '
+                f'distancia {self.f_range}')
+        self.tf_buffer = tf2_ros.Buffer()
+        self.tf_listener = tf2_ros.TransformListener(self.tf_buffer, self)
 
         self.us_pub = self.create_publisher(Float32MultiArray, '/fake_us', 10)
         self.arrow_pub = self.create_publisher(ArrowDetectionArray, '/perception/arrows', 10)
@@ -169,30 +218,76 @@ class FakeMaze(Node):
             self.visited = {START}
         self.visited.add(self.cell)
 
+    # ---------- pose real del robot ----------
+    def _pose(self):
+        """(x, y, yaw) en metros del laberinto según la TF de navigation_node, o None."""
+        try:
+            tf = self.tf_buffer.lookup_transform('map', 'base_footprint', Time())
+        except tf2_ros.TransformException:
+            return None
+        k = (self.maze.pitch if self.maze else CELL) / self.disp
+        q = tf.transform.rotation
+        yaw = math.atan2(2.0 * (q.w * q.z + q.x * q.y), 1.0 - 2.0 * (q.y * q.y + q.z * q.z))
+        return tf.transform.translation.x * k, tf.transform.translation.y * k, yaw
+
+    def _advance(self, pose, c, h):
+        """Cuánto avanzó el robot desde el centro de su celda, en su rumbo [m]."""
+        if pose is None:
+            return 0.0
+        P = self.maze.pitch if self.maze else CELL
+        dx, dy = DXY[h % 4]
+        return max(0.0, (pose[0] - c[0] * P) * dx + (pose[1] - c[1] * P) * dy)
+
+    def _glitch(self, value, is_wall):
+        return OPEN if is_wall and self.f_us > 0.0 and self.rng.random() < self.f_us else value
+
     # ---------- sensores falsos ----------
     def publish_sensors(self):
         c, h = self.cell, self.heading
         stamp = self.get_clock().now().to_msg()
+        pose = self._pose()
 
-        # ultrasonicos [frente, izq, der]
-        front = OPEN if self._open(c, step(c, h)) else WALL_FRONT
+        # ultrasonicos [frente, izq, der]; el de adelante baja al acercarse a la pared
+        f_wall = not self._open(c, step(c, h))
+        front = max(0.02, WALL_FRONT - self._advance(pose, c, h)) if f_wall else OPEN
         right = OPEN if self._open(c, step(c, h + 1)) else self.side
         left = OPEN if self._open(c, step(c, h + 3)) else self.side
         if c == START:                           # afuera del laberinto
             left = right = OPEN
+        front = self._glitch(front, f_wall)
+        right = self._glitch(right, right != OPEN)
+        left = self._glitch(left, left != OPEN)
         self.us_pub.publish(Float32MultiArray(data=[front, left, right]))
 
         arr = ArrowDetectionArray()
         arr.header.stamp = stamp
         arr.header.frame_id = 'base_link'
-        if self.maze:
-            # flechas en pared que la cámara real podría leer desde esta pose
+        turning = pose is not None and abs(math.remainder(
+            pose[2] - heading_to_yaw(h), 2.0 * math.pi)) > math.radians(10.0)
+        if self.maze and not turning:
+            # flechas en pared que la cámara real podría leer desde esta pose (a
+            # mitad de un giro no: el modelo de visibilidad supone el rumbo de la celda)
             for a in self.maze.visible_arrows(c, h, self.cam):
-                if a.points is None:
+                if a.points is None or a.name in self.blind:
                     continue
-                arr.arrows.append(ArrowDetection(
-                    direction=REL_TO_ARROW[(a.points - h) % 4], color=a.color,
-                    segments=a.length_class, confidence=0.9, position_valid=False))
+                if self.f_drop > 0.0 and self.rng.random() < self.f_drop:
+                    continue
+                points = a.points
+                if self.f_flip > 0.0 and self.rng.random() < self.f_flip:
+                    points = (points + self.rng.choice((1, 2, 3))) % 4
+                det = ArrowDetection(direction=REL_TO_ARROW[(points - h) % 4], color=a.color,
+                                     segments=a.length_class, confidence=0.9,
+                                     position_valid=False)
+                if self.arrow_pos and pose is not None:
+                    # base_link: x adelante, y a la izquierda
+                    vx, vy = a.pos[0] - pose[0], a.pos[1] - pose[1]
+                    cy, sy = math.cos(pose[2]), math.sin(pose[2])
+                    gain = 1.0 + self.rng.gauss(0.0, self.f_range) if self.f_range > 0 else 1.0
+                    det.position_valid = True
+                    det.position.x = gain * (cy * vx + sy * vy)
+                    det.position.y = gain * (-sy * vx + cy * vy)
+                    det.position.z = 0.08
+                arr.arrows.append(det)
         else:
             # flechas: solo mientras el robot se acerca a la bifurcacion
             for (cell, col), abs_dir in ARROWS.items():
@@ -205,7 +300,7 @@ class FakeMaze(Node):
 
         # cubo: a distancia de agarre cuando el robot esta en su celda
         col = self._cubes().get(c)
-        if col:
+        if col and not (self.f_cube > 0.0 and self.rng.random() < self.f_cube):
             cube = CubeDetection(found=True, color=col, position_valid=True, confidence=0.9)
             cube.header.stamp = stamp
             cube.header.frame_id = 'base_link'
@@ -226,6 +321,8 @@ class FakeMaze(Node):
         return m
 
     def publish_markers(self):
+        if not self.markers_on:
+            return
         if self.maze:
             self.marker_pub.publish(self._world_markers())
             return

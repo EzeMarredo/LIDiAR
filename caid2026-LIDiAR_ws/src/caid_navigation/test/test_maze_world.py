@@ -4,7 +4,7 @@ import glob
 import os
 
 from caid_navigation.maze_world import (Arrow, CameraModel, DXY, FIRST_CELL, follow_arrows,
-                                        load_world, Maze, START)
+                                        load_world, Maze, place_arrows_front, START)
 import pytest
 
 WORLDS = sorted(glob.glob(os.path.join(os.path.dirname(__file__), '..', 'worlds', '*.world')))
@@ -96,3 +96,20 @@ def test_follow_arrows_in_a_t_junction():
     m.arrows[0] = Arrow('a', 'red', (0, 2), 0, 1, 1, (cx, cy + 0.16), 0.0)      # apunta este
     ok, _, note = follow_arrows(m, 'red')
     assert not ok and 'callejón' in note
+
+
+@pytest.mark.parametrize('path', WORLDS)
+def test_front_layout_follows_the_rules(path):
+    m = load_world(path)
+    place_arrows_front(m)
+    assert m.arrows
+    for a in m.arrows:
+        assert not m.is_open(a.cell, step(a.cell, a.wall))          # sobre una pared real
+        assert m.is_open(a.cell, step(a.cell, a.points))            # apunta a un paso
+        assert len(m.neighbors(a.cell)) >= 3                        # en una bifurcación
+        goal = next(c for c, col in m.cubes.items() if col == a.color)
+        path_ = m.shortest_path(START, goal)
+        i = path_.index(a.cell)
+        assert path_[i + 1] == step(a.cell, a.points)               # hacia el cubo
+        arrive = DXY.index((a.cell[0] - path_[i - 1][0], a.cell[1] - path_[i - 1][1]))
+        assert (a.mount == 'frente') == (a.wall == arrive)          # enfrente al llegar

@@ -27,6 +27,8 @@ setup(
             'mission_node = caid_mission.mission_node:main',
             'fake_arm = caid_mission.fake_arm:main',
             'sim_judge = caid_mission.sim_judge:main',
+            'sim_clock = caid_mission.sim_clock:main',
+            'sim_summary = caid_mission.sim_summary:main',
         ],
     },
 )

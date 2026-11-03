@@ -15,9 +15,17 @@ real lee una flecha solo si (medido en la pista con las flechas de PLA):
       normal de la pared (más oblicua, la forma se comprime demasiado),
     - y ninguna pared se interpone.
 Sin ROS: se testea con pytest y sirve de auditoría (python3 -m
-caid_navigation.maze_world <archivo.world>).
+caid_navigation.maze_world <archivo.world> [--frente]).
+
+Flechas según el reglamento (place_arrows_front): en cada bifurcación del camino
+más corto del inicio a cada cubo, en la pared que el robot tiene ENFRENTE al
+llegar (la T típica: hay que elegir izquierda o derecha mirando la flecha de
+frente). Si en esa bifurcación se puede seguir recto (no hay pared enfrente), va
+en la pared lateral cerrada. Las de varios colores en la misma pared se
+corren a lo largo de ella, como en caid_04_a_world.py.
 """
 
+from collections import deque
 from dataclasses import dataclass, field
 import math
 import re
@@ -32,6 +40,8 @@ NESO = 'NESO'                                # nombres de los rumbos 0-3
 FIRST_CELL = (0, 1)
 COLOR_NAMES = {'rojo': 'red', 'verde': 'green', 'azul': 'blue'}
 BODY_LENGTHS = {1: 0.030, 2: 0.060, 3: 0.100}
+WALL_HALF_THICKNESS = 0.01                   # la flecha está sobre la cara de la pared
+ARROW_SEP = 0.085                            # m entre flechas que comparten pared
 
 
 @dataclass
@@ -44,6 +54,7 @@ class Arrow:
     length_class: int          # 1 / 2 / 3
     pos: Tuple[float, float]   # centro en metros (frame de navegación)
     tilt_deg: float
+    mount: str = ''            # 'frente' | 'lateral' (place_arrows_front), '' = del .world
 
 
 @dataclass
@@ -64,6 +75,10 @@ class Maze:
     deposits: Dict[str, Tuple[float, float]] = field(default_factory=dict)
     solid: Set[Cell] = field(default_factory=set)  # islas (para dibujarlas)
     name: str = ''
+    # fake_maze lo activa: la pose es discreta y las flechas no cambian, así que la
+    # visibilidad se calcula una vez por (celda, rumbo). Si se cambian las flechas a
+    # mano hay que vaciar _vis (place_arrows_front lo hace).
+    cache_visibility: bool = False
 
     # ---------------- grafo ----------------
     def is_open(self, a: Cell, b: Cell) -> bool:
@@ -71,6 +86,26 @@ class Maze:
 
     def center(self, c: Cell) -> Tuple[float, float]:
         return c[0] * self.pitch, c[1] * self.pitch
+
+    def neighbors(self, c: Cell) -> List[Cell]:
+        return [n for n in ((c[0] + dx, c[1] + dy) for dx, dy in DXY) if self.is_open(c, n)]
+
+    def shortest_path(self, a: Cell, b: Cell) -> Optional[List[Cell]]:
+        prev = {a: None}
+        q = deque([a])
+        while q:
+            c = q.popleft()
+            if c == b:
+                path = []
+                while c is not None:
+                    path.append(c)
+                    c = prev[c]
+                return path[::-1]
+            for n in self.neighbors(c):
+                if n not in prev:
+                    prev[n] = c
+                    q.append(n)
+        return None
 
     def walls(self) -> List[Tuple[Tuple[float, float], Tuple[float, float]]]:
         """Segmentos de pared (para la línea de visión), sin la boca de la entrada."""
@@ -93,6 +128,15 @@ class Maze:
     def visible_arrows(self, cell: Cell, heading: int,
                        cam: Optional[CameraModel] = None) -> List[Arrow]:
         cam = cam or CameraModel()
+        if not self.cache_visibility:
+            return self._visible_arrows(cell, heading, cam)
+        key = (cell, heading % 4, cam.hfov_deg, cam.max_range, cam.max_incidence_deg, cam.cam_x)
+        cache = self.__dict__.setdefault('_vis', {})
+        if key not in cache:
+            cache[key] = self._visible_arrows(cell, heading, cam)
+        return cache[key]
+
+    def _visible_arrows(self, cell: Cell, heading: int, cam: CameraModel) -> List[Arrow]:
         walls = self._walls_cache()
         hx, hy = DXY[heading % 4]
         cx, cy = self.center(cell)
@@ -123,6 +167,54 @@ class Maze:
         if not hasattr(self, '_walls'):
             self._walls = self.walls()
         return self._walls
+
+
+def place_arrows_front(maze: Maze) -> List[str]:
+    """
+    Reemplaza las flechas del laberinto por las del reglamento (ver arriba).
+
+    Devuelve avisos (bifurcaciones del camino donde no hay dónde colgar la flecha:
+    un cruce de cuatro salidas).
+    """
+    notes, arrows, per_wall = [], [], {}
+    for goal, color in sorted(maze.cubes.items(), key=lambda kv: kv[1]):
+        path = maze.shortest_path(START, goal)
+        if path is None:
+            notes.append(f'el cubo {color} en {goal} no es alcanzable')
+            continue
+        dirs = [DXY.index((b[0] - a[0], b[1] - a[1])) for a, b in zip(path, path[1:])]
+        for i in range(1, len(path) - 1):
+            c = path[i]
+            if len(maze.neighbors(c)) < 3:          # la entrada (START) cuenta como salida
+                continue
+            d_in, d_out = dirs[i - 1], dirs[i]
+            ahead = (c[0] + DXY[d_in][0], c[1] + DXY[d_in][1])
+            mount = 'frente'
+            if not maze.is_open(c, ahead):
+                wall = d_in                          # pared de enfrente (la T)
+            else:
+                mount = 'lateral'
+                lat = [w for w in ((d_in + 1) % 4, (d_in + 3) % 4)
+                       if not maze.is_open(c, (c[0] + DXY[w][0], c[1] + DXY[w][1]))]
+                if not lat:
+                    notes.append(f'flecha {color} en {c}: cruce sin pared, se omite')
+                    continue
+                wall = lat[0]
+            j = i
+            while j < len(dirs) and dirs[j] == d_out:   # tramos rectos que siguen
+                j += 1
+            k = per_wall.get((c, wall), 0)
+            per_wall[(c, wall)] = k + 1
+            off = (0.0, ARROW_SEP, -ARROW_SEP)[k % 3]
+            cx, cy = maze.center(c)
+            dx, dy = DXY[wall]
+            r = maze.pitch / 2.0 - WALL_HALF_THICKNESS
+            pos = (cx + dx * r - dy * off, cy + dy * r + dx * off)
+            arrows.append(Arrow(f'arrow_{color}_{c[0]}_{c[1]}', color, c, wall, d_out,
+                                min(3, j - i), pos, 0.0, mount))
+    maze.arrows = arrows
+    maze.__dict__.pop('_vis', None)
+    return notes
 
 
 def _cross(p, q, a, b) -> bool:
@@ -344,7 +436,7 @@ def main(argv=None):
     argv = argv if argv is not None else sys.argv[1:]
     if not argv:
         print('uso: python3 -m caid_navigation.maze_world <laberinto.world> '
-              '[--incidencia 40] [--alcance 0.9]')
+              '[--incidencia 40] [--alcance 0.9] [--frente]')
         return 2
     cam = CameraModel()
     if '--incidencia' in argv:
@@ -353,9 +445,13 @@ def main(argv=None):
         cam.max_range = float(argv[argv.index('--alcance') + 1])
     for path in [a for a in argv if a.endswith('.world')]:
         maze = load_world(path)
+        if '--frente' in argv:
+            for note in place_arrows_front(maze):
+                print('  AVISO: ' + note)
         lines = audit(maze, cam)
         never = sum(ln.startswith('NUNCA') for ln in lines)
-        print(f'== {maze.name}: {len(maze.cells) - 1} celdas, paso {maze.pitch:.3f} m, '
+        print(f'== {maze.name}: {len(maze.cells) - 1} celdas, {len(maze.solid)} de islas, '
+              f'paso {maze.pitch:.3f} m, '
               f'{len(maze.arrows)} flechas, {never} invisibles para la cámara '
               f'(FOV {cam.hfov_deg:.0f}°, alcance {cam.max_range} m, '
               f'incidencia <= {cam.max_incidence_deg:.0f}°)')
