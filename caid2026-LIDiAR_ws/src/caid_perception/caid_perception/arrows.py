@@ -83,6 +83,14 @@ class ArrowShape:
     apex_offset: float
     apex: Tuple[float, float]
     base_mid: Tuple[float, float]
+    # Para medir la distancia (GroundProjector.from_arrow_head): vértice virtual y
+    # dos puntos de los bordes de la punta a la altura head_frac (fracción del
+    # camino de la base al vértice), sacados de rectas ajustadas a los bordes.
+    head_apex: Tuple[float, float] = (0.0, 0.0)
+    head_left: Tuple[float, float] = (0.0, 0.0)
+    head_right: Tuple[float, float] = (0.0, 0.0)
+    head_frac: float = 0.0
+    head_ok: bool = False
 
 
 @dataclass
@@ -220,7 +228,55 @@ def _hypothesis(pts, m, e, apex, p: ArrowParams):
     # error relativo a la flecha ideal (alas ~wing_ideal en esta franja, cuerpo 1)
     wi = wing_ideal(p)
     score = abs(wing - wi) / wi + abs(body - 1.0) + offset
-    return {'b_tail': b_tail, 'wing': wing, 'body': body, 'offset': offset, 'score': score}
+    return {'b_tail': b_tail, 'wing': wing, 'body': body, 'offset': offset, 'score': score,
+            'e': e}
+
+
+HEAD_FIT = (0.12, 0.65)                # tramo de los bordes de la punta que se ajusta
+HEAD_EVAL = 0.2                        # altura (fracción base -> vértice) de los puntos
+
+
+def _head_keypoints(pts, m, e, apex):
+    """
+    Vértice virtual y dos puntos de los bordes de la punta, para medir distancia.
+
+    Las esquinas de la punta (vértice y puntas de las alas) son lo que más
+    redondean la apertura morfológica, el blur y el JPEG: medir entre esquinas
+    achica la punta 2-4 px y la flecha parece hasta ~6 % más lejos. Los bordes
+    rectos, en cambio, se corren poco. En coordenadas (a, b) de la flecha (a a lo
+    largo de la base en unidades de e, b de la base al vértice) cada borde es una
+    recta a = alfa + beta b, también con la vista oblicua (una afinidad conserva
+    rectas). Se ajusta cada una con los puntos del contorno en el tramo central
+    de la punta, se cortan (vértice virtual, sin redondeo) y se evalúan a la
+    altura HEAD_EVAL del vértice: ahí el ancho real es head_width (1 - HEAD_EVAL)
+    y la distancia al vértice head_len (1 - HEAD_EVAL).
+    """
+    A = apex - m
+    B = np.column_stack([e, A])
+    if abs(np.linalg.det(B)) < 1e-6:
+        return None
+    ab = np.linalg.solve(B, (pts - m).T).T
+    a, b = ab[:, 0], ab[:, 1]
+    band = (b > HEAD_FIT[0]) & (b < HEAD_FIT[1])
+    lines = []
+    for sel in (band & (a < 0), band & (a > 0)):
+        if sel.sum() < 4 or np.ptp(b[sel]) < 0.1:
+            return None
+        beta, alpha = np.polyfit(b[sel], a[sel], 1)
+        lines.append((alpha, beta))
+    (al, bl), (ar, br) = lines
+    if abs(bl - br) < 1e-6:
+        return None
+    b_apex = (ar - al) / (bl - br)               # donde se cortan los dos bordes
+    if not 0.5 < b_apex < 2.0:
+        return None
+    a_apex = al + bl * b_apex
+    b0 = HEAD_EVAL * b_apex
+
+    def img(ax, bx):
+        p = m + ax * e + bx * A
+        return (float(p[0]), float(p[1]))
+    return img(a_apex, b_apex), img(al + bl * b0, b0), img(ar + br * b0, b0)
 
 
 def _base_vector(pts, span1, span2, m0, u, c1, c2):
@@ -349,10 +405,15 @@ def analyze_arrow_contour(cnt: np.ndarray, p: ArrowParams) -> Optional[ArrowShap
         k, conf = LENGTH_UNKNOWN, 1.0
     ax = apex - m
     angle = math.atan2(-ax[1], ax[0])       # v de la imagen crece hacia abajo
-    return ArrowShape(angle=angle, tip_fraction=tip_frac, length_class=k,
-                      class_conf=conf, wing_ratio=h['wing'], apex_offset=h['offset'],
-                      apex=(float(apex[0]), float(apex[1])),
-                      base_mid=(float(m[0]), float(m[1])))
+    shape = ArrowShape(angle=angle, tip_fraction=tip_frac, length_class=k,
+                       class_conf=conf, wing_ratio=h['wing'], apex_offset=h['offset'],
+                       apex=(float(apex[0]), float(apex[1])),
+                       base_mid=(float(m[0]), float(m[1])))
+    kp = _head_keypoints(pts, m, h['e'], apex)
+    if kp is not None:
+        shape.head_apex, shape.head_left, shape.head_right = kp
+        shape.head_frac, shape.head_ok = HEAD_EVAL, True
+    return shape
 
 
 def detect_arrows(hsv: np.ndarray, colors: List[ColorClass],

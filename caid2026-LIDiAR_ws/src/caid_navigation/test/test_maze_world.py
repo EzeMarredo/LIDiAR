@@ -1,7 +1,9 @@
 """Lectura de los .world del equipo y modelo de cámara de la simulación lógica."""
 
 import glob
+import math
 import os
+import random
 
 from caid_navigation.maze_world import (Arrow, CameraModel, DXY, FIRST_CELL, follow_arrows,
                                         load_world, Maze, place_arrows_front, START)
@@ -113,3 +115,31 @@ def test_front_layout_follows_the_rules(path):
         assert path_[i + 1] == step(a.cell, a.points)               # hacia el cubo
         arrive = DXY.index((a.cell[0] - path_[i - 1][0], a.cell[1] - path_[i - 1][1]))
         assert (a.mount == 'frente') == (a.wall == arrive)          # enfrente al llegar
+
+
+@pytest.mark.parametrize('path', WORLDS)
+def test_arrow_cell_recovers_the_owner_cell_from_a_noisy_position(path):
+    # navigation_node ubica cada flecha en la grilla a partir de su posición en
+    # base_link: desde toda pose donde la cámara la ve, con 8 % de error de
+    # distancia y robot corrido a lo largo de la celda, tiene que dar su celda.
+    nav = pytest.importorskip('caid_navigation.navigation_node')
+    m = load_world(path)
+    place_arrows_front(m)
+    rng = random.Random(3)
+    P = m.pitch
+    checked = 0
+    for c in m.cells:
+        for h in range(4):
+            for a in m.visible_arrows(c, h):
+                for _ in range(3):
+                    off = rng.uniform(0.0, 0.3) * P
+                    gain = 1.0 + rng.uniform(-0.08, 0.08)
+                    rx = c[0] * P + DXY[h][0] * off
+                    ry = c[1] * P + DXY[h][1] * off
+                    vx, vy = a.pos[0] - rx, a.pos[1] - ry
+                    yaw = math.pi / 2 - h * math.pi / 2
+                    x = gain * (math.cos(yaw) * vx + math.sin(yaw) * vy)
+                    y = gain * (-math.sin(yaw) * vx + math.cos(yaw) * vy)
+                    assert nav.arrow_cell(c, h, off, P, x, y) == a.cell, (c, h, a.name)
+                    checked += 1
+    assert checked > 50

@@ -16,6 +16,17 @@ Modos (NavCommand):
 
 Publica la pose estimada como TF map -> base_footprint (para ver en RViz qué cree
 navigation sobre dónde está el robot).
+
+Flechas: la cámara ve hasta ~0.9 m, o sea 2 celdas adelante, así que una flecha
+vista no es necesariamente de la celda donde está el robot. Si percepción manda
+la posición de la flecha (position_valid), se ubica en la grilla: la flecha está
+sobre una pared, y las paredes están en las rectas k + 1/2 (en unidades de
+celda); la celda dueña es la del lado de esa pared donde está el robot. Así
+funciona igual con flechas en la pared de enfrente o en una lateral. Cada
+detección es un voto por un rumbo; vale el más votado (con al menos
+arrows.min_votes), así una lectura equivocada suelta no pisa a las buenas. Sin
+posición, la flecha queda pendiente y se asigna a la próxima bifurcación (modo
+viejo, que se equivoca si hay otra bifurcación antes).
 """
 
 from collections import deque
@@ -47,6 +58,30 @@ def edge(a, b):
 def step(cell, heading):
     dx, dy = DXY[heading % 4]
     return (cell[0] + dx, cell[1] + dy)
+
+
+def arrow_cell(cell_xy, heading, offset, cell, x, y):
+    """
+    Celda dueña de una flecha vista en (x, y) de base_link (m).
+
+    El robot está en cell_xy, corrido 'offset' m en su rumbo. En unidades de
+    celda, los centros están en enteros y las paredes en k + 1/2. La flecha
+    está pegada a una pared: la coordenada más cercana a un k + 1/2 dice qué
+    pared (vertical u horizontal), y la celda dueña es la de ese lado de la
+    pared donde está el robot (desde el otro lado no se ve). La otra coordenada
+    se redondea. Tolera errores de distancia de hasta media celda.
+    """
+    hx, hy = DXY[heading % 4]
+    lx, ly = DXY[(heading + 3) % 4]             # izquierda del robot
+    rx = cell_xy[0] + offset / cell * hx
+    ry = cell_xy[1] + offset / cell * hy
+    px = rx + (x * hx + y * lx) / cell
+    py = ry + (x * hy + y * ly) / cell
+    if abs(px % 1.0 - 0.5) <= abs(py % 1.0 - 0.5):     # pared vertical (x = k + 1/2)
+        w = math.floor(px) + 0.5
+        return (int(math.floor(px) if rx < w else math.ceil(px)), int(round(py)))
+    w = math.floor(py) + 0.5
+    return (int(round(px)), int(math.floor(py) if ry < w else math.ceil(py)))
 
 
 def heading_to_yaw(h):
@@ -100,6 +135,8 @@ class NavigationNode(Node):
 
         self.arrow_timeout = float(self._p('arrows.timeout', 4.0))
         self.arrow_min_conf = float(self._p('arrows.min_confidence', 0.6))
+        self.arrow_min_votes = int(self._p('arrows.min_votes', 2))
+        self.arrow_turn_guard = float(self._p('arrows.turn_guard', 0.15))   # s tras un giro
 
         self.grasp_x = float(self._p('approach.grasp_distance', 0.15))
         self.app_tol = float(self._p('approach.tolerance', 0.01))
@@ -133,6 +170,7 @@ class NavigationNode(Node):
         self._phase_t0 = self._now()
         self._last_loop_t = self._now()
         self._turn_rel = 0
+        self._turn_end_t = -1e9         # fin del último giro (reloj de ROS)
         self._turn_progress = 0.0
         self._v_cmd = 0.0
 
@@ -170,6 +208,7 @@ class NavigationNode(Node):
         self.visited = {START}
         self.edges = set()          # pasos abiertos entre celdas vecinas
         self.arrows = {}            # (celda, color) -> rumbo absoluto
+        self.arrow_votes = {}       # (celda, color) -> votos por rumbo [N, E, S, O]
         self.arrows_used = set()    # celdas cuya flecha ya se siguió en este EXPLORE
         self.pending = {}           # color -> (t, rumbo absoluto): flechas sin posición
 
@@ -260,6 +299,12 @@ class NavigationNode(Node):
     def _on_arrows(self, msg):
         if self.phase == Phase.TURN:        # la dirección relativa cambia mientras gira
             return
+        # una imagen tomada durante el giro (o antes) que llega después: su dirección
+        # relativa y su posición son de otra orientación. Se usa la marca de tiempo
+        # de la imagen, no la de llegada.
+        stamp = msg.header.stamp.sec + msg.header.stamp.nanosec * 1e-9
+        if stamp and stamp < self._turn_end_t + self.arrow_turn_guard:
+            return
         for a in msg.arrows:
             rel = ARROW_REL.get(a.direction)
             color = a.color.strip().lower()
@@ -267,14 +312,21 @@ class NavigationNode(Node):
                 continue
             abs_dir = (self.heading + rel) % 4
             if a.position_valid and a.position.x > 0.0:
-                # la pared de la celda k adelante está a (k + 0.5) * cell del centro actual
-                k = max(0, round((a.position.x + self.offset) / self.cell - 0.5))
-                cell = self.cell_xy
-                for _ in range(k):
-                    cell = step(cell, self.heading)
-                self._store_arrow(cell, color, abs_dir)
+                cell = self._arrow_cell(a.position.x, a.position.y)
+                if cell != START:
+                    self._vote_arrow(cell, color, abs_dir)
             else:
                 self.pending[color] = (self._now(), abs_dir)
+
+    def _arrow_cell(self, x, y):
+        return arrow_cell(self.cell_xy, self.heading, self.offset, self.cell, x, y)
+
+    def _vote_arrow(self, cell, color, abs_dir):
+        votes = self.arrow_votes.setdefault((cell, color), [0, 0, 0, 0])
+        votes[abs_dir] += 1
+        best = max(range(4), key=votes.__getitem__)
+        if votes[best] >= self.arrow_min_votes:
+            self._store_arrow(cell, color, best)
 
     def _on_cube(self, msg):
         color = msg.color.strip().lower()
@@ -404,6 +456,7 @@ class NavigationNode(Node):
             done = True
 
         if done:
+            self._turn_end_t = self._now()
             self.heading = (self.heading + self._turn_rel) % 4
             self.pending.clear()
             self._prev_e = None

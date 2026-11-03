@@ -182,7 +182,7 @@ class PerceptionNode(Node):
             deposits = detect_deposits(hsv, self.colors, self.dep_p, proj)
 
         self._publish_cubes(msg, cubes)
-        self._publish_arrows(msg, confirmed)
+        self._publish_arrows(msg, confirmed, proj)
         self._publish_deposit(msg, deposits)
         if self.publish_debug and self.pub_dbg.get_subscription_count() > 0:
             self._publish_debug(msg, bgr, cubes, confirmed, arrows_raw)
@@ -217,7 +217,17 @@ class PerceptionNode(Node):
         for c in sorted(cubes, key=_cube_range, reverse=True):
             self.pub_cube.publish(self._cube_msg(img_msg.header, c))
 
-    def _publish_arrows(self, img_msg, confirmed):
+    def _arrow_position(self, shape, proj):
+        """Punto de la flecha en el frame de salida, medido por el tamaño de la punta."""
+        if proj is None or not shape.head_ok:
+            return None
+        p, keep = self.arrow_p, 1.0 - shape.head_frac
+        pg = proj.from_arrow_head(shape.head_apex, shape.head_left, shape.head_right,
+                                  width=keep * p.head_width_mm / 1000.0,
+                                  length=keep * p.head_len_mm / 1000.0)
+        return None if pg is None else self._to_output(pg)
+
+    def _publish_arrows(self, img_msg, confirmed, proj=None):
         arr = ArrowDetectionArray()
         arr.header = _hdr(img_msg.header, self.output_frame)
         for ca in confirmed:
@@ -229,7 +239,13 @@ class PerceptionNode(Node):
             a.segments = ca.length_class
             a.tip_fraction = float(c.shape.tip_fraction)
             a.u, a.v, a.width, a.height = int(c.u), int(c.v), int(c.w), int(c.h)
-            a.position_valid = False            # la flecha está en la pared, no en el piso
+            # en la pared, no en el piso: la distancia sale del tamaño de la punta
+            W, H = img_msg.width, img_msg.height
+            cut = c.u <= 2 or c.v <= 2 or c.u + c.w >= W - 2 or c.v + c.h >= H - 2
+            pos = None if cut else self._arrow_position(c.shape, proj)
+            a.position_valid = pos is not None
+            if pos is not None:
+                a.position.x, a.position.y, a.position.z = (float(v) for v in pos)
             a.confidence = float(ca.confidence)
             arr.arrows.append(a)
         self.pub_arrows.publish(arr)

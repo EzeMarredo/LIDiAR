@@ -138,3 +138,8 @@ navigation_node:
     maze.side_wall_max: 0.25
     maze.front_wall_max: 0.30
     maze.front_stop: 0.07
+    # Flechas: cada detección con posición vota un rumbo para su celda; se usa el
+    # más votado con al menos min_votes. Las imágenes tomadas hasta turn_guard s
+    # después de terminar un giro se descartan (llegan con la orientación vieja).
+    arrows.min_votes: 2
+    arrows.turn_guard: 0.15

@@ -16,6 +16,7 @@ así se puede testear con pytest.
 """
 
 from dataclasses import dataclass
+import math
 from typing import Optional, Tuple
 
 import cv2
@@ -160,6 +161,60 @@ class GroundProjector:
             else:
                 hi = mid
         return self.t_gc + 0.5 * (lo + hi) * d
+
+    def _tan_elevation(self, u: float, v: float) -> Tuple[float, np.ndarray]:
+        d = self.ray(u, v)
+        horiz = float(np.hypot(d[0], d[1]))
+        return float(d[2]) / max(horiz, 1e-9), d
+
+    def from_arrow_head(self, apex, left, right, width: float,
+                        length: float) -> Optional[np.ndarray]:
+        """
+        Centro 3D de la punta de una flecha pegada en una pared vertical.
+
+        apex, left, right: píxeles del vértice y de dos puntos de los bordes de la
+        punta a la misma altura (ArrowShape.head_*). width: distancia real entre
+        left y right; length: del punto medio de left-right al vértice (m).
+
+        Mismo principio que from_vertical_size: solo se usan medidas VERTICALES,
+        porque la pared puede verse oblicua (incidencia de hasta ~40 grados en el
+        plano horizontal) y eso achica las medidas horizontales en cos(incidencia)
+        pero no las verticales.
+
+        Un punto de la pared a distancia horizontal D de la cámara está a una
+        altura relativa D tan(beta), con beta la elevación de su rayo (sale de la
+        calibración y de la pose de la cámara: vale con la cámara inclinada). Dos
+        puntos de la misma flecha están a casi la misma D, así que su diferencia de
+        altura es D (tan b1 - tan b2) = D delta.
+
+        Los dos segmentos (left-right, a lo ancho, y medio-vértice, a lo largo del
+        eje) son perpendiculares. Si el eje forma un ángulo psi con la horizontal
+        (flecha girada en la pared), sus componentes verticales son
+        width cos(psi) y length sin(psi):
+            (D delta_ancho / width)^2 + (D delta_eje / length)^2 = 1
+            =>  D = 1 / sqrt((delta_ancho / width)^2 + (delta_eje / length)^2)
+        No hace falta conocer psi: una flecha izquierda/derecha mide por el ancho,
+        una arriba/abajo por el eje, una girada combina los dos. Tampoco hace falta
+        el largo del cuerpo, que es lo único que cambia entre flechas.
+        """
+        mid = (0.5 * (left[0] + right[0]), 0.5 * (left[1] + right[1]))
+        ta, _ = self._tan_elevation(*apex)
+        tm, _ = self._tan_elevation(*mid)
+        tl, _ = self._tan_elevation(*left)
+        tr, _ = self._tan_elevation(*right)
+        k = math.hypot((tl - tr) / width, (ta - tm) / length)
+        if k < 1e-9:
+            return None
+        dist = 1.0 / k
+        if dist > self.max_range:
+            return None
+        cu = (apex[0] + left[0] + right[0]) / 3.0      # ~baricentro de la punta
+        cv = (apex[1] + left[1] + right[1]) / 3.0
+        _, d = self._tan_elevation(cu, cv)
+        horiz = float(np.hypot(d[0], d[1]))
+        if horiz < 1e-9:
+            return None
+        return self.t_gc + d * (dist / horiz)
 
 
 def quat_to_rot(qx: float, qy: float, qz: float, qw: float) -> np.ndarray:
