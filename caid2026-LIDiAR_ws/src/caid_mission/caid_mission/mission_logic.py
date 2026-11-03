@@ -160,11 +160,16 @@ class Mission:
             return []
         hits = [h for h in self.cube_hits.get(color, []) if t - h <= self.p.opp_window] + [t]
         self.cube_hits[color] = hits
-        if (self.state != EXPLORE or color == self.color or color not in self.remaining
+        # también uno salteado (no se encontró a tiempo): justamente es el que falta
+        pending = color in self.remaining or color in self.skipped
+        if (self.state != EXPLORE or color == self.color or not pending
                 or len(hits) < self.p.opp_min_hits):
             return []
         if self.color and not self.p.opportunistic:
             return []
+        if color in self.skipped:
+            self.skipped.remove(color)
+            self.remaining.append(color)
         if self.color:
             self.resume = self.resume or self.color
             self._note(t, f'veo el cubo {color} en el camino: lo llevo y después '

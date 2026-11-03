@@ -348,3 +348,19 @@ def test_failed_deposit_retries_with_fixed_pose():
     assert m.delivered == ['red', 'green', 'blue']
     assert w.places[0] == (w.places[0][0], 'red', False)
     assert w.places[1][1:] == ('red', True)           # reintento con la postura fija
+
+
+def test_skipped_color_seen_later_is_still_picked_up():
+    # El azul no se encontró a tiempo (salteado). Si después aparece en el camino
+    # buscando otro color, es el que falta: se desvía igual (antes se ignoraba).
+    m = Mission(MissionParams(opp_min_hits=2, opp_window=0.5))
+    m.on_start(0.0)
+    m.on_arrow('blue', 0.5)
+    m.on_nav_status(EXPLORING, 1.0, 'blue')
+    m.on_nav_status(EXPLORED_ALL, 2.0, 'blue')       # recorrió todo sin ver el azul
+    assert 'blue' in m.skipped and m.color != 'blue'
+    m.on_nav_status(EXPLORING, 3.0, m.color)
+    m.on_cube('blue', 4.0, 0.3)
+    eff = m.on_cube('blue', 4.1, 0.3)
+    assert eff and eff[0].mode == NAV_APPROACH and eff[0].color == 'blue'
+    assert 'blue' in m.remaining and 'blue' not in m.skipped

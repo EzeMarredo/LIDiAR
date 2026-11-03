@@ -6,8 +6,9 @@ Mapa: grilla de celdas de `maze.cell_length` construida durante la prueba
 Celda (0, 0) = zona de inicio, afuera del laberinto. Rumbo 0 = hacia adentro (+y).
 
 Modos (NavCommand):
-  EXPLORE   buscar el cubo de un color. En cada celda: flecha de ese color >
-            celda vecina sin visitar > ir a la frontera más cercana (BFS).
+  EXPLORE   buscar el cubo de un color. En cada celda: ir a donde ya se vio ese
+            cubo (BFS) > flecha de ese color > celda vecina sin visitar > ir a
+            la frontera más cercana (BFS).
             Se detiene sola al ver el cubo buscado (TARGET_FOUND).
   APPROACH  acercarse al cubo detectado hasta la distancia de agarre
   RETURN    volver a la zona de inicio por el camino más corto conocido (BFS)
@@ -130,6 +131,7 @@ class NavigationNode(Node):
         self.time_90 = float(self._p('turn.time_90', 1.3))
 
         self.settle_time = float(self._p('decision.settle_time', 0.4))
+        self.us_fresh = float(self._p('decision.us_fresh', 0.5))   # s de antigüedad máxima
         self.preference = [REL[s] for s in
                            self._p('decision.preference', ['straight', 'right', 'left'])]
 
@@ -152,6 +154,8 @@ class NavigationNode(Node):
 
         # ---------- estado ----------
         self.front = self.left = self.right = None      # metros, None = sin lectura
+        self._us_t = None                               # última lectura ultrasónica
+        self._waiting_us = False
         self.w_center = 0.0
         self._prev_e = None
         self._prev_t = 0.0
@@ -211,6 +215,7 @@ class NavigationNode(Node):
         self.arrow_votes = {}       # (celda, color) -> votos por rumbo [N, E, S, O]
         self.arrows_used = set()    # celdas cuya flecha ya se siguió en este EXPLORE
         self.pending = {}           # color -> (t, rumbo absoluto): flechas sin posición
+        self.cube_cells = {}        # color -> celda donde se vio ese cubo
 
     def _start(self, phase):
         self.phase = phase
@@ -264,6 +269,7 @@ class NavigationNode(Node):
         if len(msg.data) < 3:
             return
         self.front, self.left, self.right = [d if d >= 0.0 else None for d in msg.data[:3]]
+        self._us_t = self._now()
         self._update_centering()
 
     def _update_centering(self):
@@ -332,6 +338,23 @@ class NavigationNode(Node):
         color = msg.color.strip().lower()
         if msg.found and msg.position_valid and color and msg.confidence >= self.cube_min_conf:
             self.cubes[color] = (self._now(), msg.position.x, msg.position.y)
+            # se recuerda dónde está cada cubo, también los que no se buscan ahora:
+            # al buscarlo después se va directo (si no, la celda ya figura visitada
+            # y la exploración no vuelve a pasar por ahí)
+            if self.phase != Phase.TURN:
+                cell = self._point_cell(msg.position.x, msg.position.y)
+                if self.cube_cells.get(color) != cell:
+                    self.cube_cells[color] = cell
+                    self.get_logger().info(f'Cubo {color} en {cell}')
+
+    def _point_cell(self, x, y):
+        """Celda que contiene el punto (x, y) de base_link."""
+        c = self.cell
+        hx, hy = DXY[self.heading]
+        lx, ly = DXY[(self.heading + 3) % 4]
+        px = self.cell_xy[0] + (self.offset + x) / c * hx + y / c * lx
+        py = self.cell_xy[1] + (self.offset + x) / c * hy + y / c * ly
+        return (int(round(px)), int(round(py)))
 
     def _on_cmd(self, msg):
         if msg.reset_map:
@@ -354,6 +377,11 @@ class NavigationNode(Node):
             if m == NavCommand.EXPLORE:
                 self.arrows_used = set()
             self.goal = START if m == NavCommand.RETURN else (msg.goal_x, msg.goal_y)
+            # el estado pasa ya a "en curso": si quedara el terminal de la orden
+            # anterior (p. ej. EXPLORED_ALL), la misión lo tomaría como respuesta a esta
+            self.status = {NavCommand.EXPLORE: NavStatus.EXPLORING,
+                           NavCommand.RETURN: NavStatus.RETURNING}.get(m, NavStatus.GOING)
+            self.detail = 'orden recibida'
             if self.phase in (Phase.HOLD, Phase.APPROACH):
                 self._resume()
         else:
@@ -362,6 +390,7 @@ class NavigationNode(Node):
         self.get_logger().info(
             f'Comando: modo {m} color "{self.target}" '
             f'(reset_map={msg.reset_map}, reset_pose={msg.reset_pose})')
+        self._publish_status()
 
     def _resume(self):
         """Antes de decidir, volver al centro de la celda si quedó corrido."""
@@ -438,6 +467,15 @@ class NavigationNode(Node):
             self.cell_xy = step(prev, self.heading)
             self.edges.add(edge(prev, self.cell_xy))
             self.visited.add(self.cell_xy)
+        else:
+            # iba hacia un paso que el mapa daba por abierto y hay pared: una lectura
+            # ultrasónica falsa (eco perdido) lo agregó. Si no se borra, vuelve a
+            # intentar por ahí para siempre.
+            ahead = step(self.cell_xy, self.heading)
+            if edge(self.cell_xy, ahead) in self.edges:
+                self.edges.discard(edge(self.cell_xy, ahead))
+                self.get_logger().warn(
+                    f'Pared entre {self.cell_xy} y {ahead}: la saco del mapa')
         self.offset = 0.0
         self._start(Phase.SETTLE)
         return Twist()
@@ -547,6 +585,15 @@ class NavigationNode(Node):
         self.status = NavStatus.EXPLORING
         cell = self.cell_xy
 
+        known = self.cube_cells.get(self.target)
+        if known == cell:
+            self.cube_cells.pop(self.target)        # estoy ahí y no lo veo: lo olvido
+        elif known is not None:
+            route = self._bfs(cell, lambda c: c == known)
+            if route and len(route) > 1:
+                self.detail = f'hacia el cubo {self.target} visto en {known}'
+                return self._rel_to(route[1])
+
         abs_dir = self.arrows.get((cell, self.target))
         if abs_dir is not None and cell not in self.arrows_used:
             n = step(cell, abs_dir)
@@ -593,6 +640,15 @@ class NavigationNode(Node):
         if self.mode in (NavCommand.HOLD, NavCommand.APPROACH):
             self._start(Phase.HOLD)
             return
+        if self._us_t is None or self._now() - self._us_t > self.us_fresh:
+            # sin lecturas (la ESP32 todavía no publica, o se cortó): decidir así
+            # daría "todo cerrado" y EXPLORED_ALL. Se espera en el lugar.
+            if not self._waiting_us:
+                self.get_logger().warn('Sin lecturas ultrasónicas: espero para decidir')
+                self._waiting_us = True
+            self._start(Phase.SETTLE)
+            return
+        self._waiting_us = False
         opened = self._sense_cell()
         rel = self._decide_explore() if self.mode == NavCommand.EXPLORE else self._decide_goto()
 
