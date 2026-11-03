@@ -52,12 +52,12 @@ perception_node:
     cube.cube_size: 0.02
     cube.metric_tol: 0.6
     arrow.min_area_px: 120
-    arrow.min_solidity: 0.55
-    arrow.max_solidity: 0.92
-    arrow.min_body_px: 8.0           # cuerpo de 30 mm visible en >= 8 px (~1.8 m en VGA)
-    arrow.min_wing_ratio: 1.5
-    arrow.max_wing_ratio: 3.4
-    arrow.max_apex_offset: 0.35
+    arrow.min_solidity: 0.38
+    arrow.max_solidity: 0.78
+    arrow.min_body_px: 3.5           # cuerpo de 10 mm visible en >= 3.5 px (~1.4 m en VGA)
+    arrow.min_wing_ratio: 3.5
+    arrow.max_wing_ratio: 10.5
+    arrow.max_apex_offset: 0.75
     tracker.window: 5                # n
     tracker.min_hits: 3              # k: una flecha se confirma con 3 de 5 cuadros
     tracker.gate_px: 60.0
