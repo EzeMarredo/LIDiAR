@@ -18,6 +18,7 @@ import time
 
 from caid_interfaces.msg import MissionState
 from caid_mission.mission_logic import DONE, ERROR, IDLE, STATE_NAMES
+from rcl_interfaces.msg import ParameterDescriptor
 import rclpy
 from rclpy.executors import ExternalShutdownException
 from rclpy.node import Node
@@ -30,7 +31,8 @@ class SimJudge(Node):
         self.label = os.path.basename(str(self.declare_parameter('label', '').value)) \
             or 'laberinto del código'
         self.results = os.path.expanduser(str(self.declare_parameter('results', '').value))
-        self.timeout = float(self.declare_parameter('timeout', 1800.0).value)
+        self.timeout = float(self.declare_parameter(
+            'timeout', 1800.0, ParameterDescriptor(dynamic_typing=True)).value)
         self.t_launch = time.monotonic()
         self.t_start = None
         self.last = None

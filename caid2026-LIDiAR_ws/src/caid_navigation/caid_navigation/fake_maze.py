@@ -43,6 +43,7 @@ import math
 from caid_interfaces.msg import ArrowDetection, ArrowDetectionArray, CubeDetection, NavStatus
 from caid_navigation.maze_world import CameraModel, load_world, Maze
 from geometry_msgs.msg import Point
+from rcl_interfaces.msg import ParameterDescriptor
 import rclpy
 from rclpy.node import Node
 from std_msgs.msg import ColorRGBA, Float32MultiArray
@@ -123,14 +124,13 @@ class FakeMaze(Node):
         world = str(self.declare_parameter('world', '').value)
         # celda con la que navigation_node publica la pose (maze.cell_length): el
         # dibujo se escala a esa medida para que el robot quede sobre su celda en RViz
-        self.disp = float(self.declare_parameter('display_cell', CELL).value)
+        self.disp = self._float('display_cell', CELL)
         # pared lateral con el robot centrado: (pasillo libre - ancho entre sensores) / 2
         self.side = max(0.03, (self.disp - 0.02 - ROBOT_US_SPAN) / 2.0)
         self.cam = CameraModel(
-            hfov_deg=float(self.declare_parameter('camera.hfov_deg', 46.0).value),
-            max_range=float(self.declare_parameter('camera.max_range', 0.9).value),
-            max_incidence_deg=float(
-                self.declare_parameter('camera.max_incidence_deg', 40.0).value))
+            hfov_deg=self._float('camera.hfov_deg', 46.0),
+            max_range=self._float('camera.max_range', 0.9),
+            max_incidence_deg=self._float('camera.max_incidence_deg', 40.0))
         self.maze: Maze = None
         if world:
             self.maze = load_world(world)
@@ -150,6 +150,11 @@ class FakeMaze(Node):
         self.create_timer(0.1, self.publish_sensors)
         self.create_timer(0.5, self.publish_markers)
         self.get_logger().info('Laberinto falso listo')
+
+    def _float(self, name, default):
+        # dynamic_typing: acepta 40 y 40.0 (desde la línea de comandos llega como entero)
+        desc = ParameterDescriptor(dynamic_typing=True)
+        return float(self.declare_parameter(name, default, desc).value)
 
     # ---------- el laberinto activo: el de Gazebo o el de este archivo ----------
     def _open(self, a, b):

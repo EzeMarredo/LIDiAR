@@ -478,8 +478,11 @@ class NavigationNode(Node):
             self.edges.add(edge(self.cell_xy, n))
 
         # flechas sin posición: se asignan a la próxima bifurcación o pared de frente
+        # (en START no: afuera "todo se ve abierto" y la flecha vista desde la zona de
+        # inicio es la de la primera bifurcación de adentro; si se guardara acá, se
+        # perdería y en (0, 1) la cámara ya puede no verla)
         is_junction = len(opened) >= 2 or 0 not in opened
-        if is_junction and self.pending:
+        if is_junction and self.pending and self.cell_xy != START:
             now = self._now()
             for color, (t, abs_dir) in self.pending.items():
                 if now - t <= self.arrow_timeout:
