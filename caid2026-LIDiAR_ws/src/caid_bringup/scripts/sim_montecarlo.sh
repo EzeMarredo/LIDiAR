@@ -16,6 +16,7 @@ set -u
 SEEDS=${SEEDS:-"1 2 3"}
 NIVELES=${NIVELES:-"0 1 2 3"}
 RES=${RES:-$HOME/caid_sim_montecarlo.csv}
+LOGBASE=${LOGDIR:-$HOME/caid_sim_logs}
 export SEEDS RES
 
 nivel() {
@@ -29,7 +30,8 @@ nivel() {
 
 for n in $NIVELES; do
   echo "########## nivel $n: $(nivel "$n")"
-  FALLAS="$(nivel "$n")" "$(dirname "$0")/sim_batch.sh" "$@" | grep -E "^==|^   "
+  FALLAS="$(nivel "$n")" TAG="nivel $n" LOGDIR="$LOGBASE/nivel$n" "$(dirname "$0")/sim_batch.sh" "$@" \
+    | grep --line-buffered -E "^==|^   "
 done
 echo
 ros2 run caid_mission sim_summary "$RES"

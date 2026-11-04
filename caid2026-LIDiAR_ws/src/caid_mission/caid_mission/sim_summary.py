@@ -4,9 +4,11 @@ Resumen de los resultados de sim_batch.sh (CSV de sim_judge).
     ros2 run caid_mission sim_summary [~/caid_sim_resultados.csv] [--por-laberinto]
 
 Agrupa las corridas por configuración de fallas (la columna tag sin la semilla)
-y muestra, para cada grupo: corridas, tasa de éxito, tiempo medio, percentil 90
-y máximo de las que terminaron, y cuáles fallaron. Con --por-laberinto separa
-además por laberinto. Las filas viejas (sin columna tag) cuentan como "sin tag".
+y muestra, para cada grupo: corridas, tasa de éxito (DONE con los 3 cubos),
+cubos entregados en promedio, tiempo medio, percentil 90 y máximo de las
+exitosas, y cuáles fallaron (PARCIAL = terminó sin algún cubo). Con
+--por-laberinto separa además por laberinto. Las filas viejas (sin columna
+tag) cuentan como "sin tag".
 """
 
 import csv
@@ -16,6 +18,12 @@ import sys
 
 def _group(tag: str) -> str:
     return tag.split('|semilla')[0] if tag else 'sin tag'
+
+
+def _delivered(r) -> int:
+    """Cubos entregados según la columna 'entregados' (lista de colores)."""
+    e = r.get('entregados', '')
+    return sum(c in e for c in ('red', 'green', 'blue'))
 
 
 def _pct(values, q):
@@ -33,14 +41,18 @@ def summarize(rows, by_maze=False):
         groups.setdefault(key, []).append(r)
     lines = []
     head = f'{"fallas":34s}{"laberinto":20s}' if by_maze else f'{"fallas":34s}'
-    lines.append(head + f'{"n":>4s}{"éxito":>8s}{"t medio":>9s}{"p90":>7s}{"máx":>7s}  fallas')
+    lines.append(head + f'{"n":>4s}{"éxito":>8s}{"cubos":>7s}{"t medio":>9s}{"p90":>7s}{"máx":>7s}'
+                        '  fallas')
     for (g, maze), rs in sorted(groups.items()):
-        ok = [r for r in rs if r['resultado'] == 'DONE']
+        # éxito = DONE con los 3 cubos (DONE también puede ser "sin entregar: [...]")
+        ok = [r for r in rs if r['resultado'] == 'DONE' and 'sin entregar' not in r['detalle']]
+        cubes = sum(_delivered(r) for r in rs) / len(rs)
         t = [float(r['segundos']) for r in ok]
-        bad = [f'{r["laberinto"]}:{r["resultado"]}' for r in rs if r['resultado'] != 'DONE']
+        bad = [f'{r["laberinto"]}:{r["resultado"] if r["resultado"] != "DONE" else "PARCIAL"}'
+               for r in rs if r not in ok]
         mean = sum(t) / len(t) if t else float('nan')
         row = f'{g:34s}{maze:20s}' if by_maze else f'{g:34s}'
-        row += (f'{len(rs):4d}{100.0 * len(ok) / len(rs):7.0f}%{mean:9.0f}'
+        row += (f'{len(rs):4d}{100.0 * len(ok) / len(rs):7.0f}%{cubes:7.2f}{mean:9.0f}'
                 f'{_pct(t, 0.9):7.0f}{max(t) if t else float("nan"):7.0f}  ')
         lines.append(row + (', '.join(bad[:4]) + (' ...' if len(bad) > 4 else '')))
     return lines

@@ -603,7 +603,10 @@ class NavigationNode(Node):
                 return self._rel_to(n)
             self.get_logger().warn(f'La flecha {self.target} de {cell} apunta a una pared')
 
-        for rel in self.preference:
+        # media vuelta al final: la celda sin visitar puede quedar atrás (p. ej. si el
+        # robot giró hacia un paso que resultó pared). Sin esto, la celda actual es
+        # frontera, el BFS da un camino de largo 1 y se cortaba con EXPLORED_ALL.
+        for rel in self.preference + [2]:
             n = self._neighbor(rel)
             if edge(cell, n) in self.edges and n not in self.visited:
                 self.detail = 'celda nueva'

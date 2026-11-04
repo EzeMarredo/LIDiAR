@@ -13,6 +13,7 @@
 #   SEEDS="1"                       semillas de las fallas (una corrida por semilla)
 #   FALLAS=""                       fallas a inyectar, p. ej. "f_drop:=0.3 f_blind:=0.2"
 #                                   (ver sim.launch.xml); van al CSV como tag
+#   TAG=""                          nombre corto para el CSV en vez de FALLAS
 #   INC=40                          incidencia máxima de la cámara (grados)
 #   TIMEOUT=1800                    segundos (de robot) por laberinto
 #   FAST=1                          modo viejo: velocidades x4 con reloj real
@@ -58,7 +59,7 @@ for w in "${WORLDS[@]}"; do
   name=$(basename "$w")
   for seed in $SEEDS; do
     ran=$((ran + 1))
-    tag="${FALLAS:-sin fallas}|semilla:$seed"
+    tag="${TAG:-${FALLAS:-sin fallas}}|semilla:$seed"
     log="$LOGDIR/${name}_s$seed.log"
     echo "== $name, semilla $seed ${FALLAS:+($FALLAS) }(log en $log)"
     # shellcheck disable=SC2086
