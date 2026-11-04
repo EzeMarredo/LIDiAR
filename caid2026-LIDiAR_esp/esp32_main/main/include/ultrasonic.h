@@ -41,6 +41,7 @@
 #ifndef __ULTRASONIC_H__
 #define __ULTRASONIC_H__
 
+<<<<<<< HEAD
 #include <driver/gpio.h>
 #include <esp_err.h>
 
@@ -115,3 +116,7 @@ esp_err_t ultrasonic_measure_cm(const ultrasonic_sensor_t *dev, uint32_t max_dis
 /**@}*/
 
 #endif /* __ULTRASONIC_H__ */
+=======
+void  ultrasonics_start(void);
+float ultrasonic_get_cm(us_id_t id);   // -1 = sensor sin respuesta
+>>>>>>> fa922c7 (cambios en motores y encoders)
