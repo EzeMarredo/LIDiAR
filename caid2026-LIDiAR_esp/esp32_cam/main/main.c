@@ -5,6 +5,8 @@
  *   http://<IP>/capture   -> un solo JPEG (para probar en el navegador)
  *   http://<IP>/control?var=<nombre>&val=<entero> -> cambia un ajuste del sensor
  *   http://<IP>/status    -> ajustes actuales en JSON
+ *   /control?var=wb_r|wb_g|wb_b&val=<0..4095> -> balance de blancos con
+ *                            ganancias fijas (1024 = x1.0), solo OV3660/OV5640
  *   http://<IP>/          -> pagina con links
  *
  * Por que DOS servidores: el handler de /stream es un bucle infinito y el
@@ -189,6 +191,7 @@ static esp_err_t init_camera(void)
         return err;
     }
     sensor_t *s = esp_camera_sensor_get();
+    ESP_LOGI(TAG, "Sensor PID 0x%04x", s->id.PID); // 0x3660 = OV3660, 0x26 = OV2640
     s->set_vflip(s, CAM_VFLIP);
     s->set_hmirror(s, CAM_HMIRROR);
     s->set_lenc(s, 1); // correccion de vineteado (bordes oscuros de la lente)
@@ -267,6 +270,40 @@ static esp_err_t capture_handler(httpd_req_t *req)
     return res;
 }
 
+// ---------- Balance de blancos con ganancias fijas ----------
+// El AWB automatico estima la luz con los pixeles "casi blancos" de la escena:
+// con una hoja blanca en cuadro acierta, sin nada blanco se equivoca y la imagen
+// cambia de color segun lo que mire. Los modos fijos (wb_mode 1-4) cargan
+// ganancias genericas de Omnivision, que no son las de este modulo (lente y
+// filtro IR) ni las de esta luz. Con wb_r/wb_g/wb_b se cargan las ganancias
+// medidas con una hoja blanca (wb_tool.py) y quedan fijas.
+// Registros del OV3660 (mismo mapa que el OV5640): 0x3400/0x3402/0x3404 =
+// ganancia R/G/B de 12 bits (0x400 = x1.0); 0x3406 bit0 = 1 -> el sensor usa
+// estas ganancias en vez de las del AWB. 'awb' (ISP) tiene que quedar en 1:
+// es el bloque que aplica las ganancias.
+#define WB_REG_MANUAL 0x3406
+#define WB_REG_R      0x3400
+#define WB_REG_G      0x3402
+#define WB_REG_B      0x3404
+
+static bool wb_regs_ok(sensor_t *s)
+{
+    return s->id.PID == OV3660_PID || s->id.PID == OV5640_PID;
+}
+
+static int set_wb_gain(sensor_t *s, int reg, int val)
+{
+    if (!wb_regs_ok(s) || val < 0 || val > 0xFFF)
+    {
+        return -1;
+    }
+    if (s->set_reg(s, WB_REG_MANUAL, 0x01, 1) != 0)
+    {
+        return -1;
+    }
+    return s->set_reg(s, reg, 0xFFF, val) == 0 ? 0 : -1;
+}
+
 // Aplica un ajuste del sensor. Devuelve 0 si salio bien, -1 si el sensor lo
 // rechazo, -2 si el nombre no existe.
 static int apply_setting(sensor_t *s, const char *var, int val)
@@ -292,6 +329,9 @@ static int apply_setting(sensor_t *s, const char *var, int val)
     if (!strcmp(var, "wpc")) return s->set_wpc(s, val);
     if (!strcmp(var, "raw_gma")) return s->set_raw_gma(s, val);
     if (!strcmp(var, "dcw")) return s->set_dcw(s, val);
+    if (!strcmp(var, "wb_r")) return set_wb_gain(s, WB_REG_R, val);       // 0..4095, 1024 = x1.0
+    if (!strcmp(var, "wb_g")) return set_wb_gain(s, WB_REG_G, val);
+    if (!strcmp(var, "wb_b")) return set_wb_gain(s, WB_REG_B, val);
     return -2;
 }
 
@@ -326,18 +366,29 @@ static esp_err_t status_handler(httpd_req_t *req)
 {
     sensor_t *s = esp_camera_sensor_get();
     camera_status_t *st = &s->status;
-    char json[512];
+    char json[640];
+    // ganancias de balance en los registros (-1 si el sensor no es OV3660/OV5640)
+    int wb_manual = -1, wb_r = -1, wb_g = -1, wb_b = -1;
+    if (wb_regs_ok(s))
+    {
+        wb_manual = s->get_reg(s, WB_REG_MANUAL, 0x01);
+        wb_r = s->get_reg(s, WB_REG_R, 0xFFF);
+        wb_g = s->get_reg(s, WB_REG_G, 0xFFF);
+        wb_b = s->get_reg(s, WB_REG_B, 0xFFF);
+    }
     int n = snprintf(json, sizeof(json),
                      "{\"quality\":%u,\"brightness\":%d,\"contrast\":%d,\"saturation\":%d,"
                      "\"awb\":%u,\"awb_gain\":%u,\"wb_mode\":%u,\"aec\":%u,\"aec2\":%u,"
                      "\"ae_level\":%d,\"aec_value\":%u,\"agc\":%u,\"agc_gain\":%u,"
                      "\"gainceiling\":%u,\"hmirror\":%u,\"vflip\":%u,\"lenc\":%u,"
-                     "\"bpc\":%u,\"wpc\":%u,\"raw_gma\":%u,\"dcw\":%u}",
+                     "\"bpc\":%u,\"wpc\":%u,\"raw_gma\":%u,\"dcw\":%u,"
+                     "\"wb_manual\":%d,\"wb_r\":%d,\"wb_g\":%d,\"wb_b\":%d}",
                      st->quality, st->brightness, st->contrast, st->saturation,
                      st->awb, st->awb_gain, st->wb_mode, st->aec, st->aec2,
                      st->ae_level, st->aec_value, st->agc, st->agc_gain,
                      st->gainceiling, st->hmirror, st->vflip, st->lenc,
-                     st->bpc, st->wpc, st->raw_gma, st->dcw);
+                     st->bpc, st->wpc, st->raw_gma, st->dcw,
+                     wb_manual, wb_r, wb_g, wb_b);
     httpd_resp_set_type(req, "application/json");
     httpd_resp_set_hdr(req, "Access-Control-Allow-Origin", "*");
     return httpd_resp_send(req, json, n);
