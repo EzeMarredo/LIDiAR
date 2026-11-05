@@ -8,7 +8,7 @@
 #define MOTOR_MODE     LEDC_HIGH_SPEED_MODE
 #define MOTOR_TIMER    LEDC_TIMER_0
 #define MOTOR_FREQ_HZ  500
-#define MOTOR_DEBUG    0     // 1: imprime velocidades en cada cmd_vel (pruebas sin motores)
+#define MOTOR_DEBUG    0     // 1: imprime velocidades en cada cmd_vel (pruebas)
 
 static const char *TAG = "motor";
 
@@ -79,7 +79,13 @@ static void set_wheel(motor_id_t id, float speed_ms)
     float r = speed_ms / MAX_WHEEL_SPEED_MS;
     if (r < 0.0f) r = -r;
     if (r > 1.0f) r = 1.0f;
-    motor_set(id, (uint32_t)(r * MAX_DUTY), speed_ms >= 0.0f ? MOTOR_FWD : MOTOR_BWD);
+
+    uint32_t duty = 0;
+    if (r > 0.001f) {
+        // escala la velocidad pedida al rango [MOTOR_MIN_DUTY, MAX_DUTY]
+        duty = MOTOR_MIN_DUTY + (uint32_t)(r * (MAX_DUTY - MOTOR_MIN_DUTY));
+    }
+    motor_set(id, duty, speed_ms >= 0.0f ? MOTOR_FWD : MOTOR_BWD);
 }
 
 void motors_set_twist(float v, float w)
@@ -87,6 +93,12 @@ void motors_set_twist(float v, float w)
     // traccion diferencial: las dos ruedas de cada lado reciben la misma velocidad
     float vl = v - w * WHEEL_BASE_M / 2.0f;
     float vr = v + w * WHEEL_BASE_M / 2.0f;
+#if MOTOR_LEFT_INVERT
+    vl = -vl;                               // lado izquierdo montado al reves
+#endif
+#if MOTOR_RIGHT_INVERT
+    vr = -vr;                               // lado derecho montado al reves
+#endif
     set_wheel(M_FL, vl);
     set_wheel(M_RL, vl);
     set_wheel(M_FR, vr);

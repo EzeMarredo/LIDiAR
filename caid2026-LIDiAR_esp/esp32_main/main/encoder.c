@@ -8,18 +8,27 @@
 #include "esp_log.h"
 #include "freertos/FreeRTOS.h"
 
+// Cuenta un flanco de subida por ranura. Los traseros pasan por un optoacoplador
+// (salida invertida y flancos lentos): no importa para contar, pero puede rebotar,
+// por eso se descartan los pulsos mas juntos que ENC_MIN_PULSE_US.
+
 static const char *TAG = "encoder";
 
 static const gpio_num_t s_pins[ENC_COUNT] = { ENC_FL_PIN, ENC_FR_PIN, ENC_RL_PIN, ENC_RR_PIN };
 
-static volatile uint32_t s_count[ENC_COUNT];   // pulsos del periodo actual (para RPM)
-static volatile int32_t  s_total[ENC_COUNT];   // pulsos acumulados (para navegacion)
+static volatile uint32_t s_count[ENC_COUNT];    // pulsos del periodo actual (para RPM)
+static volatile int32_t  s_total[ENC_COUNT];    // pulsos acumulados (para navegacion)
+static volatile int64_t  s_last_us[ENC_COUNT];  // ultimo pulso aceptado
 static volatile float    s_rpm[ENC_COUNT];
 static portMUX_TYPE      s_mux = portMUX_INITIALIZER_UNLOCKED;
 
 static void IRAM_ATTR enc_isr(void *arg)
 {
     uintptr_t i = (uintptr_t)arg;
+    int64_t t = esp_timer_get_time();
+    if (t - s_last_us[i] < ENC_MIN_PULSE_US) return;   // rebote: se descarta
+    s_last_us[i] = t;
+
     portENTER_CRITICAL_ISR(&s_mux);
     s_count[i]++;
     s_total[i]++;
@@ -42,15 +51,13 @@ static void speed_timer_cb(void *arg)
 
 void encoders_init(void)
 {
-    esp_err_t err = gpio_install_isr_service(0);
-    if (err != ESP_OK && err != ESP_ERR_INVALID_STATE) ESP_ERROR_CHECK(err);
-
+    // gpio_install_isr_service() se llama una sola vez en app_main()
     for (int i = 0; i < ENC_COUNT; i++) {
         gpio_num_t p = s_pins[i];
         gpio_config_t cfg = {
             .pin_bit_mask = 1ULL << p,
             .mode         = GPIO_MODE_INPUT,
-            // GPIO 34-39 no tienen pull-up interno
+            // pull-up para la salida del optoacoplador (GPIO 34-39 no lo tienen)
             .pull_up_en   = (p < GPIO_NUM_34) ? GPIO_PULLUP_ENABLE : GPIO_PULLUP_DISABLE,
             .pull_down_en = GPIO_PULLDOWN_DISABLE,
             .intr_type    = GPIO_INTR_POSEDGE,
@@ -64,8 +71,8 @@ void encoders_init(void)
     ESP_ERROR_CHECK(esp_timer_create(&args, &timer));
     ESP_ERROR_CHECK(esp_timer_start_periodic(timer, ENC_PERIOD_MS * 1000ULL));
 
-    ESP_LOGI(TAG, "4 encoders (FL=%d FR=%d RL=%d RR=%d, PPR=%d)",
-             ENC_FL_PIN, ENC_FR_PIN, ENC_RL_PIN, ENC_RR_PIN, ENC_PPR);
+    ESP_LOGI(TAG, "4 encoders (FL=%d FR=%d RL=%d RR=%d, PPR=%d, filtro=%d us)",
+             ENC_FL_PIN, ENC_FR_PIN, ENC_RL_PIN, ENC_RR_PIN, ENC_PPR, ENC_MIN_PULSE_US);
 }
 
 float encoder_get_rpm(enc_id_t id)
