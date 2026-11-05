@@ -191,9 +191,7 @@ void app_main(void)
 
     ESP_ERROR_CHECK(uros_network_interface_initialize());
     esp_wifi_set_ps(WIFI_PS_NONE);   // sin ahorro de energia: menos latencia en micro-ROS
-    // Potencia TX reducida (unidades de 0.25 dBm: 44 = 11 dBm) para bajar los picos
-    // de corriente que disparaban el brownout. Subir si falta alcance.
-    esp_wifi_set_max_tx_power(44);
+    
 
     xTaskCreate(uros_task, "uros", 16000, NULL, 5, NULL);
 }
