@@ -8,7 +8,7 @@ Entradas
 
 Salidas
     /perception/cube       CubeDetection        UN mensaje por cubo visto, el más cercano
-                                                primero (contrato con navigation_node);
+                                                al final (contrato con navigation_node);
                                                 found = false si en el cuadro no hay ninguno
     /perception/cubes      CubeDetectionArray   todos los cubos del cuadro
     /perception/arrows     ArrowDetectionArray  solo flechas CONFIRMADAS (k de n)
@@ -20,6 +20,7 @@ ground_projection, deposits) que se testean con pytest. Este archivo solo
 traduce mensajes y parámetros.
 """
 
+import sys
 from typing import List, Optional
 
 from caid_interfaces.msg import (ArrowDetection, ArrowDetectionArray, CubeDetection,
@@ -57,9 +58,14 @@ def _iou(a, b) -> float:
 
 
 def _cube_range(c: CubeCandidate) -> float:
-    """Distancia horizontal al cubo; los que no tienen posición van al final."""
+    """
+    Distancia horizontal al cubo.
+
+    Sin posición cuenta como el más cercano: casi siempre es un cubo cortado por el
+    borde de la imagen o pegado a la cámara (por ejemplo, el que está en la pinza).
+    """
     if c.position is None:
-        return float('inf')
+        return 0.0
     return float(np.hypot(c.position[0], c.position[1]))
 
 
@@ -206,7 +212,9 @@ class PerceptionNode(Node):
         self.pub_cubes.publish(arr)
         if not cubes:
             self.pub_cube.publish(self._cube_msg(img_msg.header, None))
-        for c in sorted(cubes, key=_cube_range):
+        # del más lejano al más cercano: el último mensaje del cuadro es el cubo más
+        # cercano (manipulation guarda solo el último para verificar el agarre)
+        for c in sorted(cubes, key=_cube_range, reverse=True):
             self.pub_cube.publish(self._cube_msg(img_msg.header, c))
 
     def _publish_arrows(self, img_msg, confirmed):
@@ -273,8 +281,13 @@ def main(args=None):
     node = PerceptionNode()
     try:
         rclpy.spin(node)
-    except (KeyboardInterrupt, ExternalShutdownException):
-        pass
+    except KeyboardInterrupt:
+        print('[perception_node] cerrado con Ctrl+C', file=sys.stderr)
+    except ExternalShutdownException:
+        # rclpy convierte SIGINT/SIGTERM en un apagado "limpio" (código 0):
+        # sin este aviso el nodo desaparecía sin dejar rastro en la terminal
+        print('[perception_node] cerrado por una señal de apagado (SIGINT/SIGTERM)',
+              file=sys.stderr)
     finally:
         node.destroy_node()
         rclpy.try_shutdown()

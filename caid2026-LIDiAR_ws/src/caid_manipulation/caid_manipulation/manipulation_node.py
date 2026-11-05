@@ -61,7 +61,8 @@ class ManipulationNode(Node):
 
         self.approach_height = float(self._p('approach_height', 0.04))
         self.grasp_z_offset = float(self._p('grasp_z_offset', 0.01))  # mitad del cubo de 20 mm
-        self.place_height = float(self._p('place_height', 0.05))      # altura sobre la bandeja al soltar
+        # altura sobre la bandeja al soltar
+        self.place_height = float(self._p('place_height', 0.05))
         self.max_attempts = int(self._p('max_attempts', 2))
 
         self.move_timeout = float(self._p('motion.timeout', 3.0))

@@ -15,8 +15,8 @@ setup(
     zip_safe=True,
     maintainer='catas14',
     maintainer_email='catalina.sbiglio@mi.unc.edu.ar',
-    description='TODO: Package description',
-    license='TODO: License declaration',
+    description='CAID 2026: misión (máquina de estados de la prueba completa)',
+    license='Apache-2.0',
     extras_require={
         'test': [
             'pytest',
@@ -24,7 +24,8 @@ setup(
     },
     entry_points={
         'console_scripts': [
-            'mission_node = caid_mission.mission_node:main'
+            'mission_node = caid_mission.mission_node:main',
+            'fake_arm = caid_mission.fake_arm:main',
         ],
     },
 )

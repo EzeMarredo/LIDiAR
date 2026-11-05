@@ -1,0 +1,30 @@
+<!--
+  Prueba de percepción sin la base: cámara + modelo/TF + percepción (+ visor).
+
+    ros2 launch caid_bringup percepcion.launch.xml
+    ros2 launch caid_bringup percepcion.launch.xml rqt:=false
+
+  Un solo Ctrl+C cierra todo. robot_state_publisher arranca primero para que
+  perception_node encuentre la TF cámara -> piso desde el primer cuadro.
+-->
+<launch>
+  <let name="params" value="$(find-pkg-share caid_bringup)/config/caid_params.yaml"/>
+  <arg name="rqt" default="true"/>
+
+  <node pkg="robot_state_publisher" exec="robot_state_publisher" output="screen">
+    <param name="robot_description"
+           value="$(command 'xacro $(find-pkg-share caid_description)/urdf/armadillo.urdf.xacro')"
+           type="str"/>
+  </node>
+
+  <node pkg="caid_camera" exec="camera_node" output="screen">
+    <param from="$(var params)"/>
+  </node>
+
+  <node pkg="caid_perception" exec="perception_node" output="screen">
+    <param from="$(var params)"/>
+  </node>
+
+  <node pkg="rqt_image_view" exec="rqt_image_view" args="/perception/debug_image"
+        if="$(var rqt)"/>
+</launch>

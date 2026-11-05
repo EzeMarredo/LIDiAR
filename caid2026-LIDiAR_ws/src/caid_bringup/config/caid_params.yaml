@@ -51,19 +51,55 @@ perception_node:
     cube.max_aspect: 2.0
     cube.cube_size: 0.02
     cube.metric_tol: 0.6
+    cube.platform_height: 0.10       # columnas de 10 cm (reglamento final); -1 = sin filtro
     arrow.min_area_px: 120
-    arrow.min_solidity: 0.38
-    arrow.max_solidity: 0.78
-    arrow.min_body_px: 3.5           # cuerpo de 10 mm visible en >= 3.5 px (~1.4 m en VGA)
-    arrow.min_wing_ratio: 3.5
-    arrow.max_wing_ratio: 10.5
-    arrow.max_apex_offset: 0.75
+    arrow.min_solidity: 0.40         # flecha "lejos" (L = 100): ideal 0.48
+    arrow.max_solidity: 0.92
+    arrow.min_body_px: 6.0           # cuerpo de 10 mm en >= 6 px: alcance ~1 m
+    arrow.min_wing_ratio: 1.5        # alas/cuerpo: ~6.4 la oficial, ~2.5-3 puntas angostas
+    arrow.max_wing_ratio: 9.0
+    arrow.max_apex_offset: 0.35
+    # Geometría del anexo del reglamento (mm). Si las flechas impresas difieren,
+    # cargar acá las medidas reales: solo importan los cocientes.
+    arrow.head_len_mm: 50.0
+    arrow.head_width_mm: 70.0
+    arrow.body_width_mm: 10.0
+    arrow.body_len_mm: [30.0, 60.0, 100.0]
+    # true: publica segments = 1 / 2 / 3 (segmentos rectos antes de la curva).
+    # Activar con flechas que respeten las medidas de arriba: el filtro temporal
+    # exige mayoría también en el largo.
+    arrow.use_length_class: false
     tracker.window: 5                # n
     tracker.min_hits: 3              # k: una flecha se confirma con 3 de 5 cuadros
     tracker.gate_px: 60.0
     deposit.enabled: true
     deposit.min_area_px: 4000
 
+navigation_node:
+  ros__parameters:
+    rate_hz: 20.0
+    odometry: ticks                  # ticks | time (time sirve para probar sin encoders)
+    maze:
+      cell_length: 0.32              # largo de un segmento (verificar en la pista)
+      side_wall_max: 0.20            # lateral menor a esto = hay pared
+      front_wall_max: 0.22           # frontal menor a esto en el centro de celda = hay pared
+      front_stop: 0.07               # distancia a la que frena frente a una pared
+      side_target: 0.06              # distancia a la pared cuando hay una sola (medir)
+    robot: {wheel_diameter: 0.065, encoder_ppr: 20}
+    speed: {linear: 0.15, turn: 1.2, backup: 0.08}
+    centering: {kp: 4.0, kd: 0.3, dead_zone: 0.01, max_angular: 1.0}
+    turn: {mode: ticks, ticks_90: 6, time_90: 1.3}
+    decision: {settle_time: 0.4, preference: [straight, right, left]}
+    arrows: {timeout: 4.0, min_confidence: 0.6}
+    approach:
+      grasp_distance: 0.15           # x del cubo en base_link para que el brazo llegue
+      tolerance: 0.01
+      kp: 1.0
+      max_speed: 0.06
+      fresh: 0.5                     # una detección más vieja que esto no se usa
+      lost_timeout: 2.0
+      min_confidence: 0.5
+    tf: {publish: true, map_frame: map, base_frame: base_footprint}
 
 nav_decision_node:
   ros__parameters:
@@ -92,3 +128,24 @@ camera_node:
     #   values: [0,     0,       0,   1,        3,       0,   300,       0,   5]
     sensor.names: [vflip, hmirror]
     sensor.values: [1, 0]
+
+mission_node:
+  ros__parameters:
+    order: [red, green, blue]        # desempate y orden de 'fixed'; el reglamento no fija orden
+    # first_arrow: explora y fija el color de la primera flecha vista (y lo
+    # mantiene hasta entregarlo). fixed: orden fijo de 'order'.
+    strategy: first_arrow
+    opportunistic: true              # cubo de otro color en el camino: llevarlo y retomar
+    opp_max_range: 0.8               # m
+    opp_window: 0.5                  # s: se confirma con opp_min_hits detecciones
+    opp_min_hits: 4                  #    dentro de esta ventana
+    arrow_min_confidence: 0.6
+    cube_min_confidence: 0.5
+    time_limit: 0.0                  # s; cargar el de la ronda (0 = sin límite)
+    # Canastos en la zona de inicio: punto [x, y, z] (m, con decimales) en
+    # base_link, con el robot parado donde queda al volver (AT_START). Medirlos
+    # en la pista. Sin punto configurado se usa la postura fija poses.place.
+    deposit.frame: base_link
+    # deposit.points.red:   [0.18, 0.08, 0.06]
+    # deposit.points.green: [0.18, 0.00, 0.06]
+    # deposit.points.blue:  [0.18, -0.08, 0.06]
