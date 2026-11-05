@@ -2,6 +2,7 @@
 #include "freertos/task.h"
 #include "esp_log.h"
 #include "esp_wifi.h"
+#include "driver/gpio.h"
 
 #include <rcl/rcl.h>
 #include <rcl/error_handling.h>
@@ -179,6 +180,9 @@ void app_main(void)
 {
     ESP_LOGI(TAG, "CAID 2026 LIDiAR - esp32_main");
 
+    // Servicio de ISR compartido por encoders y ultrasonicos (instalar una sola vez)
+    ESP_ERROR_CHECK(gpio_install_isr_service(0));
+
     motors_init();
     encoders_init();
     ultrasonics_start();
@@ -187,6 +191,7 @@ void app_main(void)
 
     ESP_ERROR_CHECK(uros_network_interface_initialize());
     esp_wifi_set_ps(WIFI_PS_NONE);   // sin ahorro de energia: menos latencia en micro-ROS
+    
 
     xTaskCreate(uros_task, "uros", 16000, NULL, 5, NULL);
 }
