@@ -24,12 +24,20 @@
 
 static const char *TAG = "MAIN";
 
+// 1: mueve los servos solo, sin WiFi ni micro-ROS (diagnostico de hardware)
+#define ARM_SELFTEST 0
+
 #define RCCHECK(fn) { rcl_ret_t rc = fn; if (rc != RCL_RET_OK) { \
     ESP_LOGE(TAG, "Fallo %s:%d (%d): %s", __FILE__, __LINE__, (int)rc, \
              rcl_get_error_string().str); \
     rcl_reset_error(); vTaskDelete(NULL); } }
 
 // ---------- micro-ROS ----------
+// Todo en BEST EFFORT: con WiFi con perdidas, RELIABLE frena todo el canal hasta
+// reenviar el paquete perdido (los mensajes se traban y despues salen juntos).
+// Los datos se mandan de forma continua, asi que perder uno no importa.
+// En la PC, los suscriptores de estos topicos tienen que ser best effort
+// (qos_profile_sensor_data): uno reliable no recibe de un publisher best effort.
 static rcl_subscription_t sub_cmd_vel;
 static rcl_subscription_t sub_arm;
 static rcl_subscription_t sub_arm_enable;
@@ -130,22 +138,22 @@ static void uros_task(void *arg)
     rcl_node_t node;
     RCCHECK(rclc_node_init_default(&node, "esp32_main", "", &support));
 
-    // Entradas
-    RCCHECK(rclc_subscription_init_default(&sub_cmd_vel, &node,
+    // Entradas (best effort)
+    RCCHECK(rclc_subscription_init_best_effort(&sub_cmd_vel, &node,
         ROSIDL_GET_MSG_TYPE_SUPPORT(geometry_msgs, msg, Twist), "cmd_vel"));
-    RCCHECK(rclc_subscription_init_default(&sub_arm, &node,
+    RCCHECK(rclc_subscription_init_best_effort(&sub_arm, &node,
         ROSIDL_GET_MSG_TYPE_SUPPORT(std_msgs, msg, Float32MultiArray), "arm/command"));
-    RCCHECK(rclc_subscription_init_default(&sub_arm_enable, &node,
+    RCCHECK(rclc_subscription_init_best_effort(&sub_arm_enable, &node,
         ROSIDL_GET_MSG_TYPE_SUPPORT(std_msgs, msg, Bool), "arm/enable"));
 
-    // Salidas
-    RCCHECK(rclc_publisher_init_default(&pub_ultra, &node,
+    // Salidas (best effort)
+    RCCHECK(rclc_publisher_init_best_effort(&pub_ultra, &node,
         ROSIDL_GET_MSG_TYPE_SUPPORT(std_msgs, msg, Float32MultiArray), "ultrasonic"));
-    RCCHECK(rclc_publisher_init_default(&pub_rpm, &node,
+    RCCHECK(rclc_publisher_init_best_effort(&pub_rpm, &node,
         ROSIDL_GET_MSG_TYPE_SUPPORT(std_msgs, msg, Float32MultiArray), "wheel_rpm"));
-    RCCHECK(rclc_publisher_init_default(&pub_ticks, &node,
+    RCCHECK(rclc_publisher_init_best_effort(&pub_ticks, &node,
         ROSIDL_GET_MSG_TYPE_SUPPORT(std_msgs, msg, Int32MultiArray), "wheel_ticks"));
-    RCCHECK(rclc_publisher_init_default(&pub_arm_state, &node,
+    RCCHECK(rclc_publisher_init_best_effort(&pub_arm_state, &node,
         ROSIDL_GET_MSG_TYPE_SUPPORT(std_msgs, msg, Float32MultiArray), "arm/state"));
 
     set_array(&msg_arm,       arm_buf,       4,         0);
@@ -169,12 +177,38 @@ static void uros_task(void *arg)
                                            arm_enable_cb, ON_NEW_DATA));
     RCCHECK(rclc_executor_add_timer(&exec, &timer));
 
-    ESP_LOGI(TAG, "micro-ROS listo (domain %d)", CAID_ROS_DOMAIN_ID);
+    ESP_LOGI(TAG, "micro-ROS listo (domain %d, best effort)", CAID_ROS_DOMAIN_ID);
     while (1) {
         rclc_executor_spin_some(&exec, RCL_MS_TO_NS(10));
         vTaskDelay(pdMS_TO_TICKS(10));
     }
 }
+
+#if ARM_SELFTEST
+static void arm_selftest_task(void *arg)
+{
+    // Movimientos chicos alrededor de 90 para no forzar contra los topes
+    static const float seq[][4] = {
+        {90, 90, 90, 90},
+        {70, 90, 90, 90}, {110, 90, 90, 90}, {90, 90, 90, 90},   // base
+        {90, 85, 90, 90}, {90, 95, 90, 90},  {90, 90, 90, 90},   // hombro
+        {90, 90, 80, 90}, {90, 90, 100, 90}, {90, 90, 90, 90},   // codo
+        {90, 90, 90, 40}, {90, 90, 90, 90},                      // pinza
+    };
+    arm_enable(true);
+    while (1) {
+        for (size_t i = 0; i < sizeof(seq) / sizeof(seq[0]); i++) {
+            ESP_LOGI(TAG, "selftest: base=%.0f hombro=%.0f codo=%.0f pinza=%.0f",
+                     seq[i][0], seq[i][1], seq[i][2], seq[i][3]);
+            arm_set_joint(JOINT_BASE,     seq[i][0]);
+            arm_set_joint(JOINT_SHOULDER, seq[i][1]);
+            arm_set_joint(JOINT_ELBOW,    seq[i][2]);
+            arm_set_gripper_deg(seq[i][3]);
+            vTaskDelay(pdMS_TO_TICKS(2000));
+        }
+    }
+}
+#endif
 
 void app_main(void)
 {
@@ -187,11 +221,16 @@ void app_main(void)
     encoders_init();
     ultrasonics_start();
     arm_init();      // servos sueltos hasta el primer /arm/command
+
+#if ARM_SELFTEST
+    xTaskCreate(arm_selftest_task, "arm_test", 3072, NULL, 3, NULL);
+    return;          // no arranca WiFi ni micro-ROS
+#endif
+
     safety_init();   // prioridad 10, independiente de micro-ROS
 
     ESP_ERROR_CHECK(uros_network_interface_initialize());
     esp_wifi_set_ps(WIFI_PS_NONE);   // sin ahorro de energia: menos latencia en micro-ROS
-    
 
     xTaskCreate(uros_task, "uros", 16000, NULL, 5, NULL);
 }

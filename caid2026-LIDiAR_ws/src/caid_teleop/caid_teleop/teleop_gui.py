@@ -8,7 +8,7 @@ NO usar junto con caid_navigation: los dos publicarían en /cmd_vel.
 
 Uso:
     ros2 run caid_teleop teleop_gui
-    ros2 run caid_teleop teleop_gui --ros-args -p camera.control_url:=http://172.16.0.113
+    ros2 run caid_teleop teleop_gui --ros-args -p camera.control_url:=http://172.16.0.65
 """
 
 import math
@@ -21,6 +21,7 @@ import urllib.request
 from geometry_msgs.msg import Twist
 import rclpy
 from rclpy.node import Node
+from rclpy.qos import qos_profile_sensor_data
 from std_msgs.msg import Bool, Float32MultiArray, Int32MultiArray
 
 # ---------------------------------------------------------------- configuración
@@ -32,10 +33,12 @@ ARM_JOINTS = [
     ('PINZA', 0, 180, 90),
 ]
 GRIPPER_OPEN, GRIPPER_CLOSED = 90, 30
+CAM_PRESETS = [0, 45, 90, 135, 180]
 WHEELS = ['FL', 'FR', 'RL', 'RR']           # orden de /wheel_ticks y /wheel_rpm
 V_MAX, W_MAX = 0.40, 6.0                    # escala de los relojes
 RPM_MAX = 250.0                             # rojo en la rueda a partir de acá
 US_MAX_CM = 100.0                           # largo máximo del cono de radar
+ARM_RESEND_S = 0.5                          # reenvío periódico del brazo (best effort)
 
 # ---------------------------------------------------------------- estética
 BG = '#0b0d12'
@@ -88,17 +91,19 @@ class TeleopNode(Node):
     def __init__(self):
         super().__init__('teleop_gui')
         self.cam_url = str(self.declare_parameter('camera.control_url',
-                                                  'http://172.16.0.113').value)
+                                                  'http://172.16.0.65').value)
         self.cam_var = str(self.declare_parameter('camera.servo_var', 'servo').value)
 
         self.cmd_pub = self.create_publisher(Twist, '/cmd_vel', 10)
         self.arm_pub = self.create_publisher(Float32MultiArray, '/arm/command', 10)
         self.arm_en_pub = self.create_publisher(Bool, '/arm/enable', 10)
 
-        self.create_subscription(Float32MultiArray, '/ultrasonic', self._on_us, 10)
-        self.create_subscription(Int32MultiArray, '/wheel_ticks', self._on_ticks, 10)
-        self.create_subscription(Float32MultiArray, '/wheel_rpm', self._on_rpm, 10)
-        self.create_subscription(Float32MultiArray, '/arm/state', self._on_arm, 10)
+        # La ESP32 publica en best effort: un suscriptor reliable no recibiría nada
+        qos = qos_profile_sensor_data
+        self.create_subscription(Float32MultiArray, '/ultrasonic', self._on_us, qos)
+        self.create_subscription(Int32MultiArray, '/wheel_ticks', self._on_ticks, qos)
+        self.create_subscription(Float32MultiArray, '/wheel_rpm', self._on_rpm, qos)
+        self.create_subscription(Float32MultiArray, '/arm/state', self._on_arm, qos)
 
         self.lock = threading.Lock()
         self.us = None
@@ -258,6 +263,131 @@ def panel(parent, title, accent):
     return f
 
 
+class AngleControl:
+    """
+    Control de un ángulo: botones -10 -1 +1 +10 (mantener apretado repite),
+    casilla para escribir el valor (Enter), slider y rueda del mouse.
+    """
+
+    def __init__(self, parent, name, lo, hi, init, accent, on_change=None,
+                 bg=PANEL, show_real=True, presets=None):
+        self.lo, self.hi, self.accent = lo, hi, accent
+        self.on_change = None               # se asigna al final: no dispara al construir
+        self.value = int(init)
+        self._repeat = None
+
+        self.frame = tk.Frame(parent, bg=bg, pady=5)
+        top = tk.Frame(self.frame, bg=bg)
+        top.pack(fill='x')
+        tk.Label(top, text=name, bg=bg, fg=FG, font=(SANS, 10, 'bold italic')).pack(side='left')
+        self.real = None
+        if show_real:
+            self.real = tk.Label(top, text='real ---°', bg=bg, fg=MUTED, font=(MONO, 9))
+            self.real.pack(side='right')
+
+        row = tk.Frame(self.frame, bg=bg)
+        row.pack(fill='x', pady=(4, 2))
+        for txt, d in (('−10', -10), ('−1', -1)):
+            self._step_button(row, txt, d).pack(side='left', padx=1)
+        self.var = tk.StringVar(value=str(self.value))
+        self.entry = tk.Entry(row, textvariable=self.var, width=4, justify='center',
+                              font=(MONO, 15, 'bold'), bg=PANEL2, fg=accent,
+                              insertbackground=accent, relief='flat', highlightthickness=1,
+                              highlightcolor=accent, highlightbackground=TROUGH)
+        self.entry.pack(side='left', expand=True, fill='x', padx=(6, 0))
+        tk.Label(row, text='°', bg=bg, fg=accent, font=(MONO, 15, 'bold')).pack(side='left', padx=(0, 6))
+        for txt, d in (('+1', 1), ('+10', 10)):
+            self._step_button(row, txt, d).pack(side='left', padx=1)
+
+        self.entry.bind('<Return>', self._commit_entry)
+        self.entry.bind('<KP_Enter>', self._commit_entry)
+        self.entry.bind('<FocusOut>', self._commit_entry)
+        self.entry.bind('<Escape>', lambda e: self._leave_entry())
+
+        self.scale = styled_scale(self.frame, lo, hi, 1, accent, command=self._from_scale)
+        self.scale.pack(fill='x', pady=(2, 0))
+        self.scale.set(self.value)
+
+        for w in (self.scale, self.entry):
+            w.bind('<Button-4>', lambda e: self.step(1))           # rueda arriba (Linux)
+            w.bind('<Button-5>', lambda e: self.step(-1))          # rueda abajo (Linux)
+            w.bind('<MouseWheel>', lambda e: self.step(1 if e.delta > 0 else -1))
+
+        if presets:
+            pr = tk.Frame(self.frame, bg=bg)
+            pr.pack(fill='x', pady=(4, 0))
+            for p in presets:
+                tk.Button(pr, text=str(p), command=lambda v=p: self.set(v), relief='flat', bd=0,
+                          bg=PANEL2 if bg == PANEL else PANEL, fg=FG, activebackground=accent,
+                          activeforeground=BG, font=(MONO, 9, 'bold'), cursor='hand2',
+                          pady=3).pack(side='left', expand=True, fill='x', padx=1)
+
+        self.on_change = on_change
+
+    # ---- botones con repetición al mantener apretado
+    def _step_button(self, parent, txt, d):
+        b = tk.Label(parent, text=txt, bg=PANEL2, fg=FG, font=(SANS, 10, 'bold'),
+                     width=4, pady=5, cursor='hand2')
+        b.bind('<ButtonPress-1>', lambda e: self._press(b, d))
+        b.bind('<ButtonRelease-1>', lambda e: self._release(b))
+        return b
+
+    def _press(self, b, d):
+        b.config(bg=self.accent, fg=BG)
+        self.step(d)
+        self._repeat = b.after(400, lambda: self._auto(b, d))   # espera y empieza a repetir
+
+    def _auto(self, b, d):
+        self.step(d)
+        self._repeat = b.after(70, lambda: self._auto(b, d))
+
+    def _release(self, b):
+        b.config(bg=PANEL2, fg=FG)
+        if self._repeat:
+            b.after_cancel(self._repeat)
+            self._repeat = None
+
+    # ---- valor
+    def _from_scale(self, v):
+        v = int(round(float(v)))
+        self.value = v
+        self.var.set(str(v))
+        if self.on_change:
+            self.on_change(v)
+
+    def set(self, v):
+        v = int(clamp(round(v), self.lo, self.hi))
+        if v == self.value:
+            self.var.set(str(v))
+            return
+        self.scale.set(v)                   # dispara _from_scale
+
+    def get(self):
+        return self.value
+
+    def step(self, d):
+        self.set(self.value + d)
+
+    def set_real(self, a):
+        if self.real is not None:
+            self.real.config(text=f'real {a:03.0f}°')
+
+    def _commit_entry(self, event=None):
+        txt = self.var.get().strip().replace(',', '.')
+        try:
+            v = float(txt)
+        except ValueError:
+            self.var.set(str(self.value))   # texto inválido: vuelve al valor actual
+            return
+        self.set(v)
+        if event is not None and event.type != tk.EventType.FocusOut:
+            self._leave_entry()
+
+    def _leave_entry(self):
+        self.var.set(str(self.value))
+        self.frame.winfo_toplevel().focus_set()
+
+
 # ============================================================ ventana
 class App:
 
@@ -265,15 +395,17 @@ class App:
         self.root, self.node = root, node
         self.t0 = time.time()
         self._arm_send_pending = None
+        self._cam_send_pending = None
         self._key_stop_pending = None
         self._arm_synced = False
+        self._last_arm_resend = 0.0
         self.tick_offset = [0, 0, 0, 0]
         self._last_cam_result = None
 
         root.title('ARMADILLO // TELEMETRY')
         root.configure(bg=BG)
-        root.geometry('1320x760')
-        root.minsize(1100, 640)
+        root.geometry('1360x800')
+        root.minsize(1150, 680)
         root.protocol('WM_DELETE_WINDOW', self.on_close)
 
         # orden de empaquetado: cabecera arriba, pie abajo, el cuerpo ocupa el resto
@@ -284,7 +416,7 @@ class App:
         body.rowconfigure(0, weight=1)
         body.columnconfigure(0, weight=1, minsize=300)
         body.columnconfigure(1, weight=3)
-        body.columnconfigure(2, weight=1, minsize=300)
+        body.columnconfigure(2, weight=1, minsize=340)
         self._build_drive(body).grid(row=0, column=0, sticky='nsew', padx=(0, 8))
         self._build_car(body).grid(row=0, column=1, sticky='nsew')
         self._build_arm(body).grid(row=0, column=2, sticky='nsew', padx=(8, 0))
@@ -400,6 +532,10 @@ class App:
             b.config(bg=PANEL2, fg=FG)
         self.node.set_motion(0.0, 0.0)
 
+    def _typing(self):
+        """True si el foco está en una casilla de texto (no mover el robot al tipear)."""
+        return isinstance(self.root.focus_get(), tk.Entry)
+
     def _bind_keys(self):
         moves = {'Up': (1, 0, 'up'), 'w': (1, 0, 'up'), 'Down': (-1, 0, 'down'),
                  's': (-1, 0, 'down'), 'Left': (0, 1, 'left'), 'a': (0, 1, 'left'),
@@ -407,16 +543,20 @@ class App:
         for key, (dv, dw, k) in moves.items():
             self.root.bind(f'<KeyPress-{key}>', lambda e, a=dv, z=dw, kk=k: self.key_move(a, z, kk))
             self.root.bind(f'<KeyRelease-{key}>', lambda e: self.key_release())
-        self.root.bind('<space>', lambda e: self.motion_stop())
+        self.root.bind('<space>', lambda e: None if self._typing() else self.motion_stop())
 
     # el autorepeat del teclado manda press/release seguidos: se frena con un pequeño retardo
     def key_move(self, dv, dw, key):
+        if self._typing():
+            return
         if self._key_stop_pending:
             self.root.after_cancel(self._key_stop_pending)
             self._key_stop_pending = None
         self.motion_start(dv, dw, key)
 
     def key_release(self):
+        if self._typing():
+            return
         self._key_stop_pending = self.root.after(80, self.motion_stop)
 
     # ---------------------------------------------------- vista del auto
@@ -521,26 +661,13 @@ class App:
         f = panel(parent, 'ARM', ORANGE)
 
         self.arm_toggle = Toggle(f, 'SERVOS', ORANGE, self.set_servos)
-        self.arm_toggle.pack(fill='x', pady=(0, 10))
+        self.arm_toggle.pack(fill='x', pady=(0, 6))
 
-        self.joint_scales, self.joint_cmd, self.joint_real = [], [], []
+        self.joints = []
         for name, lo, hi, home in ARM_JOINTS:
-            box = tk.Frame(f, bg=PANEL, pady=4)
-            box.pack(fill='x')
-            top = tk.Frame(box, bg=PANEL)
-            top.pack(fill='x')
-            tk.Label(top, text=name, bg=PANEL, fg=FG, font=(SANS, 10, 'bold italic')).pack(side='left')
-            real = tk.Label(top, text='real ---°', bg=PANEL, fg=MUTED, font=(MONO, 9))
-            real.pack(side='right')
-            cmd = tk.Label(top, text=f'{home:03d}°', bg=PANEL, fg=ORANGE, font=(MONO, 13, 'bold'))
-            cmd.pack(side='right', padx=8)
-            s = styled_scale(box, lo, hi, 1, ORANGE,
-                             command=lambda v, lbl=cmd: self.arm_changed(v, lbl))
-            s.set(home)
-            s.pack(fill='x', pady=4)
-            self.joint_scales.append(s)
-            self.joint_cmd.append(cmd)
-            self.joint_real.append(real)
+            ctl = AngleControl(f, name, lo, hi, home, ORANGE, on_change=self.arm_changed)
+            ctl.frame.pack(fill='x')
+            self.joints.append(ctl)
 
         row = tk.Frame(f, bg=PANEL, pady=8)
         row.pack(fill='x')
@@ -551,30 +678,21 @@ class App:
             side='left', expand=True, fill='x', padx=2)
         flat_button(f, 'SYNC CON POSICIÓN REAL', self.sync_from_state).pack(fill='x', padx=2)
 
-        cam = tk.Frame(f, bg=PANEL2, padx=10, pady=8)
-        cam.pack(fill='x', pady=(14, 0))
-        top = tk.Frame(cam, bg=PANEL2)
-        top.pack(fill='x')
-        tk.Label(top, text='CÁMARA', bg=PANEL2, fg=FG, font=(SANS, 10, 'bold italic')).pack(side='left')
-        self.cam_val = tk.Label(top, text='090°', bg=PANEL2, fg=YELLOW, font=(MONO, 13, 'bold'))
-        self.cam_val.pack(side='right')
-        self.cam_scale = styled_scale(cam, 0, 180, 1, YELLOW,
-                                      command=lambda v: self.cam_val.config(text=f'{int(float(v)):03d}°'))
-        self.cam_scale.set(90)
-        self.cam_scale.pack(fill='x', pady=4)
-        self.cam_scale.bind('<ButtonRelease-1>',
-                            lambda e: self.node.set_cam_servo(self.cam_scale.get()))
-        tk.Label(cam, text='se envía al soltar', bg=PANEL2, fg=MUTED, font=(SANS, 7)).pack()
+        cam = tk.Frame(f, bg=PANEL2, padx=10, pady=6)
+        cam.pack(fill='x', pady=(12, 0))
+        self.cam_ctl = AngleControl(cam, 'CÁMARA', 0, 180, 90, YELLOW,
+                                    on_change=self.cam_changed, bg=PANEL2,
+                                    show_real=False, presets=CAM_PRESETS)
+        self.cam_ctl.frame.pack(fill='x')
         return f
 
     def set_servos(self, on):
         if on:
-            self.send_arm_now()              # se activan en la posición de los sliders
+            self.send_arm_now()              # se activan en la posición de los controles
         self.node.arm_enable(on)
         self.log('Servos ' + ('HABILITADOS' if on else 'sueltos'))
 
-    def arm_changed(self, value, label):
-        label.config(text=f'{int(float(value)):03d}°')
+    def arm_changed(self, _value):
         if not self.arm_toggle.on:
             return                           # sueltos: no mandar (un comando los activaría)
         if self._arm_send_pending:
@@ -583,21 +701,29 @@ class App:
 
     def send_arm_now(self):
         self._arm_send_pending = None
-        self.node.send_arm([s.get() for s in self.joint_scales])
+        self._last_arm_resend = time.time()
+        self.node.send_arm([c.get() for c in self.joints])
 
     def arm_home(self):
-        for s, (_, _, _, home) in zip(self.joint_scales, ARM_JOINTS):
-            s.set(home)
+        for c, (_, _, _, home) in zip(self.joints, ARM_JOINTS):
+            c.set(home)
         self.log('Brazo -> HOME')
 
     def set_gripper(self, deg):
-        self.joint_scales[3].set(deg)
+        self.joints[3].set(deg)
 
     def sync_from_state(self):
         _, _, _, arm, _ = self.node.snapshot()
         if arm:
-            for s, a in zip(self.joint_scales, arm):
-                s.set(round(a))
+            for c, a in zip(self.joints, arm):
+                c.set(round(a))
+
+    def cam_changed(self, value):
+        # la cámara va por HTTP: se manda cuando el valor deja de cambiar unos 250 ms
+        if self._cam_send_pending:
+            self.root.after_cancel(self._cam_send_pending)
+        self._cam_send_pending = self.root.after(
+            250, lambda: self.node.set_cam_servo(self.cam_ctl.get()))
 
     # ---------------------------------------------------- pie
     def _build_footer(self):
@@ -627,11 +753,16 @@ class App:
         self.draw_car(us, ticks, rpm)
 
         if arm:
-            for lbl, a in zip(self.joint_real, arm):
-                lbl.config(text=f'real {a:03.0f}°')
-            if not self._arm_synced:         # al arrancar, los sliders toman la posición real
+            for c, a in zip(self.joints, arm):
+                c.set_real(a)
+            if not self._arm_synced:         # al arrancar, los controles toman la posición real
                 self.sync_from_state()
                 self._arm_synced = True
+
+        # reenvío periódico del brazo: con best effort, si se pierde un comando lo corrige el siguiente
+        if (self.arm_toggle.on and not self._arm_send_pending
+                and time.time() - self._last_arm_resend > ARM_RESEND_S):
+            self.send_arm_now()
 
         if self.node.cam_result is not None and self.node.cam_result != self._last_cam_result:
             self._last_cam_result = self.node.cam_result

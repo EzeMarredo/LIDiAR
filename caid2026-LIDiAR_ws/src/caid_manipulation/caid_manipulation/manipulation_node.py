@@ -1,4 +1,9 @@
-"""Nodo de manipulación: acción PickPlace para el brazo 3GDL del Armadillo."""
+"""Nodo de manipulación: acción PickPlace para el brazo 3GDL del Armadillo.
+
+/arm/command y /arm/state viajan en best effort con la ESP32 (un mensaje se puede
+perder): /arm/state se escucha con qos_profile_sensor_data y, mientras el brazo
+se mueve, el comando se reenvía cada motion.resend_period segundos.
+"""
 
 import threading
 import time
@@ -14,6 +19,7 @@ from rclpy.callback_groups import ReentrantCallbackGroup
 from rclpy.duration import Duration
 from rclpy.executors import MultiThreadedExecutor
 from rclpy.node import Node
+from rclpy.qos import qos_profile_sensor_data
 from rclpy.time import Time
 from std_msgs.msg import Float32MultiArray
 from tf2_geometry_msgs import do_transform_point
@@ -69,6 +75,8 @@ class ManipulationNode(Node):
         self.fallback_time = float(self._p('motion.fallback_time', 1.5))
         self.tol = float(self._p('motion.tolerance_deg', 3.0))
         self.settle_time = float(self._p('motion.settle_time', 0.3))
+        # best effort: reenvía el comando mientras espera (si uno se pierde, llega el siguiente)
+        self.resend_period = float(self._p('motion.resend_period', 0.3))
 
         self.verify_enabled = bool(self._p('verify.enabled', True))
         self.verify_window = float(self._p('verify.window', 1.0))
@@ -89,7 +97,9 @@ class ManipulationNode(Node):
 
         # ---------- ROS ----------
         self.cmd_pub = self.create_publisher(Float32MultiArray, cmd_topic, 10)
-        self.create_subscription(Float32MultiArray, state_topic, self._on_state, 10)
+        # La ESP32 publica /arm/state en best effort
+        self.create_subscription(Float32MultiArray, state_topic, self._on_state,
+                                 qos_profile_sensor_data)
         self.create_subscription(CubeDetection, cube_topic, self._on_cube, 10)
 
         self.tf_buffer = tf2_ros.Buffer()
@@ -243,12 +253,17 @@ class ManipulationNode(Node):
         self._joints_deg = list(joints_deg)
         self._send()
         start = time.monotonic()
+        last_send = start
         while time.monotonic() - start < self.move_timeout:
             self._check_cancel(gh)
+            now = time.monotonic()
+            if now - last_send >= self.resend_period:    # best effort: reenvío
+                self._send()
+                last_send = now
             st = self._arm_state
             if st is None:
-                # Sin feedback de la ESP32 (arm.c todavía no publica): avanzo por tiempo
-                if time.monotonic() - start > self.fallback_time:
+                # Sin feedback de la ESP32: avanzo por tiempo
+                if now - start > self.fallback_time:
                     self.get_logger().warn(
                         'Sin /arm/state, avanzo por tiempo', throttle_duration_sec=10.0)
                     return
@@ -262,9 +277,14 @@ class ManipulationNode(Node):
         # La pinza se espera por tiempo: al agarrar, el cubo puede frenarla
         self._gripper_deg = deg
         self._send()
-        end = time.monotonic() + self.gripper_time
+        last_send = time.monotonic()
+        end = last_send + self.gripper_time
         while time.monotonic() < end:
             self._check_cancel(gh)
+            now = time.monotonic()
+            if now - last_send >= self.resend_period:    # best effort: reenvío
+                self._send()
+                last_send = now
             time.sleep(0.05)
 
     def _feedback(self, gh, stage):
