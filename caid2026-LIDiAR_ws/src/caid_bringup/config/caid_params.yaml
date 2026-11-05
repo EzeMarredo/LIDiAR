@@ -2,28 +2,28 @@ manipulation_node:
   ros__parameters:
     arm_frame: arm_base_link
     geometry:
-      shoulder_height: 0.06
+      shoulder_height: 0.05     # = l1 del URDF (base giratoria -> eje del hombro)
       shoulder_offset: 0.0
-      l1: 0.10
-      l2: 0.12
+      l1: 0.08                  # = l2 del URDF (hombro -> codo)
+      l2: 0.17                  # = l3 del URDF + punto de agarre (0.115 + 0.055)
     elbow_up: true
     servo:
       base:     {offset_deg: 90.0, sign: 1.0,  min_deg: 0.0,  max_deg: 180.0}
-      shoulder: {offset_deg: 0.0,  sign: 1.0,  min_deg: 15.0, max_deg: 165.0}
-      elbow:    {offset_deg: 0.0,  sign: -1.0, min_deg: 15.0, max_deg: 165.0}
-    gripper: {open_deg: 90.0, closed_deg: 30.0, time: 0.6}
+      shoulder: {offset_deg: 0.0,  sign: 1.0,  min_deg: 15.0, max_deg: 165.0}   # TODO: limites reales
+      elbow:    {offset_deg: 0.0,  sign: -1.0, min_deg: 15.0, max_deg: 165.0}   # TODO: limites reales
+    gripper: {open_deg: 90.0, closed_deg: 30.0, time: 0.6}                      # TODO: medir con el cubo
     poses:
       home:  [90.0, 150.0, 30.0]
       carry: [90.0, 120.0, 60.0]
       place: [90.0, 100.0, 80.0]
     approach_height: 0.04
-    grasp_z_offset: 0.01
+    grasp_z_offset: 0.0         # perception ya da el centro del cubo
     place_height: 0.05
     max_attempts: 2
     motion: {timeout: 3.0, fallback_time: 1.5, tolerance_deg: 3.0, settle_time: 0.3}
     verify:
       enabled: true
       window: 1.0
-      roi: [100.0, 150.0, 220.0, 240.0]
+      roi: [100.0, 150.0, 220.0, 240.0]   # TODO: zona de la imagen donde se ve el cubo en la pinza
       min_confidence: 0.5
     topics: {arm_command: /arm/command, arm_state: /arm/state, cube: /perception/cube}

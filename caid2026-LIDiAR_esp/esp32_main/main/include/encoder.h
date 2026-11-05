@@ -1,11 +1,14 @@
 #pragma once
+#include <stdint.h>
 
 typedef enum {
-    US_FRONT = 0,
-    US_LEFT,
-    US_RIGHT,
-    US_COUNT
-} us_id_t;
+    ENC_FL = 0,   // delantero izquierdo
+    ENC_FR,       // delantero derecho
+    ENC_RL,       // trasero izquierdo
+    ENC_RR,       // trasero derecho
+    ENC_COUNT
+} enc_id_t;
 
-void  ultrasonics_start(void);
-float ultrasonic_get_cm(us_id_t id);   // -1 = sensor sin respuesta
+void  encoders_init(void);
+float encoder_get_rpm(enc_id_t id);
+void  encoder_get_all_ticks(int32_t out[ENC_COUNT]);   // pulsos acumulados desde el arranque
