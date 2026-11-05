@@ -51,9 +51,7 @@ static void speed_timer_cb(void *arg)
 
 void encoders_init(void)
 {
-    esp_err_t err = gpio_install_isr_service(0);
-    if (err != ESP_OK && err != ESP_ERR_INVALID_STATE) ESP_ERROR_CHECK(err);
-
+    // gpio_install_isr_service() se llama una sola vez en app_main()
     for (int i = 0; i < ENC_COUNT; i++) {
         gpio_num_t p = s_pins[i];
         gpio_config_t cfg = {

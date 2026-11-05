@@ -98,9 +98,7 @@ void ultrasonics_start(void)
     ESP_ERROR_CHECK(gpio_config(&io_trig));
     gpio_set_level(US_TRIG_PIN, 0);
 
-    esp_err_t err = gpio_install_isr_service(0);
-    if (err != ESP_OK && err != ESP_ERR_INVALID_STATE) ESP_ERROR_CHECK(err);
-
+    // gpio_install_isr_service() se llama una sola vez en app_main()
     for (uintptr_t i = 0; i < US_COUNT; i++) {
         gpio_config_t io_echo = {
             .pin_bit_mask = 1ULL << s_echo[i],
