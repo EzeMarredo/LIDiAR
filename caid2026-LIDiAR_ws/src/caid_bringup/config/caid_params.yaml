@@ -87,8 +87,8 @@ nav_decision_node:
 camera_node:
   ros__parameters:
     # Con el firmware nuevo el stream va en el puerto 81 y el control en el 80.
-    url: http://172.16.0.66:81/stream
-    control_url: http://172.16.0.66
+    url: http://lidiar-cam.local:81/stream
+    control_url: http://lidiar-cam.local
     frame_id: camera_optical_frame     # tiene que existir en el URDF
     # Calibración: reemplazar por la propia (calibrate_camera). Ruta absoluta.
     # Mientras tanto se puede usar la aproximada que trae el paquete:
