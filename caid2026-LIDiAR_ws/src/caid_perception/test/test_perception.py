@@ -38,8 +38,8 @@ def world_to_pixel(pts_g):
 
 
 def arrow_polygon_mm(body_len):
-    return np.array([(-5, 0), (5, 0), (5, body_len), (35, body_len), (0, body_len + 50),
-                     (-35, body_len), (-5, body_len)], float)
+    return np.array([(-15, 0), (15, 0), (15, body_len), (35, body_len), (0, body_len + 50),
+                     (-35, body_len), (-15, body_len)], float)
 
 
 def draw_arrow(img, body_len, px_per_mm, rot_deg, center, color):
@@ -195,7 +195,7 @@ CASES = [(30, 1), (60, 2), (100, 3)]
 
 @pytest.mark.parametrize('body_len,klass', CASES)
 @pytest.mark.parametrize('rot', [-30, -15, 0, 15, 30, 90, -90, 180])
-@pytest.mark.parametrize('scale', [0.45, 0.5, 1.0, 2.0])     # 0.45 px/mm: cuerpo de 4.5 px
+@pytest.mark.parametrize('scale', [0.35, 0.5, 1.0, 2.0])
 def test_arrow_class_and_direction(body_len, klass, rot, scale):
     m = np.zeros((480, 640), np.uint8)
     draw_arrow(m, body_len, scale, rot, (320, 240), 255)
@@ -222,7 +222,7 @@ def test_arrow_under_perspective(body_len, klass, k):
 
 def test_far_arrow_is_discarded_not_misread():
     m = np.zeros((480, 640), np.uint8)
-    draw_arrow(m, 100, 0.2, 15, (320, 240), 255)      # ~2.5 m: cuerpo de 2 px
+    draw_arrow(m, 100, 0.2, 15, (320, 240), 255)      # ~2.5 m: cuerpo de 6 px
     cs, _ = cv2.findContours(m, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_NONE)
     assert analyze_arrow_contour(max(cs, key=cv2.contourArea), ArrowParams()) is None
 
@@ -247,8 +247,8 @@ def test_detect_arrows_in_color_image():
     assert found['red'].direction == RIGHT and found['red'].shape.length_class == 1
 
 
-# Flechas del reglamento: cuerpo de 10 mm de ancho, punta 70 x 50 mm, cuerpo de 60 mm
-# o más largo. Por defecto no se clasifica el largo.
+# Flechas de la pista real (medidas del 29/10): cuerpo 30 x 60 mm, punta 70 x 50 mm.
+# Pueden ser más alargadas, nunca más cortas. Por defecto no se clasifica el largo.
 @pytest.mark.parametrize('body_len', [60, 80, 100, 130, 160])
 @pytest.mark.parametrize('rot', [-25, 0, 25, 90, -90, 180])
 @pytest.mark.parametrize('dist', [0.3, 0.6, 1.0])

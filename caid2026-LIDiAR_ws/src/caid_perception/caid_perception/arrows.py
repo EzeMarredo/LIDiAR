@@ -1,7 +1,7 @@
 r"""
 Detector de flechas: color + geometría invariante afín.
 
-Geometría oficial (mm): punta 70 de ancho x 50 de largo, cuerpo 10 de ancho,
+Geometría oficial (mm): punta 70 de ancho x 50 de largo, cuerpo 30 de ancho,
 largo de cuerpo L = 30 / 60 / 100 según la clase.
 
          apex                     Puntos que se usan:
@@ -21,7 +21,7 @@ diagonal) manda rectas en rectas, paralelas en paralelas y conserva cocientes
 de longitudes sobre una misma recta. Por eso a y b no cambian, y tampoco:
     fracción de punta  f = 1 / (1 - b_cola) = 50 / (50 + L)
         cerca 0.625 | normal 0.455 | lejos 0.333
-    ancho de alas / ancho de cuerpo = 70 / 10 = 7  (a en las alas = ±7)
+    ancho de alas / ancho de cuerpo = 70 / 30 = 2.33  (a en las alas = ±2.33)
     vértice centrado: a_apex = 0
 Estas tres cantidades además sirven para rechazar blobs que no son flechas.
 """
@@ -41,31 +41,29 @@ LENGTH_UNKNOWN = 0                     # ArrowDetection.LENGTH_UNKNOWN
 TIP_LEN_MM = 50.0
 BODY_LEN_MM = {1: 30.0, 2: 60.0, 3: 100.0}
 TIP_FRACTION = {k: TIP_LEN_MM / (TIP_LEN_MM + v) for k, v in BODY_LEN_MM.items()}
-WING_RATIO = 70.0 / 10.0
-WING_IN_BAND = 0.92 * WING_RATIO       # ~6.4: ancho de alas medido en la franja b = 0.08-0.5
+WING_RATIO = 70.0 / 30.0
 
 
 @dataclass
 class ArrowParams:
     min_area_px: int = 120
     max_area_px: int = 120000
-    min_solidity: float = 0.38           # ideal: lejos 0.48, normal 0.56, cerca 0.69
-    max_solidity: float = 0.78
+    min_solidity: float = 0.55           # ideal: lejos 0.70, normal 0.75, cerca 0.82
+    max_solidity: float = 0.92
     min_defect_px: float = 1.5           # profundidad mínima de las esquinas internas
     min_defect_balance: float = 0.35     # profundidad menor / mayor (las dos esquinas ~iguales)
-    min_wing_ratio: float = 3.5          # ideal ~6.4 en la franja medida (4.4-8.6 en los tests)
-    max_wing_ratio: float = 10.5
-    max_apex_offset: float = 0.75        # descentrado de alas/cuerpo respecto del eje (ideal 0;
-    #                                      se mide en medios anchos de cuerpo: con 4-7 px de
-    #                                      cuerpo un píxel de error ya da 0.3-0.5)
-    min_body_px: float = 3.5             # ancho mínimo del cuerpo en la imagen (~1.4 m en VGA)
+    min_wing_ratio: float = 1.5          # ideal ~2.1 en la franja medida
+    max_wing_ratio: float = 3.4
+    max_apex_offset: float = 0.35        # descentrado de alas/cuerpo respecto del eje (ideal 0)
+    min_body_px: float = 8.0             # ancho mínimo del cuerpo en la imagen (~1.8 m en VGA)
     max_body_ratio: float = 1.6          # ancho de la cola / ancho del cuerpo (ideal 1)
     tail_percentile: float = 2.0         # robustez a píxeles sueltos en el borde de la cola
     open_px: int = 3
     close_px: int = 5
-    # El reglamento codifica "segmentos que siguen" en el largo del cuerpo
-    # (30/60/100 mm). Con False el largo no se clasifica (LENGTH_UNKNOWN = 0) y NO
-    # penaliza la confianza.
+    # El reglamento original codificaba "segmentos que siguen" en el largo del cuerpo
+    # (30/60/100 mm). En la pista real (29/10) las flechas miden 30x60 de cuerpo y
+    # algunas pueden ser más largas, sin significado confirmado. Con False el largo
+    # no se clasifica (LENGTH_UNKNOWN = 0) y NO penaliza la confianza.
     use_length_class: bool = False
 
 
@@ -158,10 +156,9 @@ def _hypothesis(pts, m, e, apex, p: ArrowParams):
     # alas: franja de la punta cerca de su base (no sobre la base misma, que
     # comparte recta con d1 d2 y es ambigua al rasterizar)
     in_head = (b > 0.08) & (b < 0.5)
-    # cuerpo: franja entre la base de la punta (b = 0) y la cola (b = b_tail < 0),
-    # lejos de la base: las alas son 7 veces más anchas que el cuerpo y unos pocos
-    # píxeles de su borde (redondeo, perspectiva) arruinan la medida
-    in_body = (b > 0.8 * b_tail) & (b < 0.5 * b_tail)
+    # cuerpo: franja central entre la base de la punta (b = 0) y la cola
+    # (b = b_tail < 0); se dejan afuera los dos extremos
+    in_body = (b > 0.8 * b_tail) & (b < 0.2 * b_tail)
     if in_head.sum() < 3 or in_body.sum() < 3:
         return None
     wing = float(np.ptp(a[in_head]) / 2.0)
@@ -169,8 +166,8 @@ def _hypothesis(pts, m, e, apex, p: ArrowParams):
     body = float(np.ptp(a[in_body]) / 2.0)
     body_center = float((a[in_body].max() + a[in_body].min()) / 2.0)
     offset = max(abs(wing_center) / max(wing, 1e-6), abs(body_center) / max(body, 1e-6))
-    # error relativo a la flecha ideal (alas ~WING_IN_BAND en esta franja, cuerpo 1)
-    score = abs(wing - WING_IN_BAND) / WING_IN_BAND + abs(body - 1.0) + offset
+    # error relativo a la flecha ideal (alas ~2.1 en esta franja, cuerpo 1)
+    score = abs(wing - 2.1) / 2.1 + abs(body - 1.0) + offset
     return {'b_tail': b_tail, 'wing': wing, 'body': body, 'offset': offset, 'score': score}
 
 
@@ -190,7 +187,7 @@ def analyze_arrow_contour(cnt: np.ndarray, p: ArrowParams) -> Optional[ArrowShap
     # En cada lado, el candidato a vértice es el punto más lejano de esa recta.
     # Se queda la hipótesis cuya forma se parece más a una flecha: con la
     # hipótesis equivocada, la "franja de alas" cae sobre el cuerpo (ancho 1,
-    # no 7) y el "vértice" es una esquina de la cola (descentrado).
+    # no 2.33) y el "vértice" es una esquina de la cola (descentrado).
     n = np.array([-e[1], e[0]])
     side = (pts - m) @ n
     best = None

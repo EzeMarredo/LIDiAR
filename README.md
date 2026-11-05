@@ -26,7 +26,7 @@ Competimos en **Categoría A — Autonomía Completa**: una vez iniciada la prue
 
 ### Las flechas
 
-- Todas tienen la misma punta (70 × 50 mm) y el mismo ancho de cuerpo (10 mm), con ±1 mm de tolerancia.
+- Todas tienen la misma punta (70 × 50 mm) y el mismo ancho de cuerpo (30 mm).
 - Lo que cambia es el **largo del cuerpo**, que indica cuántos tramos rectos siguen:
   - **Cerca** (30 mm) → 1 segmento antes de la curva.
   - **Normal** (60 mm) → 2 segmentos.
