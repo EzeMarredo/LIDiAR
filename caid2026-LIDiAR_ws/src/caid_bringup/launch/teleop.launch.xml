@@ -1,22 +1,28 @@
 <!--
-  Robot manejado a mano con la cámara: agente micro-ROS + modelo/TF + cámara +
-  percepción + visor + teleop_gui (ruedas, brazo, lecturas de sensores).
+  Robot manejado a mano: agente micro-ROS + modelo/TF + cámara + percepción +
+  panel teleop_gui (ruedas, brazo, video en vivo, ultrasónicos y encoders).
   Sin navegación, brazo automático ni misión: para probar el robot en la pista
   y ver qué detecta la cámara mientras se lo maneja.
 
-    ros2 launch caid_bringup teleop.launch.xml
-    ros2 launch caid_bringup teleop.launch.xml camera:=false   # solo manejar (sin cámara ni visor)
     ros2 launch caid_bringup teleop.launch.xml agent_docker:=true
+    ros2 launch caid_bringup teleop.launch.xml camera:=false   # sin camera_node: el panel lee el video directo
+    ros2 launch caid_bringup teleop.launch.xml rqt:=true       # además, visor con las detecciones
+
+  Video del panel: el servidor de la ESP32-CAM atiende UN cliente a la vez.
+    camera:=true  -> camera_node tiene el stream; el panel muestra /camera/image_raw/compressed (cam_view ros)
+    camera:=false -> nadie más lo usa; el panel lee http://lidiar-cam.local:81/stream (cam_view http)
 
   Mismos requisitos que caid.launch.xml (red LIDIAR, las dos ESP32 encendidas,
   ROS_DOMAIN_ID 77 para mirar desde otra terminal).
 -->
 <launch>
   <arg name="camera"       default="true"/>
-  <arg name="rqt"          default="$(var camera)"/>  <!-- visor: por defecto, si hay cámara -->
+  <arg name="rqt"          default="false"/>  <!-- el panel ya muestra el video; rqt sirve para ver /perception/debug_image -->
   <arg name="agent"        default="true"/>
   <arg name="agent_docker" default="false"/>
   <arg name="domain"       default="$(env ROS_DOMAIN_ID 77)"/>
+  <arg name="cam_host"     default="lidiar-cam.local"/>
+  <arg name="cam_view"     default="$(eval '&quot;ros&quot; if &quot;$(var camera)&quot; in (&quot;true&quot;, &quot;True&quot;, &quot;1&quot;) else &quot;http&quot;')"/>
 
   <set_env name="ROS_DOMAIN_ID" value="$(var domain)"/>
 
@@ -33,6 +39,8 @@
   </include>
 
   <node pkg="caid_teleop" exec="teleop_gui" output="screen">
-    <param name="camera.control_url" value="http://lidiar-cam.local"/>
+    <param name="camera.view"        value="$(var cam_view)"/>
+    <param name="camera.control_url" value="http://$(var cam_host)"/>
+    <param name="camera.stream_url"  value="http://$(var cam_host):81/stream"/>
   </node>
 </launch>

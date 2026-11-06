@@ -15,7 +15,7 @@ setup(
     zip_safe=True,
     maintainer='catas14',
     maintainer_email='catalina.sbiglio@mi.unc.edu.ar',
-    description='TODO: Package description',
+    description='Panel de teleoperación del Armadillo (motores, brazo, video, telemetría)',
     license='TODO: License declaration',
     extras_require={
         'test': [

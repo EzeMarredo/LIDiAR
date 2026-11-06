@@ -1,16 +1,28 @@
 #!/usr/bin/env python3
 """Panel de control del Armadillo (CAID 2026), estilo telemetría de F1.
 
-Motores (cmd_vel), brazo (arm/command, arm/enable), servo de la ESP32-CAM (HTTP)
-y lectura de ultrasónicos y encoders, todo en una ventana redimensionable.
+Motores (cmd_vel), brazo (arm/command, arm/enable), servo de la ESP32-CAM (HTTP),
+video en vivo de la cámara y lectura de ultrasónicos y encoders, todo en una ventana.
 
 NO usar junto con caid_navigation: los dos publicarían en /cmd_vel.
 
+La cámara se busca por nombre (lidiar-cam.local), así no importa qué IP le dé la red.
+
 Uso:
     ros2 run caid_teleop teleop_gui
-    ros2 run caid_teleop teleop_gui --ros-args -p camera.control_url:=http://172.16.0.113
+    # si el nombre no resuelve, con la IP de la cámara (reserva DHCP de la red LIDIAR):
+    ros2 run caid_teleop teleop_gui --ros-args \
+        -p camera.stream_url:=http://192.168.1.60:81/stream \
+        -p camera.control_url:=http://192.168.1.60
+    # video desde camera_node en lugar de directo de la cámara:
+    ros2 run caid_teleop teleop_gui --ros-args -p camera.view:=ros
+
+El servidor de video de la ESP32-CAM atiende UN cliente a la vez: si camera_node está
+corriendo, el panel tiene que usar camera.view:=ros (teleop.launch.xml lo elige solo).
 """
 
+from collections import deque
+import io
 import math
 import threading
 import time
@@ -22,9 +34,18 @@ from geometry_msgs.msg import Twist
 import rclpy
 from rclpy.node import Node
 from rclpy.qos import qos_profile_sensor_data
+from sensor_msgs.msg import CompressedImage
 from std_msgs.msg import Bool, Float32MultiArray, Int32MultiArray
 
+try:
+    from PIL import Image, ImageTk
+    HAVE_PIL = True
+except ImportError:          # sudo apt install python3-pil python3-pil.imagetk
+    HAVE_PIL = False
+
 # ---------------------------------------------------------------- configuración
+CAM_HOST = 'lidiar-cam.local'               # nombre que publica el firmware de la ESP32-CAM
+
 # (nombre, mínimo, máximo, home) — mismos límites que arm.c del firmware
 ARM_JOINTS = [
     ('BASE', 0, 180, 90),
@@ -33,10 +54,15 @@ ARM_JOINTS = [
     ('PINZA', 0, 180, 90),
 ]
 GRIPPER_OPEN, GRIPPER_CLOSED = 90, 30
+CAM_PRESETS = [0, 45, 90, 135, 180]
 WHEELS = ['FL', 'FR', 'RL', 'RR']           # orden de /wheel_ticks y /wheel_rpm
 V_MAX, W_MAX = 0.40, 6.0                    # escala de los relojes
 RPM_MAX = 250.0                             # rojo en la rueda a partir de acá
 US_MAX_CM = 100.0                           # largo máximo del cono de radar
+US_FREE_CM = 290.0                          # el firmware manda 300 cm cuando no hay nada adelante
+ARM_RESEND_S = 0.5                          # reenvío periódico del brazo (best effort)
+CAM_W, CAM_H = 400, 300                     # tamaño del video en pantalla
+VIDEO_STALE_S = 2.0                         # sin cuadros nuevos por más que esto: SIN SEÑAL
 
 # ---------------------------------------------------------------- estética
 BG = '#0b0d12'
@@ -83,28 +109,115 @@ def distance_color(cm):
     return GREEN
 
 
+# ============================================================ video
+class CameraFeed:
+    """
+    Último cuadro JPEG de la ESP32-CAM.
+
+    source = 'http': lee el stream MJPEG directo de la cámara (no necesita camera_node).
+    source = 'ros':  toma /camera/image_raw/compressed de camera_node.
+    Solo recibe mientras está habilitado (el video ocupa mucho WiFi).
+    """
+
+    SOI, EOI = b'\xff\xd8', b'\xff\xd9'
+
+    def __init__(self, node, source, url):
+        self.source, self.url = source, url
+        self.lock = threading.Lock()
+        self.jpg = None
+        self.t_jpg = 0.0
+        self.frames = 0
+        self.enabled = False
+        self.error = ''
+        self._thread = None
+        if source == 'ros':
+            node.create_subscription(CompressedImage, '/camera/image_raw/compressed',
+                                     self._on_ros, qos_profile_sensor_data)
+
+    def _on_ros(self, msg):
+        if self.enabled:
+            self._store(bytes(msg.data))
+
+    def _store(self, jpg):
+        with self.lock:
+            self.jpg = jpg
+            self.t_jpg = time.time()
+            self.frames += 1
+
+    def latest(self):
+        with self.lock:
+            return self.jpg, self.t_jpg, self.frames
+
+    def start(self):
+        self.enabled = True
+        self.error = ''
+        if self.source == 'http' and (self._thread is None or not self._thread.is_alive()):
+            self._thread = threading.Thread(target=self._http_loop, daemon=True)
+            self._thread.start()
+
+    def stop(self):
+        self.enabled = False
+
+    def _http_loop(self):
+        while self.enabled:
+            try:
+                with urllib.request.urlopen(self.url, timeout=3.0) as r:
+                    self.error = ''
+                    buf = b''
+                    while self.enabled:
+                        chunk = r.read(4096)
+                        if not chunk:
+                            break
+                        buf += chunk
+                        while True:                  # puede haber más de un JPEG en el buffer
+                            a = buf.find(self.SOI)
+                            if a < 0:
+                                buf = buf[-1:]       # se guarda el último byte (SOI partido)
+                                break
+                            b = buf.find(self.EOI, a + 2)
+                            if b < 0:
+                                buf = buf[a:]
+                                break
+                            self._store(buf[a:b + 2])
+                            buf = buf[b + 2:]
+                        if len(buf) > 2_000_000:     # basura sin cerrar un JPEG: se descarta
+                            buf = b''
+            except Exception as e:  # noqa: B902
+                self.error = str(e)
+                time.sleep(1.0)                      # reintenta mientras siga habilitado
+
+
 # ============================================================ nodo ROS
 class TeleopNode(Node):
 
     def __init__(self):
         super().__init__('teleop_gui')
         self.cam_url = str(self.declare_parameter('camera.control_url',
-                                                  'http://172.16.0.113').value)
+                                                  f'http://{CAM_HOST}').value)
         self.cam_var = str(self.declare_parameter('camera.servo_var', 'servo').value)
+        self.cam_view = str(self.declare_parameter('camera.view', 'http').value)       # http | ros
+        self.cam_stream = str(self.declare_parameter('camera.stream_url',
+                                                     f'http://{CAM_HOST}:81/stream').value)
+        # El firmware actual de la ESP32-CAM no maneja un servo (/control?var=servo da
+        # error): el panel SERVO CÁMARA aparece solo con camera.servo_enabled:=true.
+        self.cam_servo = bool(self.declare_parameter('camera.servo_enabled', False).value)
 
         self.cmd_pub = self.create_publisher(Twist, '/cmd_vel', 10)
         self.arm_pub = self.create_publisher(Float32MultiArray, '/arm/command', 10)
         self.arm_en_pub = self.create_publisher(Bool, '/arm/enable', 10)
 
-        # la ESP32 publica en best effort: suscriptores best effort (sensor_data)
+        # La ESP32 publica en best effort: un suscriptor reliable no recibiría nada
         qos = qos_profile_sensor_data
         self.create_subscription(Float32MultiArray, '/ultrasonic', self._on_us, qos)
         self.create_subscription(Int32MultiArray, '/wheel_ticks', self._on_ticks, qos)
         self.create_subscription(Float32MultiArray, '/wheel_rpm', self._on_rpm, qos)
         self.create_subscription(Float32MultiArray, '/arm/state', self._on_arm, qos)
 
+        self.feed = CameraFeed(self, self.cam_view, self.cam_stream)
+
         self.lock = threading.Lock()
         self.us = None
+        self.us_hist = deque(maxlen=300)          # (t, [front, left, right]) de los últimos ~30 s
         self.ticks = None
         self.rpm = None
         self.arm_state = None
@@ -115,10 +228,12 @@ class TeleopNode(Node):
         self.w = 0.0
         self.cam_result = None          # último resultado del servo de la cámara (para el log)
         self.create_timer(0.1, self._publish_cmd)   # 10 Hz: lo necesita el watchdog
+        self.get_logger().info(f'Cámara: video {self.cam_stream} | control {self.cam_url}')
 
     def _on_us(self, msg):
         with self.lock:
             self.us = list(msg.data[:3])
+            self.us_hist.append((time.time(), list(msg.data[:3])))
             self.last_rx = time.time()
 
     def _on_ticks(self, msg):
@@ -137,6 +252,10 @@ class TeleopNode(Node):
     def snapshot(self):
         with self.lock:
             return self.us, self.ticks, self.rpm, self.arm_state, self.last_rx
+
+    def us_history(self):
+        with self.lock:
+            return list(self.us_hist)
 
     def _publish_cmd(self):
         if not self.motors_enabled:
@@ -210,11 +329,89 @@ class Gauge:
                            font=(MONO, 16, 'bold'), tags='dyn')
 
 
+class SonarStrip:
+    """Diagnóstico de ultrasónicos: valor, estado, frecuencia, ruido e historial de 10 s."""
+
+    H = 38
+
+    def __init__(self, parent):
+        self.frame = tk.Frame(parent, bg=PANEL)
+        tk.Label(self.frame,
+                 text='ULTRASÓNICOS · últimos 10 s (escala 0–100 cm, guías en 10 y 20)',
+                 bg=PANEL, fg=MUTED, font=(SANS, 8, 'bold')).grid(
+                     row=0, column=0, columnspan=4, sticky='w', pady=(0, 2))
+        self.rows = []
+        for i, name in enumerate(('FRONT', 'LEFT', 'RIGHT')):
+            r = i + 1
+            tk.Label(self.frame, text=name, bg=PANEL, fg=FG, width=6, anchor='w',
+                     font=(SANS, 9, 'bold italic')).grid(row=r, column=0, sticky='w')
+            val = tk.Label(self.frame, text='—', bg=PANEL, fg=MUTED, width=9, anchor='e',
+                           font=(MONO, 14, 'bold'))
+            val.grid(row=r, column=1)
+            info = tk.Label(self.frame, text='', bg=PANEL, fg=MUTED, width=26, anchor='w',
+                            justify='left', font=(MONO, 8))
+            info.grid(row=r, column=2, padx=6, sticky='w')
+            cv = tk.Canvas(self.frame, height=self.H, bg=BG, highlightthickness=0)
+            cv.grid(row=r, column=3, sticky='ew', pady=2)
+            self.rows.append((val, info, cv))
+        self.frame.columnconfigure(3, weight=1)
+
+    def update(self, hist):
+        now = time.time()
+        for i, (val, info, cv) in enumerate(self.rows):
+            pts = [(t, d[i]) for t, d in hist if now - t <= 10.0 and i < len(d)]
+            last = pts[-1][1] if pts else None
+            recent = [v * 100.0 for t, v in pts if now - t <= 2.0 and 0 <= v * 100.0 < US_FREE_CM]
+            rate = sum(1 for t, _ in pts if now - t <= 2.0) / 2.0
+
+            # ---- valor y estado
+            if last is None:
+                val.config(text='—', fg=MUTED)
+                state = 'SIN DATOS'
+            elif last < 0:
+                val.config(text='SIN RESP', fg=RED)
+                state = 'sensor no responde'
+            elif last * 100.0 >= US_FREE_CM:
+                val.config(text='LIBRE', fg=GREEN)
+                state = 'nada adelante'
+            else:
+                cm = last * 100.0
+                val.config(text=f'{cm:5.1f} cm', fg=distance_color(cm))
+                state = 'midiendo'
+            if recent:
+                mean = sum(recent) / len(recent)
+                sd = (sum((x - mean) ** 2 for x in recent) / len(recent)) ** 0.5
+                stats = f'min {min(recent):4.0f} max {max(recent):4.0f} σ {sd:4.1f}'
+            else:
+                stats = 'min  --  max  --  σ  --'
+            info.config(text=f'{state:<18}{rate:4.1f} Hz\n{stats}')
+
+            # ---- historial
+            cv.delete('all')
+            w = max(cv.winfo_width(), 50)
+            h = self.H
+            for ref in (10, 20):
+                y = h - h * ref / 100.0
+                cv.create_line(0, y, w, y, fill=TROUGH, dash=(2, 3))
+            prev = None
+            for t, v in pts:
+                x = w * (1.0 - (now - t) / 10.0)
+                if v < 0:
+                    cv.create_line(x, 0, x, h, fill='#4a1515')     # sin respuesta
+                    prev = None
+                    continue
+                cm = min(v * 100.0, 100.0)
+                y = h - h * cm / 100.0
+                if prev is not None:
+                    cv.create_line(prev[0], prev[1], x, y, fill=distance_color(cm), width=2)
+                prev = (x, y)
+
+
 class Toggle(tk.Button):
     """Interruptor ON/OFF con color."""
 
-    def __init__(self, parent, name, color_on, command):
-        super().__init__(parent, relief='flat', bd=0, font=(SANS, 11, 'bold italic'),
+    def __init__(self, parent, name, color_on, command, font_size=11):
+        super().__init__(parent, relief='flat', bd=0, font=(SANS, font_size, 'bold italic'),
                          padx=10, pady=6, cursor='hand2', command=self._click)
         self.name, self.color_on, self.cb = name, color_on, command
         self.on = False
@@ -261,6 +458,134 @@ def panel(parent, title, accent):
     return f
 
 
+class AngleControl:
+    """
+    Control de un ángulo.
+
+    Botones -10 -1 +1 +10 (mantener apretado repite), casilla para escribir
+    el valor (Enter), slider y rueda del mouse.
+    """
+
+    def __init__(self, parent, name, lo, hi, init, accent, on_change=None,
+                 bg=PANEL, show_real=True, presets=None):
+        self.lo, self.hi, self.accent = lo, hi, accent
+        self.on_change = None               # se asigna al final: no dispara al construir
+        self.value = int(init)
+        self._repeat = None
+
+        self.frame = tk.Frame(parent, bg=bg, pady=5)
+        top = tk.Frame(self.frame, bg=bg)
+        top.pack(fill='x')
+        tk.Label(top, text=name, bg=bg, fg=FG, font=(SANS, 10, 'bold italic')).pack(side='left')
+        self.real = None
+        if show_real:
+            self.real = tk.Label(top, text='real ---°', bg=bg, fg=MUTED, font=(MONO, 9))
+            self.real.pack(side='right')
+
+        row = tk.Frame(self.frame, bg=bg)
+        row.pack(fill='x', pady=(4, 2))
+        for txt, d in (('−10', -10), ('−1', -1)):
+            self._step_button(row, txt, d).pack(side='left', padx=1)
+        self.var = tk.StringVar(value=str(self.value))
+        self.entry = tk.Entry(row, textvariable=self.var, width=4, justify='center',
+                              font=(MONO, 15, 'bold'), bg=PANEL2, fg=accent,
+                              insertbackground=accent, relief='flat', highlightthickness=1,
+                              highlightcolor=accent, highlightbackground=TROUGH)
+        self.entry.pack(side='left', expand=True, fill='x', padx=(6, 0))
+        tk.Label(row, text='°', bg=bg, fg=accent,
+                 font=(MONO, 15, 'bold')).pack(side='left', padx=(0, 6))
+        for txt, d in (('+1', 1), ('+10', 10)):
+            self._step_button(row, txt, d).pack(side='left', padx=1)
+
+        self.entry.bind('<Return>', self._commit_entry)
+        self.entry.bind('<KP_Enter>', self._commit_entry)
+        self.entry.bind('<FocusOut>', self._commit_entry)
+        self.entry.bind('<Escape>', lambda e: self._leave_entry())
+
+        self.scale = styled_scale(self.frame, lo, hi, 1, accent, command=self._from_scale)
+        self.scale.pack(fill='x', pady=(2, 0))
+        self.scale.set(self.value)
+
+        for w in (self.scale, self.entry):
+            w.bind('<Button-4>', lambda e: self.step(1))           # rueda arriba (Linux)
+            w.bind('<Button-5>', lambda e: self.step(-1))          # rueda abajo (Linux)
+            w.bind('<MouseWheel>', lambda e: self.step(1 if e.delta > 0 else -1))
+
+        if presets:
+            pr = tk.Frame(self.frame, bg=bg)
+            pr.pack(fill='x', pady=(4, 0))
+            for p in presets:
+                tk.Button(pr, text=str(p), command=lambda v=p: self.set(v), relief='flat', bd=0,
+                          bg=PANEL2 if bg == PANEL else PANEL, fg=FG, activebackground=accent,
+                          activeforeground=BG, font=(MONO, 9, 'bold'), cursor='hand2',
+                          pady=3).pack(side='left', expand=True, fill='x', padx=1)
+
+        self.on_change = on_change
+
+    # ---- botones con repetición al mantener apretado
+    def _step_button(self, parent, txt, d):
+        b = tk.Label(parent, text=txt, bg=PANEL2, fg=FG, font=(SANS, 10, 'bold'),
+                     width=4, pady=5, cursor='hand2')
+        b.bind('<ButtonPress-1>', lambda e: self._press(b, d))
+        b.bind('<ButtonRelease-1>', lambda e: self._release(b))
+        return b
+
+    def _press(self, b, d):
+        b.config(bg=self.accent, fg=BG)
+        self.step(d)
+        self._repeat = b.after(400, lambda: self._auto(b, d))   # espera y empieza a repetir
+
+    def _auto(self, b, d):
+        self.step(d)
+        self._repeat = b.after(70, lambda: self._auto(b, d))
+
+    def _release(self, b):
+        b.config(bg=PANEL2, fg=FG)
+        if self._repeat:
+            b.after_cancel(self._repeat)
+            self._repeat = None
+
+    # ---- valor
+    def _from_scale(self, v):
+        v = int(round(float(v)))
+        self.value = v
+        self.var.set(str(v))
+        if self.on_change:
+            self.on_change(v)
+
+    def set(self, v):
+        v = int(clamp(round(v), self.lo, self.hi))
+        if v == self.value:
+            self.var.set(str(v))
+            return
+        self.scale.set(v)                   # dispara _from_scale
+
+    def get(self):
+        return self.value
+
+    def step(self, d):
+        self.set(self.value + d)
+
+    def set_real(self, a):
+        if self.real is not None:
+            self.real.config(text=f'real {a:03.0f}°')
+
+    def _commit_entry(self, event=None):
+        txt = self.var.get().strip().replace(',', '.')
+        try:
+            v = float(txt)
+        except ValueError:
+            self.var.set(str(self.value))   # texto inválido: vuelve al valor actual
+            return
+        self.set(v)
+        if event is not None and event.type != tk.EventType.FocusOut:
+            self._leave_entry()
+
+    def _leave_entry(self):
+        self.var.set(str(self.value))
+        self.frame.winfo_toplevel().focus_set()
+
+
 # ============================================================ ventana
 class App:
 
@@ -268,15 +593,20 @@ class App:
         self.root, self.node = root, node
         self.t0 = time.time()
         self._arm_send_pending = None
+        self._cam_send_pending = None
         self._key_stop_pending = None
         self._arm_synced = False
+        self._last_arm_resend = 0.0
         self.tick_offset = [0, 0, 0, 0]
         self._last_cam_result = None
+        self._photo = None                  # referencia al cuadro (si no, Tk lo borra)
+        self._drawn_frames = -1
+        self._fps_frames, self._fps_t, self._fps = 0, time.time(), 0.0
 
         root.title('ARMADILLO // TELEMETRY')
         root.configure(bg=BG)
-        root.geometry('1320x760')
-        root.minsize(1100, 640)
+        root.geometry('1660x920')
+        root.minsize(1400, 740)
         root.protocol('WM_DELETE_WINDOW', self.on_close)
 
         # orden de empaquetado: cabecera arriba, pie abajo, el cuerpo ocupa el resto
@@ -287,7 +617,7 @@ class App:
         body.rowconfigure(0, weight=1)
         body.columnconfigure(0, weight=1, minsize=300)
         body.columnconfigure(1, weight=3)
-        body.columnconfigure(2, weight=1, minsize=300)
+        body.columnconfigure(2, weight=1, minsize=380)
         self._build_drive(body).grid(row=0, column=0, sticky='nsew', padx=(0, 8))
         self._build_car(body).grid(row=0, column=1, sticky='nsew')
         self._build_arm(body).grid(row=0, column=2, sticky='nsew', padx=(8, 0))
@@ -312,7 +642,7 @@ class App:
                   cursor='hand2').pack(side='right')
 
         self.lights = {}
-        for name in ('ARM', 'DRIVE', 'ESP32'):
+        for name in ('VIDEO', 'ARM', 'DRIVE', 'ESP32'):
             box = tk.Frame(h, bg=BG, padx=10)
             box.pack(side='right')
             c = tk.Canvas(box, width=14, height=14, bg=BG, highlightthickness=0)
@@ -403,38 +733,128 @@ class App:
             b.config(bg=PANEL2, fg=FG)
         self.node.set_motion(0.0, 0.0)
 
+    def _typing(self):
+        """Indicar si el foco está en una casilla de texto (no mover el robot al tipear)."""
+        return isinstance(self.root.focus_get(), tk.Entry)
+
     def _bind_keys(self):
         moves = {'Up': (1, 0, 'up'), 'w': (1, 0, 'up'), 'Down': (-1, 0, 'down'),
                  's': (-1, 0, 'down'), 'Left': (0, 1, 'left'), 'a': (0, 1, 'left'),
                  'Right': (0, -1, 'right'), 'd': (0, -1, 'right')}
         for key, (dv, dw, k) in moves.items():
-            self.root.bind(f'<KeyPress-{key}>', lambda e, a=dv, z=dw, kk=k: self.key_move(a, z, kk))
+            self.root.bind(f'<KeyPress-{key}>',
+                           lambda e, a=dv, z=dw, kk=k: self.key_move(a, z, kk))
             self.root.bind(f'<KeyRelease-{key}>', lambda e: self.key_release())
-        self.root.bind('<space>', lambda e: self.motion_stop())
+        self.root.bind('<space>', lambda e: None if self._typing() else self.motion_stop())
 
     # el autorepeat del teclado manda press/release seguidos: se frena con un pequeño retardo
     def key_move(self, dv, dw, key):
+        if self._typing():
+            return
         if self._key_stop_pending:
             self.root.after_cancel(self._key_stop_pending)
             self._key_stop_pending = None
         self.motion_start(dv, dw, key)
 
     def key_release(self):
+        if self._typing():
+            return
         self._key_stop_pending = self.root.after(80, self.motion_stop)
 
-    # ---------------------------------------------------- vista del auto
+    # ---------------------------------------------------- vista del auto + video
     def _build_car(self, parent):
         f = panel(parent, 'CAR VIEW', YELLOW)
 
         strip = tk.Frame(f, bg=PANEL)
-        strip.pack(side='bottom', fill='x', pady=(8, 0))
+        strip.pack(side='bottom', fill='x', pady=(6, 0))
         tk.Label(strip, text='ENCODERS', bg=PANEL, fg=MUTED,
                  font=(SANS, 8, 'bold')).pack(side='left', padx=(0, 10))
         flat_button(strip, 'RESET TICKS', self.zero_ticks).pack(side='right')
 
-        self.car = tk.Canvas(f, bg=BG, highlightthickness=0, width=440, height=520)
-        self.car.pack(fill='both', expand=True)
+        self.sonar = SonarStrip(f)
+        self.sonar.frame.pack(side='bottom', fill='x', pady=(8, 0))
+
+        top = tk.Frame(f, bg=PANEL)
+        top.pack(fill='both', expand=True)
+
+        # ---- video (derecha)
+        cam = tk.Frame(top, bg=PANEL)
+        cam.pack(side='right', fill='y', padx=(8, 0))
+        head = tk.Frame(cam, bg=PANEL)
+        head.pack(fill='x', pady=(0, 4))
+        tk.Label(head, text='CÁMARA EN VIVO', bg=PANEL, fg=FG,
+                 font=(SANS, 10, 'bold italic')).pack(side='left')
+        self.video_toggle = Toggle(head, 'VIDEO', YELLOW, self.set_video, font_size=9)
+        self.video_toggle.pack(side='right')
+        box = tk.Frame(cam, bg=BG, width=CAM_W, height=CAM_H)
+        box.pack()
+        box.pack_propagate(False)
+        self.cam_label = tk.Label(box, bg=BG, fg=MUTED, font=(SANS, 11, 'bold'),
+                                  text='VIDEO OFF', justify='center')
+        self.cam_label.pack(fill='both', expand=True)
+        src = (f'stream {self.node.cam_stream}' if self.node.cam_view == 'http'
+               else 'topic /camera/image_raw/compressed')
+        self.cam_info = tk.Label(cam, text=f'fuente: {src}', bg=PANEL, fg=MUTED,
+                                 font=(MONO, 8), anchor='w', justify='left', wraplength=CAM_W)
+        self.cam_info.pack(fill='x', pady=(4, 0))
+        if not HAVE_PIL:
+            self.cam_label.config(
+                text='Falta Pillow:\nsudo apt install python3-pil python3-pil.imagetk', fg=RED)
+
+        # ---- vista del auto (izquierda, ocupa el resto)
+        self.car = tk.Canvas(top, bg=BG, highlightthickness=0, width=360, height=420)
+        self.car.pack(side='left', fill='both', expand=True)
         return f
+
+    def set_video(self, on):
+        if on and not HAVE_PIL:
+            self.video_toggle.set(False)
+            self.log('Para ver video: sudo apt install python3-pil python3-pil.imagetk')
+            return
+        if on:
+            self.node.feed.start()
+            self.log('Video ON (ocupa ancho de banda del WiFi)')
+        else:
+            self.node.feed.stop()
+            self._photo = None
+            self.cam_label.config(image='', text='VIDEO OFF', fg=MUTED)
+            self.log('Video OFF')
+
+    def update_video(self):
+        on = self.video_toggle.on
+        jpg, t_jpg, frames = self.node.feed.latest()
+        now = time.time()
+
+        # cuadros por segundo
+        if now - self._fps_t >= 1.0:
+            self._fps = (frames - self._fps_frames) / (now - self._fps_t)
+            self._fps_frames, self._fps_t = frames, now
+
+        live = on and jpg is not None and now - t_jpg <= VIDEO_STALE_S
+        self._light('VIDEO', YELLOW if live else (RED if on else TROUGH))
+        if not on:
+            return
+        if not live:
+            err = self.node.feed.error
+            self._photo = None
+            self.cam_label.config(image='', fg=RED,
+                                  text='SIN SEÑAL' + (f'\n\n{err[:80]}' if err else ''))
+            return
+        if frames == self._drawn_frames:
+            return                                   # no hay cuadro nuevo
+        try:
+            img = Image.open(io.BytesIO(jpg))
+            img.load()
+        except Exception:  # noqa: B902
+            return                                   # JPEG cortado: se espera el próximo
+        scale = min(CAM_W / img.width, CAM_H / img.height)
+        img = img.resize((max(1, int(img.width * scale)), max(1, int(img.height * scale))))
+        self._photo = ImageTk.PhotoImage(img)
+        self.cam_label.config(image=self._photo, text='')
+        self._drawn_frames = frames
+        src = 'HTTP' if self.node.cam_view == 'http' else 'ROS'
+        self.cam_info.config(text=f'{src} · {img.width}x{img.height} en pantalla · '
+                                  f'{self._fps:4.1f} fps')
 
     def draw_car(self, us, ticks, rpm):
         c = self.car
@@ -466,7 +886,10 @@ class App:
             else:
                 cm = val * 100.0
                 r = (28 + 140 * clamp(cm, 0, US_MAX_CM) / US_MAX_CM) * s
-                color, txt = distance_color(cm), f'{cm:.0f} cm'
+                if cm >= US_FREE_CM:
+                    color, txt = GREEN, 'LIBRE'
+                else:
+                    color, txt = distance_color(cm), f'{cm:.0f} cm'
             c.create_arc(ox - r, oy - r, ox + r, oy + r, start=ang - 16, extent=32,
                          style='pieslice', fill=color, outline=color, stipple='gray25')
             c.create_arc(ox - r, oy - r, ox + r, oy + r, start=ang - 16, extent=32,
@@ -524,26 +947,13 @@ class App:
         f = panel(parent, 'ARM', ORANGE)
 
         self.arm_toggle = Toggle(f, 'SERVOS', ORANGE, self.set_servos)
-        self.arm_toggle.pack(fill='x', pady=(0, 10))
+        self.arm_toggle.pack(fill='x', pady=(0, 6))
 
-        self.joint_scales, self.joint_cmd, self.joint_real = [], [], []
+        self.joints = []
         for name, lo, hi, home in ARM_JOINTS:
-            box = tk.Frame(f, bg=PANEL, pady=4)
-            box.pack(fill='x')
-            top = tk.Frame(box, bg=PANEL)
-            top.pack(fill='x')
-            tk.Label(top, text=name, bg=PANEL, fg=FG, font=(SANS, 10, 'bold italic')).pack(side='left')
-            real = tk.Label(top, text='real ---°', bg=PANEL, fg=MUTED, font=(MONO, 9))
-            real.pack(side='right')
-            cmd = tk.Label(top, text=f'{home:03d}°', bg=PANEL, fg=ORANGE, font=(MONO, 13, 'bold'))
-            cmd.pack(side='right', padx=8)
-            s = styled_scale(box, lo, hi, 1, ORANGE,
-                             command=lambda v, lbl=cmd: self.arm_changed(v, lbl))
-            s.set(home)
-            s.pack(fill='x', pady=4)
-            self.joint_scales.append(s)
-            self.joint_cmd.append(cmd)
-            self.joint_real.append(real)
+            ctl = AngleControl(f, name, lo, hi, home, ORANGE, on_change=self.arm_changed)
+            ctl.frame.pack(fill='x')
+            self.joints.append(ctl)
 
         row = tk.Frame(f, bg=PANEL, pady=8)
         row.pack(fill='x')
@@ -554,30 +964,23 @@ class App:
             side='left', expand=True, fill='x', padx=2)
         flat_button(f, 'SYNC CON POSICIÓN REAL', self.sync_from_state).pack(fill='x', padx=2)
 
-        cam = tk.Frame(f, bg=PANEL2, padx=10, pady=8)
-        cam.pack(fill='x', pady=(14, 0))
-        top = tk.Frame(cam, bg=PANEL2)
-        top.pack(fill='x')
-        tk.Label(top, text='CÁMARA', bg=PANEL2, fg=FG, font=(SANS, 10, 'bold italic')).pack(side='left')
-        self.cam_val = tk.Label(top, text='090°', bg=PANEL2, fg=YELLOW, font=(MONO, 13, 'bold'))
-        self.cam_val.pack(side='right')
-        self.cam_scale = styled_scale(cam, 0, 180, 1, YELLOW,
-                                      command=lambda v: self.cam_val.config(text=f'{int(float(v)):03d}°'))
-        self.cam_scale.set(90)
-        self.cam_scale.pack(fill='x', pady=4)
-        self.cam_scale.bind('<ButtonRelease-1>',
-                            lambda e: self.node.set_cam_servo(self.cam_scale.get()))
-        tk.Label(cam, text='se envía al soltar', bg=PANEL2, fg=MUTED, font=(SANS, 7)).pack()
+        if not self.node.cam_servo:
+            return f
+        cam = tk.Frame(f, bg=PANEL2, padx=10, pady=6)
+        cam.pack(fill='x', pady=(12, 0))
+        self.cam_ctl = AngleControl(cam, 'SERVO CÁMARA', 0, 180, 90, YELLOW,
+                                    on_change=self.cam_changed, bg=PANEL2,
+                                    show_real=False, presets=CAM_PRESETS)
+        self.cam_ctl.frame.pack(fill='x')
         return f
 
     def set_servos(self, on):
         if on:
-            self.send_arm_now()              # se activan en la posición de los sliders
+            self.send_arm_now()              # se activan en la posición de los controles
         self.node.arm_enable(on)
         self.log('Servos ' + ('HABILITADOS' if on else 'sueltos'))
 
-    def arm_changed(self, value, label):
-        label.config(text=f'{int(float(value)):03d}°')
+    def arm_changed(self, _value):
         if not self.arm_toggle.on:
             return                           # sueltos: no mandar (un comando los activaría)
         if self._arm_send_pending:
@@ -586,27 +989,36 @@ class App:
 
     def send_arm_now(self):
         self._arm_send_pending = None
-        self.node.send_arm([s.get() for s in self.joint_scales])
+        self._last_arm_resend = time.time()
+        self.node.send_arm([c.get() for c in self.joints])
 
     def arm_home(self):
-        for s, (_, _, _, home) in zip(self.joint_scales, ARM_JOINTS):
-            s.set(home)
+        for c, (_, _, _, home) in zip(self.joints, ARM_JOINTS):
+            c.set(home)
         self.log('Brazo -> HOME')
 
     def set_gripper(self, deg):
-        self.joint_scales[3].set(deg)
+        self.joints[3].set(deg)
 
     def sync_from_state(self):
         _, _, _, arm, _ = self.node.snapshot()
         if arm:
-            for s, a in zip(self.joint_scales, arm):
-                s.set(round(a))
+            for c, a in zip(self.joints, arm):
+                c.set(round(a))
+
+    def cam_changed(self, value):
+        # la cámara va por HTTP: se manda cuando el valor deja de cambiar unos 250 ms
+        if self._cam_send_pending:
+            self.root.after_cancel(self._cam_send_pending)
+        self._cam_send_pending = self.root.after(
+            250, lambda: self.node.set_cam_servo(self.cam_ctl.get()))
 
     # ---------------------------------------------------- pie
     def _build_footer(self):
         foot = tk.Frame(self.root, bg=PANEL, padx=12, pady=6)
         foot.pack(side='bottom', fill='x', padx=10, pady=(0, 10))
-        tk.Label(foot, text='LOG', bg=PANEL, fg=RED, font=(SANS, 9, 'bold italic')).pack(side='left')
+        tk.Label(foot, text='LOG', bg=PANEL, fg=RED,
+                 font=(SANS, 9, 'bold italic')).pack(side='left')
         self.log_label = tk.Label(foot, text='', bg=PANEL, fg=FG, font=(MONO, 10), anchor='w')
         self.log_label.pack(side='left', fill='x', expand=True, padx=10)
 
@@ -628,13 +1040,21 @@ class App:
         self.g_v.set(self.node.v)
         self.g_w.set(self.node.w)
         self.draw_car(us, ticks, rpm)
+        self.sonar.update(self.node.us_history())
+        self.update_video()
 
         if arm:
-            for lbl, a in zip(self.joint_real, arm):
-                lbl.config(text=f'real {a:03.0f}°')
-            if not self._arm_synced:         # al arrancar, los sliders toman la posición real
+            for c, a in zip(self.joints, arm):
+                c.set_real(a)
+            if not self._arm_synced:         # al arrancar, los controles toman la posición real
                 self.sync_from_state()
                 self._arm_synced = True
+
+        # reenvío periódico del brazo: con best effort, si se pierde un comando
+        # lo corrige el siguiente
+        if (self.arm_toggle.on and not self._arm_send_pending
+                and time.time() - self._last_arm_resend > ARM_RESEND_S):
+            self.send_arm_now()
 
         if self.node.cam_result is not None and self.node.cam_result != self._last_cam_result:
             self._last_cam_result = self.node.cam_result
@@ -655,6 +1075,7 @@ class App:
     def on_close(self):
         self.node.motors_enabled = False
         self.node.stop_motors()
+        self.node.feed.stop()
         self.root.destroy()
 
 
