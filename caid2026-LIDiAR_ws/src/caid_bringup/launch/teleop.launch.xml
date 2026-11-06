@@ -1,0 +1,38 @@
+<!--
+  Robot manejado a mano con la cámara: agente micro-ROS + modelo/TF + cámara +
+  percepción + visor + teleop_gui (ruedas, brazo, lecturas de sensores).
+  Sin navegación, brazo automático ni misión: para probar el robot en la pista
+  y ver qué detecta la cámara mientras se lo maneja.
+
+    ros2 launch caid_bringup teleop.launch.xml
+    ros2 launch caid_bringup teleop.launch.xml camera:=false   # solo manejar (sin cámara ni visor)
+    ros2 launch caid_bringup teleop.launch.xml agent_docker:=true
+
+  Mismos requisitos que caid.launch.xml (red LIDIAR, las dos ESP32 encendidas,
+  ROS_DOMAIN_ID 77 para mirar desde otra terminal).
+-->
+<launch>
+  <arg name="camera"       default="true"/>
+  <arg name="rqt"          default="$(var camera)"/>  <!-- visor: por defecto, si hay cámara -->
+  <arg name="agent"        default="true"/>
+  <arg name="agent_docker" default="false"/>
+  <arg name="domain"       default="$(env ROS_DOMAIN_ID 77)"/>
+
+  <set_env name="ROS_DOMAIN_ID" value="$(var domain)"/>
+
+  <include file="$(find-pkg-share caid_bringup)/launch/caid.launch.xml">
+    <arg name="camera"       value="$(var camera)"/>
+    <arg name="perception"   value="$(var camera)"/>
+    <arg name="navigation"   value="false"/>
+    <arg name="manipulation" value="false"/>
+    <arg name="mission"      value="false"/>
+    <arg name="agent"        value="$(var agent)"/>
+    <arg name="agent_docker" value="$(var agent_docker)"/>
+    <arg name="rqt"          value="$(var rqt)"/>
+    <arg name="domain"       value="$(var domain)"/>
+  </include>
+
+  <node pkg="caid_teleop" exec="teleop_gui" output="screen">
+    <param name="camera.control_url" value="http://lidiar-cam.local"/>
+  </node>
+</launch>
