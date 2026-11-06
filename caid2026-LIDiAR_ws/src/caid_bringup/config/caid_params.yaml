@@ -35,9 +35,9 @@ perception_node:
     # Cada color: grupos de 6 enteros [H_lo, S_lo, V_lo, H_hi, S_hi, V_hi].
     # El rojo lleva dos grupos porque su matiz cruza H = 0.
     # Valores de partida: se reemplazan con la salida de hsv_tuner en la pista.
-    hsv.red:   [0, 120, 70, 8, 255, 255, 172, 120, 70, 179, 255, 255]
-    hsv.green: [40, 80, 50, 85, 255, 255]
-    hsv.blue:  [95, 120, 50, 130, 255, 255]
+    hsv.red:   [0, 150, 70, 16, 255, 255, 170, 150, 70, 179, 255, 255]
+    hsv.green: [50, 80, 50, 85, 255, 255]
+    hsv.blue:  [90, 120, 50, 130, 255, 255]
     blur_px: 3
     ground_frame: base_footprint     # z = 0 es el piso
     output_frame: base_link          # convención de caid_interfaces
@@ -101,8 +101,8 @@ camera_node:
     # luz de la sede, agregar por ejemplo:
     #   names:  [vflip, hmirror, awb, awb_gain, wb_mode, aec, aec_value, agc, agc_gain]
     #   values: [0,     0,       0,   1,        3,       0,   300,       0,   5]
-    sensor.names: [vflip, hmirror]
-    sensor.values: [1, 0]
+    sensor.names: [vflip, hmirror, awb, wb_r, wb_g, wb_b, aec, aec_value, agc, agc_gain, saturation]
+    sensor.values: [1, 0, 1, 1345, 1040, 2484, 0, 650, 0, 11, 0]
 
 mission_node:
   ros__parameters:
