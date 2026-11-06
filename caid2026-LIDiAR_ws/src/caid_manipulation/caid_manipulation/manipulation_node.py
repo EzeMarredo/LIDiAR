@@ -14,6 +14,7 @@ from rclpy.callback_groups import ReentrantCallbackGroup
 from rclpy.duration import Duration
 from rclpy.executors import MultiThreadedExecutor
 from rclpy.node import Node
+from rclpy.qos import qos_profile_sensor_data
 from rclpy.time import Time
 from std_msgs.msg import Float32MultiArray
 from tf2_geometry_msgs import do_transform_point
@@ -89,7 +90,9 @@ class ManipulationNode(Node):
 
         # ---------- ROS ----------
         self.cmd_pub = self.create_publisher(Float32MultiArray, cmd_topic, 10)
-        self.create_subscription(Float32MultiArray, state_topic, self._on_state, 10)
+        # /arm/state viene de la ESP32 en best effort
+        self.create_subscription(Float32MultiArray, state_topic, self._on_state,
+                                 qos_profile_sensor_data)
         self.create_subscription(CubeDetection, cube_topic, self._on_cube, 10)
 
         self.tf_buffer = tf2_ros.Buffer()

@@ -21,6 +21,7 @@ import urllib.request
 from geometry_msgs.msg import Twist
 import rclpy
 from rclpy.node import Node
+from rclpy.qos import qos_profile_sensor_data
 from std_msgs.msg import Bool, Float32MultiArray, Int32MultiArray
 
 # ---------------------------------------------------------------- configuración
@@ -95,10 +96,12 @@ class TeleopNode(Node):
         self.arm_pub = self.create_publisher(Float32MultiArray, '/arm/command', 10)
         self.arm_en_pub = self.create_publisher(Bool, '/arm/enable', 10)
 
-        self.create_subscription(Float32MultiArray, '/ultrasonic', self._on_us, 10)
-        self.create_subscription(Int32MultiArray, '/wheel_ticks', self._on_ticks, 10)
-        self.create_subscription(Float32MultiArray, '/wheel_rpm', self._on_rpm, 10)
-        self.create_subscription(Float32MultiArray, '/arm/state', self._on_arm, 10)
+        # la ESP32 publica en best effort: suscriptores best effort (sensor_data)
+        qos = qos_profile_sensor_data
+        self.create_subscription(Float32MultiArray, '/ultrasonic', self._on_us, qos)
+        self.create_subscription(Int32MultiArray, '/wheel_ticks', self._on_ticks, qos)
+        self.create_subscription(Float32MultiArray, '/wheel_rpm', self._on_rpm, qos)
+        self.create_subscription(Float32MultiArray, '/arm/state', self._on_arm, qos)
 
         self.lock = threading.Lock()
         self.us = None

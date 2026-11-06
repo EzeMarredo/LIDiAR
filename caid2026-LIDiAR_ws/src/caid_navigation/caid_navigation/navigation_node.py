@@ -40,6 +40,7 @@ from geometry_msgs.msg import TransformStamped, Twist
 from rcl_interfaces.msg import ParameterDescriptor
 import rclpy
 from rclpy.node import Node
+from rclpy.qos import qos_profile_sensor_data
 from std_msgs.msg import Float32MultiArray, Int32MultiArray
 from tf2_ros import TransformBroadcaster
 
@@ -182,8 +183,12 @@ class NavigationNode(Node):
         self.cmd_pub = self.create_publisher(Twist, '/cmd_vel', 10)
         self.status_pub = self.create_publisher(NavStatus, '/navigation/status', 10)
         self.tf_pub = TransformBroadcaster(self) if self.publish_tf else None
-        self.create_subscription(Float32MultiArray, '/ultrasonic', self._on_us, 10)
-        self.create_subscription(Int32MultiArray, '/wheel_ticks', self._on_ticks, 10)
+        # La ESP32 publica en best effort: un suscriptor RELIABLE no la recibe.
+        # sensor_data (best effort) acepta publicadores best effort y reliable.
+        self.create_subscription(Float32MultiArray, '/ultrasonic', self._on_us,
+                                 qos_profile_sensor_data)
+        self.create_subscription(Int32MultiArray, '/wheel_ticks', self._on_ticks,
+                                 qos_profile_sensor_data)
         self.create_subscription(ArrowDetectionArray, '/perception/arrows', self._on_arrows, 10)
         self.create_subscription(CubeDetection, '/perception/cube', self._on_cube, 10)
         self.create_subscription(NavCommand, '/navigation/command', self._on_cmd, 10)
