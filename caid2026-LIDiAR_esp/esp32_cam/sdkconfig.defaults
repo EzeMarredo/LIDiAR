@@ -13,3 +13,10 @@ CONFIG_ESP_DEFAULT_CPU_FREQ_MHZ_240=y
 # Sockets de lwIP: dos servidores HTTP (control :80 y stream :81). El valor por
 # defecto (10) queda justo; 16 deja margen.
 CONFIG_LWIP_MAX_SOCKETS=16
+
+# TCP del stream con WiFi con perdidas. Por defecto lwIP deja 4 segmentos en
+# vuelo (5760 B). Si se pierde uno, no llegan los 3 ACK duplicados que
+# necesita la retransmision rapida y hay que esperar el timeout (lwIP lo
+# cuenta con un timer de 500 ms): con 5 % de perdida el stream cae a ~1 fps.
+# Con 16 segmentos en vuelo la mayoria de las perdidas se recupera en un RTT.
+CONFIG_LWIP_TCP_SND_BUF_DEFAULT=23040
