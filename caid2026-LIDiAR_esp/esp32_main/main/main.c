@@ -2,6 +2,7 @@
 #include "freertos/task.h"
 #include "esp_log.h"
 #include "esp_wifi.h"
+#include "esp_timer.h"
 #include "driver/gpio.h"
 
 #include <rcl/rcl.h>
@@ -24,10 +25,17 @@
 
 static const char *TAG = "MAIN";
 
-#define RCCHECK(fn) { rcl_ret_t rc = fn; if (rc != RCL_RET_OK) { \
-    ESP_LOGE(TAG, "Fallo %s:%d (%d): %s", __FILE__, __LINE__, (int)rc, \
-             rcl_get_error_string().str); \
-    rcl_reset_error(); vTaskDelete(NULL); } }
+// Si algo de micro-ROS falla se loguea y se vuelve a intentar desde cero (ver
+// uros_task). El texto de rcl_get_error_string() no se imprime: con el
+// manejo de errores reducido de micro-ROS sale basura.
+#define RCTRY(fn) { rcl_ret_t rc = fn; if (rc != RCL_RET_OK) { \
+    ESP_LOGE(TAG, "Fallo %s:%d (%d)", __FILE__, __LINE__, (int)rc); \
+    rcl_reset_error(); return false; } }
+
+// Tiempo que se espera la respuesta del agente al crear cada entidad. El
+// valor por defecto de micro-ROS es 1000 ms y en algunas sesiones el agente
+// tarda 0.5-1 s por entidad: la creacion fallaba al azar (main.c:136).
+#define UROS_CREATION_TIMEOUT_MS 5000
 
 // ---------- micro-ROS ----------
 static rcl_subscription_t sub_cmd_vel;
@@ -108,44 +116,53 @@ static void set_array(std_msgs__msg__Float32MultiArray *m, float *buf, size_t ca
     m->data.size     = size;
 }
 
-static void uros_task(void *arg)
+// ---------- conexion con el agente ----------
+// Maquina de estados (patron de reconexion de micro-ROS): espera al agente,
+// crea las entidades, y si el agente se cae (o se reinicia, o la creacion
+// falla) destruye todo y vuelve a esperar. Antes, cualquier fallo terminaba
+// la tarea y la placa quedaba sin ROS hasta un reset manual.
+static rcl_allocator_t    alloc;
+static rcl_init_options_t init_opts;
+static rclc_support_t     support;
+static rcl_node_t         node;
+static rcl_timer_t        timer;
+static rclc_executor_t    exec;
+
+static bool create_entities(void)
 {
-    rcl_allocator_t alloc = rcl_get_default_allocator();
-    rclc_support_t  support;
+    node = rcl_get_zero_initialized_node();
+    sub_cmd_vel = rcl_get_zero_initialized_subscription();
+    sub_arm = rcl_get_zero_initialized_subscription();
+    sub_arm_enable = rcl_get_zero_initialized_subscription();
+    pub_ultra = rcl_get_zero_initialized_publisher();
+    pub_rpm = rcl_get_zero_initialized_publisher();
+    pub_ticks = rcl_get_zero_initialized_publisher();
+    pub_arm_state = rcl_get_zero_initialized_publisher();
+    timer = rcl_get_zero_initialized_timer();
+    exec = rclc_executor_get_zero_initialized_executor();
 
-    rcl_init_options_t opts = rcl_get_zero_initialized_init_options();
-    RCCHECK(rcl_init_options_init(&opts, alloc));
-    RCCHECK(rcl_init_options_set_domain_id(&opts, CAID_ROS_DOMAIN_ID));
+    RCTRY(rclc_support_init_with_options(&support, 0, NULL, &init_opts, &alloc));
+    rmw_uros_set_context_entity_creation_session_timeout(
+        rcl_context_get_rmw_context(&support.context), UROS_CREATION_TIMEOUT_MS);
 
-    rmw_init_options_t *rmw_opts = rcl_init_options_get_rmw_init_options(&opts);
-    RCCHECK(rmw_uros_options_set_udp_address(CONFIG_MICRO_ROS_AGENT_IP,
-                                             CONFIG_MICRO_ROS_AGENT_PORT, rmw_opts));
-
-    while (rmw_uros_ping_agent_options(1000, 1, rmw_opts) != RMW_RET_OK) {
-        ESP_LOGW(TAG, "Esperando micro-ROS agent...");
-        vTaskDelay(pdMS_TO_TICKS(500));
-    }
-    RCCHECK(rclc_support_init_with_options(&support, 0, NULL, &opts, &alloc));
-
-    rcl_node_t node;
-    RCCHECK(rclc_node_init_default(&node, "esp32_main", "", &support));
+    RCTRY(rclc_node_init_default(&node, "esp32_main", "", &support));
 
     // Entradas
-    RCCHECK(rclc_subscription_init_default(&sub_cmd_vel, &node,
+    RCTRY(rclc_subscription_init_default(&sub_cmd_vel, &node,
         ROSIDL_GET_MSG_TYPE_SUPPORT(geometry_msgs, msg, Twist), "cmd_vel"));
-    RCCHECK(rclc_subscription_init_default(&sub_arm, &node,
+    RCTRY(rclc_subscription_init_default(&sub_arm, &node,
         ROSIDL_GET_MSG_TYPE_SUPPORT(std_msgs, msg, Float32MultiArray), "arm/command"));
-    RCCHECK(rclc_subscription_init_default(&sub_arm_enable, &node,
+    RCTRY(rclc_subscription_init_default(&sub_arm_enable, &node,
         ROSIDL_GET_MSG_TYPE_SUPPORT(std_msgs, msg, Bool), "arm/enable"));
 
     // Salidas
-    RCCHECK(rclc_publisher_init_default(&pub_ultra, &node,
+    RCTRY(rclc_publisher_init_default(&pub_ultra, &node,
         ROSIDL_GET_MSG_TYPE_SUPPORT(std_msgs, msg, Float32MultiArray), "ultrasonic"));
-    RCCHECK(rclc_publisher_init_default(&pub_rpm, &node,
+    RCTRY(rclc_publisher_init_default(&pub_rpm, &node,
         ROSIDL_GET_MSG_TYPE_SUPPORT(std_msgs, msg, Float32MultiArray), "wheel_rpm"));
-    RCCHECK(rclc_publisher_init_default(&pub_ticks, &node,
+    RCTRY(rclc_publisher_init_default(&pub_ticks, &node,
         ROSIDL_GET_MSG_TYPE_SUPPORT(std_msgs, msg, Int32MultiArray), "wheel_ticks"));
-    RCCHECK(rclc_publisher_init_default(&pub_arm_state, &node,
+    RCTRY(rclc_publisher_init_default(&pub_arm_state, &node,
         ROSIDL_GET_MSG_TYPE_SUPPORT(std_msgs, msg, Float32MultiArray), "arm/state"));
 
     set_array(&msg_arm,       arm_buf,       4,         0);
@@ -156,22 +173,105 @@ static void uros_task(void *arg)
     msg_ticks.data.capacity = ENC_COUNT;
     msg_ticks.data.size     = ENC_COUNT;
 
-    rcl_timer_t timer;
-    RCCHECK(rclc_timer_init_default2(&timer, &support, RCL_MS_TO_NS(100), timer_cb, true));
+    RCTRY(rclc_timer_init_default2(&timer, &support, RCL_MS_TO_NS(100), timer_cb, true));
 
-    rclc_executor_t exec;
-    RCCHECK(rclc_executor_init(&exec, &support.context, 4, &alloc));
-    RCCHECK(rclc_executor_add_subscription(&exec, &sub_cmd_vel, &msg_cmd_vel,
-                                           cmd_vel_cb, ON_NEW_DATA));
-    RCCHECK(rclc_executor_add_subscription(&exec, &sub_arm, &msg_arm,
-                                           arm_cb, ON_NEW_DATA));
-    RCCHECK(rclc_executor_add_subscription(&exec, &sub_arm_enable, &msg_arm_enable,
-                                           arm_enable_cb, ON_NEW_DATA));
-    RCCHECK(rclc_executor_add_timer(&exec, &timer));
+    RCTRY(rclc_executor_init(&exec, &support.context, 4, &alloc));
+    RCTRY(rclc_executor_add_subscription(&exec, &sub_cmd_vel, &msg_cmd_vel,
+                                         cmd_vel_cb, ON_NEW_DATA));
+    RCTRY(rclc_executor_add_subscription(&exec, &sub_arm, &msg_arm,
+                                         arm_cb, ON_NEW_DATA));
+    RCTRY(rclc_executor_add_subscription(&exec, &sub_arm_enable, &msg_arm_enable,
+                                         arm_enable_cb, ON_NEW_DATA));
+    RCTRY(rclc_executor_add_timer(&exec, &timer));
+    return true;
+}
 
-    ESP_LOGI(TAG, "micro-ROS listo (domain %d)", CAID_ROS_DOMAIN_ID);
+// Destruye lo que se haya llegado a crear. Con el agente caido no tiene
+// sentido esperar su respuesta: timeout de destruccion 0. Los fini sobre
+// entidades que no llegaron a crearse devuelven error y se ignoran.
+static void destroy_entities(void)
+{
+    rmw_context_t *ctx = rcl_context_get_rmw_context(&support.context);
+    if (ctx) {
+        rmw_uros_set_context_entity_destroy_session_timeout(ctx, 0);
+    }
+    (void)rclc_executor_fini(&exec);
+    (void)rcl_timer_fini(&timer);
+    (void)rcl_publisher_fini(&pub_ultra, &node);
+    (void)rcl_publisher_fini(&pub_rpm, &node);
+    (void)rcl_publisher_fini(&pub_ticks, &node);
+    (void)rcl_publisher_fini(&pub_arm_state, &node);
+    (void)rcl_subscription_fini(&sub_cmd_vel, &node);
+    (void)rcl_subscription_fini(&sub_arm, &node);
+    (void)rcl_subscription_fini(&sub_arm_enable, &node);
+    (void)rcl_node_fini(&node);
+    (void)rclc_support_fini(&support);
+    rcl_reset_error();
+}
+
+typedef enum { UROS_WAITING, UROS_AVAILABLE, UROS_CONNECTED, UROS_LOST } uros_state_t;
+
+static void uros_task(void *arg)
+{
+    alloc = rcl_get_default_allocator();
+    init_opts = rcl_get_zero_initialized_init_options();
+    if (rcl_init_options_init(&init_opts, alloc) != RCL_RET_OK ||
+        rcl_init_options_set_domain_id(&init_opts, CAID_ROS_DOMAIN_ID) != RCL_RET_OK) {
+        ESP_LOGE(TAG, "No se pudieron crear las opciones de micro-ROS");
+        vTaskDelete(NULL);
+    }
+    rmw_init_options_t *rmw_opts = rcl_init_options_get_rmw_init_options(&init_opts);
+    if (rmw_uros_options_set_udp_address(CONFIG_MICRO_ROS_AGENT_IP,
+                                         CONFIG_MICRO_ROS_AGENT_PORT, rmw_opts) != RMW_RET_OK) {
+        ESP_LOGE(TAG, "IP/puerto del agente invalidos");
+        vTaskDelete(NULL);
+    }
+
+    uros_state_t state = UROS_WAITING;
+    int64_t t_check = 0;
     while (1) {
-        rclc_executor_spin_some(&exec, RCL_MS_TO_NS(10));
+        int64_t now = esp_timer_get_time() / 1000;
+        switch (state) {
+        case UROS_WAITING:
+            if (now - t_check >= 500) {
+                t_check = now;
+                if (rmw_uros_ping_agent_options(200, 1, rmw_opts) == RMW_RET_OK) {
+                    state = UROS_AVAILABLE;
+                } else {
+                    ESP_LOGW(TAG, "Esperando micro-ROS agent en %s:%s...",
+                             CONFIG_MICRO_ROS_AGENT_IP, CONFIG_MICRO_ROS_AGENT_PORT);
+                }
+            }
+            break;
+        case UROS_AVAILABLE:
+            if (create_entities()) {
+                ESP_LOGI(TAG, "micro-ROS listo (domain %d)", CAID_ROS_DOMAIN_ID);
+                state = UROS_CONNECTED;
+                t_check = now;
+            } else {
+                ESP_LOGW(TAG, "No se pudieron crear las entidades: reintento");
+                destroy_entities();
+                state = UROS_WAITING;
+            }
+            break;
+        case UROS_CONNECTED:
+            // cada 1 s se verifica que el agente siga vivo
+            if (now - t_check >= 1000) {
+                t_check = now;
+                if (rmw_uros_ping_agent(200, 3) != RMW_RET_OK) {
+                    state = UROS_LOST;
+                    break;
+                }
+            }
+            rclc_executor_spin_some(&exec, RCL_MS_TO_NS(10));
+            break;
+        case UROS_LOST:
+            ESP_LOGW(TAG, "Se perdio el agente: reconectando");
+            motors_set_twist(0.0f, 0.0f);   // sin ROS no hay quien comande: frenar
+            destroy_entities();
+            state = UROS_WAITING;
+            break;
+        }
         vTaskDelay(pdMS_TO_TICKS(10));
     }
 }
