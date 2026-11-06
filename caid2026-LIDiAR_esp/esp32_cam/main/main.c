@@ -29,6 +29,7 @@
 #include "esp_camera.h"
 #include "esp_http_server.h"
 #include "esp_timer.h"
+#include "driver/gpio.h"
 #include "mdns.h"
 
 // ======================= CONFIG =======================
@@ -149,6 +150,18 @@ static void wifi_connect(void)
 // ---------- Camara ----------
 static esp_err_t init_camera(void)
 {
+    // El driver arma la interrupcion de VSYNC (cam_init) ANTES de crear la cola
+    // de eventos que usa esa interrupcion (cam_config). Un flanco de VSYNC en ese
+    // intervalo termina en "assert failed: xQueueGenericSendFromISR (pxQueue)" y
+    // la placa se reinicia en bucle. Pasa cuando el sensor sigue sacando cuadros
+    // de antes del reinicio: un reset del ESP32 no le corta la alimentacion a la
+    // camara. Con PWDN en alto el sensor se detiene y VSYNC queda quieta; el
+    // probe del driver (despues de cam_init) lo vuelve a encender.
+    gpio_reset_pin(CAM_PIN_PWDN);
+    gpio_set_direction(CAM_PIN_PWDN, GPIO_MODE_OUTPUT);
+    gpio_set_level(CAM_PIN_PWDN, 1);
+    vTaskDelay(pdMS_TO_TICKS(20));
+
     camera_config_t config = {
         .pin_pwdn = CAM_PIN_PWDN,
         .pin_reset = CAM_PIN_RESET,
@@ -176,6 +189,11 @@ static esp_err_t init_camera(void)
 #if CONFIG_SPIRAM
         .frame_size = FRAMESIZE_VGA, // 640x480
         .fb_count = 2,
+        // Por defecto el buffer de un JPEG es ancho*alto/5 = 60 KB. Una escena con
+        // mucho detalle o mucho ruido (ganancia alta) comprime peor, no entra, y
+        // el driver tira el cuadro ("cam_hal: FB-OVF") -> caen los fps. Hay 4 MB
+        // de PSRAM: 128 KB por buffer sobra.
+        .jpeg_buffer_size = 128 * 1024,
         .fb_location = CAMERA_FB_IN_PSRAM,
         .grab_mode = CAMERA_GRAB_LATEST, // siempre el frame mas nuevo
 #else
