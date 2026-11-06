@@ -1,16 +1,28 @@
 #!/usr/bin/env python3
 """Panel de control del Armadillo (CAID 2026), estilo telemetría de F1.
 
-Motores (cmd_vel), brazo (arm/command, arm/enable), servo de la ESP32-CAM (HTTP)
-y lectura de ultrasónicos y encoders, todo en una ventana redimensionable.
+Motores (cmd_vel), brazo (arm/command, arm/enable), servo de la ESP32-CAM (HTTP),
+video en vivo de la cámara y lectura de ultrasónicos y encoders, todo en una ventana.
 
 NO usar junto con caid_navigation: los dos publicarían en /cmd_vel.
 
+La cámara se busca por nombre (lidiar-cam.local), así no importa qué IP le dé la red.
+
 Uso:
     ros2 run caid_teleop teleop_gui
+<<<<<<< Updated upstream
     ros2 run caid_teleop teleop_gui --ros-args -p camera.control_url:=http://172.16.0.113
+=======
+    # si el nombre no resuelve, con la IP que muestra el monitor serie de la cámara:
+    ros2 run caid_teleop teleop_gui --ros-args \
+        -p camera.stream_url:=http://172.16.0.60:81/stream -p camera.control_url:=http://172.16.0.60
+    # video desde camera_node en lugar de directo de la cámara:
+    ros2 run caid_teleop teleop_gui --ros-args -p camera.view:=ros
+>>>>>>> Stashed changes
 """
 
+from collections import deque
+import io
 import math
 import threading
 import time
@@ -21,9 +33,22 @@ import urllib.request
 from geometry_msgs.msg import Twist
 import rclpy
 from rclpy.node import Node
+<<<<<<< Updated upstream
+=======
+from rclpy.qos import qos_profile_sensor_data
+from sensor_msgs.msg import CompressedImage
+>>>>>>> Stashed changes
 from std_msgs.msg import Bool, Float32MultiArray, Int32MultiArray
 
+try:
+    from PIL import Image, ImageTk
+    HAVE_PIL = True
+except ImportError:          # sudo apt install python3-pil python3-pil.imagetk
+    HAVE_PIL = False
+
 # ---------------------------------------------------------------- configuración
+CAM_HOST = 'lidiar-cam.local'               # nombre que publica el firmware de la ESP32-CAM
+
 # (nombre, mínimo, máximo, home) — mismos límites que arm.c del firmware
 ARM_JOINTS = [
     ('BASE', 0, 180, 90),
@@ -36,6 +61,13 @@ WHEELS = ['FL', 'FR', 'RL', 'RR']           # orden de /wheel_ticks y /wheel_rpm
 V_MAX, W_MAX = 0.40, 6.0                    # escala de los relojes
 RPM_MAX = 250.0                             # rojo en la rueda a partir de acá
 US_MAX_CM = 100.0                           # largo máximo del cono de radar
+<<<<<<< Updated upstream
+=======
+US_FREE_CM = 290.0                          # el firmware manda 300 cm cuando no hay nada adelante
+ARM_RESEND_S = 0.5                          # reenvío periódico del brazo (best effort)
+CAM_W, CAM_H = 400, 300                     # tamaño del video en pantalla
+VIDEO_STALE_S = 2.0                         # sin cuadros nuevos por más que esto: SIN SEÑAL
+>>>>>>> Stashed changes
 
 # ---------------------------------------------------------------- estética
 BG = '#0b0d12'
@@ -82,14 +114,99 @@ def distance_color(cm):
     return GREEN
 
 
+# ============================================================ video
+class CameraFeed:
+    """
+    Último cuadro JPEG de la ESP32-CAM.
+
+    source = 'http': lee el stream MJPEG directo de la cámara (no necesita camera_node).
+    source = 'ros':  toma /camera/image_raw/compressed de camera_node.
+    Solo recibe mientras está habilitado (el video ocupa mucho WiFi).
+    """
+
+    SOI, EOI = b'\xff\xd8', b'\xff\xd9'
+
+    def __init__(self, node, source, url):
+        self.source, self.url = source, url
+        self.lock = threading.Lock()
+        self.jpg = None
+        self.t_jpg = 0.0
+        self.frames = 0
+        self.enabled = False
+        self.error = ''
+        self._thread = None
+        if source == 'ros':
+            node.create_subscription(CompressedImage, '/camera/image_raw/compressed',
+                                     self._on_ros, qos_profile_sensor_data)
+
+    def _on_ros(self, msg):
+        if self.enabled:
+            self._store(bytes(msg.data))
+
+    def _store(self, jpg):
+        with self.lock:
+            self.jpg = jpg
+            self.t_jpg = time.time()
+            self.frames += 1
+
+    def latest(self):
+        with self.lock:
+            return self.jpg, self.t_jpg, self.frames
+
+    def start(self):
+        self.enabled = True
+        self.error = ''
+        if self.source == 'http' and (self._thread is None or not self._thread.is_alive()):
+            self._thread = threading.Thread(target=self._http_loop, daemon=True)
+            self._thread.start()
+
+    def stop(self):
+        self.enabled = False
+
+    def _http_loop(self):
+        while self.enabled:
+            try:
+                with urllib.request.urlopen(self.url, timeout=3.0) as r:
+                    self.error = ''
+                    buf = b''
+                    while self.enabled:
+                        chunk = r.read(4096)
+                        if not chunk:
+                            break
+                        buf += chunk
+                        while True:                  # puede haber más de un JPEG en el buffer
+                            a = buf.find(self.SOI)
+                            if a < 0:
+                                buf = buf[-1:]       # se guarda el último byte (SOI partido)
+                                break
+                            b = buf.find(self.EOI, a + 2)
+                            if b < 0:
+                                buf = buf[a:]
+                                break
+                            self._store(buf[a:b + 2])
+                            buf = buf[b + 2:]
+                        if len(buf) > 2_000_000:     # basura sin cerrar un JPEG: se descarta
+                            buf = b''
+            except Exception as e:  # noqa: B902
+                self.error = str(e)
+                time.sleep(1.0)                      # reintenta mientras siga habilitado
+
+
 # ============================================================ nodo ROS
 class TeleopNode(Node):
 
     def __init__(self):
         super().__init__('teleop_gui')
         self.cam_url = str(self.declare_parameter('camera.control_url',
+<<<<<<< Updated upstream
                                                   'http://172.16.0.113').value)
+=======
+                                                  f'http://{CAM_HOST}').value)
+>>>>>>> Stashed changes
         self.cam_var = str(self.declare_parameter('camera.servo_var', 'servo').value)
+        self.cam_view = str(self.declare_parameter('camera.view', 'http').value)       # http | ros
+        self.cam_stream = str(self.declare_parameter('camera.stream_url',
+                                                     f'http://{CAM_HOST}:81/stream').value)
 
         self.cmd_pub = self.create_publisher(Twist, '/cmd_vel', 10)
         self.arm_pub = self.create_publisher(Float32MultiArray, '/arm/command', 10)
@@ -100,8 +217,11 @@ class TeleopNode(Node):
         self.create_subscription(Float32MultiArray, '/wheel_rpm', self._on_rpm, 10)
         self.create_subscription(Float32MultiArray, '/arm/state', self._on_arm, 10)
 
+        self.feed = CameraFeed(self, self.cam_view, self.cam_stream)
+
         self.lock = threading.Lock()
         self.us = None
+        self.us_hist = deque(maxlen=300)          # (t, [front, left, right]) de los últimos ~30 s
         self.ticks = None
         self.rpm = None
         self.arm_state = None
@@ -112,10 +232,12 @@ class TeleopNode(Node):
         self.w = 0.0
         self.cam_result = None          # último resultado del servo de la cámara (para el log)
         self.create_timer(0.1, self._publish_cmd)   # 10 Hz: lo necesita el watchdog
+        self.get_logger().info(f'Cámara: video {self.cam_stream} | control {self.cam_url}')
 
     def _on_us(self, msg):
         with self.lock:
             self.us = list(msg.data[:3])
+            self.us_hist.append((time.time(), list(msg.data[:3])))
             self.last_rx = time.time()
 
     def _on_ticks(self, msg):
@@ -134,6 +256,10 @@ class TeleopNode(Node):
     def snapshot(self):
         with self.lock:
             return self.us, self.ticks, self.rpm, self.arm_state, self.last_rx
+
+    def us_history(self):
+        with self.lock:
+            return list(self.us_hist)
 
     def _publish_cmd(self):
         if not self.motors_enabled:
@@ -207,11 +333,88 @@ class Gauge:
                            font=(MONO, 16, 'bold'), tags='dyn')
 
 
+class SonarStrip:
+    """Diagnóstico de ultrasónicos: valor, estado, frecuencia, ruido e historial de 10 s."""
+
+    H = 38
+
+    def __init__(self, parent):
+        self.frame = tk.Frame(parent, bg=PANEL)
+        tk.Label(self.frame, text='ULTRASÓNICOS · últimos 10 s (escala 0–100 cm, guías en 10 y 20)',
+                 bg=PANEL, fg=MUTED, font=(SANS, 8, 'bold')).grid(
+                     row=0, column=0, columnspan=4, sticky='w', pady=(0, 2))
+        self.rows = []
+        for i, name in enumerate(('FRONT', 'LEFT', 'RIGHT')):
+            r = i + 1
+            tk.Label(self.frame, text=name, bg=PANEL, fg=FG, width=6, anchor='w',
+                     font=(SANS, 9, 'bold italic')).grid(row=r, column=0, sticky='w')
+            val = tk.Label(self.frame, text='—', bg=PANEL, fg=MUTED, width=9, anchor='e',
+                           font=(MONO, 14, 'bold'))
+            val.grid(row=r, column=1)
+            info = tk.Label(self.frame, text='', bg=PANEL, fg=MUTED, width=26, anchor='w',
+                            justify='left', font=(MONO, 8))
+            info.grid(row=r, column=2, padx=6, sticky='w')
+            cv = tk.Canvas(self.frame, height=self.H, bg=BG, highlightthickness=0)
+            cv.grid(row=r, column=3, sticky='ew', pady=2)
+            self.rows.append((val, info, cv))
+        self.frame.columnconfigure(3, weight=1)
+
+    def update(self, hist):
+        now = time.time()
+        for i, (val, info, cv) in enumerate(self.rows):
+            pts = [(t, d[i]) for t, d in hist if now - t <= 10.0 and i < len(d)]
+            last = pts[-1][1] if pts else None
+            recent = [v * 100.0 for t, v in pts if now - t <= 2.0 and 0 <= v * 100.0 < US_FREE_CM]
+            rate = sum(1 for t, _ in pts if now - t <= 2.0) / 2.0
+
+            # ---- valor y estado
+            if last is None:
+                val.config(text='—', fg=MUTED)
+                state = 'SIN DATOS'
+            elif last < 0:
+                val.config(text='SIN RESP', fg=RED)
+                state = 'sensor no responde'
+            elif last * 100.0 >= US_FREE_CM:
+                val.config(text='LIBRE', fg=GREEN)
+                state = 'nada adelante'
+            else:
+                cm = last * 100.0
+                val.config(text=f'{cm:5.1f} cm', fg=distance_color(cm))
+                state = 'midiendo'
+            if recent:
+                mean = sum(recent) / len(recent)
+                sd = (sum((x - mean) ** 2 for x in recent) / len(recent)) ** 0.5
+                stats = f'min {min(recent):4.0f} max {max(recent):4.0f} σ {sd:4.1f}'
+            else:
+                stats = 'min  --  max  --  σ  --'
+            info.config(text=f'{state:<18}{rate:4.1f} Hz\n{stats}')
+
+            # ---- historial
+            cv.delete('all')
+            w = max(cv.winfo_width(), 50)
+            h = self.H
+            for ref in (10, 20):
+                y = h - h * ref / 100.0
+                cv.create_line(0, y, w, y, fill=TROUGH, dash=(2, 3))
+            prev = None
+            for t, v in pts:
+                x = w * (1.0 - (now - t) / 10.0)
+                if v < 0:
+                    cv.create_line(x, 0, x, h, fill='#4a1515')     # sin respuesta
+                    prev = None
+                    continue
+                cm = min(v * 100.0, 100.0)
+                y = h - h * cm / 100.0
+                if prev is not None:
+                    cv.create_line(prev[0], prev[1], x, y, fill=distance_color(cm), width=2)
+                prev = (x, y)
+
+
 class Toggle(tk.Button):
     """Interruptor ON/OFF con color."""
 
-    def __init__(self, parent, name, color_on, command):
-        super().__init__(parent, relief='flat', bd=0, font=(SANS, 11, 'bold italic'),
+    def __init__(self, parent, name, color_on, command, font_size=11):
+        super().__init__(parent, relief='flat', bd=0, font=(SANS, font_size, 'bold italic'),
                          padx=10, pady=6, cursor='hand2', command=self._click)
         self.name, self.color_on, self.cb = name, color_on, command
         self.on = False
@@ -269,11 +472,19 @@ class App:
         self._arm_synced = False
         self.tick_offset = [0, 0, 0, 0]
         self._last_cam_result = None
+        self._photo = None                  # referencia al cuadro (si no, Tk lo borra)
+        self._drawn_frames = -1
+        self._fps_frames, self._fps_t, self._fps = 0, time.time(), 0.0
 
         root.title('ARMADILLO // TELEMETRY')
         root.configure(bg=BG)
+<<<<<<< Updated upstream
         root.geometry('1320x760')
         root.minsize(1100, 640)
+=======
+        root.geometry('1660x920')
+        root.minsize(1400, 740)
+>>>>>>> Stashed changes
         root.protocol('WM_DELETE_WINDOW', self.on_close)
 
         # orden de empaquetado: cabecera arriba, pie abajo, el cuerpo ocupa el resto
@@ -284,7 +495,11 @@ class App:
         body.rowconfigure(0, weight=1)
         body.columnconfigure(0, weight=1, minsize=300)
         body.columnconfigure(1, weight=3)
+<<<<<<< Updated upstream
         body.columnconfigure(2, weight=1, minsize=300)
+=======
+        body.columnconfigure(2, weight=1, minsize=380)
+>>>>>>> Stashed changes
         self._build_drive(body).grid(row=0, column=0, sticky='nsew', padx=(0, 8))
         self._build_car(body).grid(row=0, column=1, sticky='nsew')
         self._build_arm(body).grid(row=0, column=2, sticky='nsew', padx=(8, 0))
@@ -309,7 +524,7 @@ class App:
                   cursor='hand2').pack(side='right')
 
         self.lights = {}
-        for name in ('ARM', 'DRIVE', 'ESP32'):
+        for name in ('VIDEO', 'ARM', 'DRIVE', 'ESP32'):
             box = tk.Frame(h, bg=BG, padx=10)
             box.pack(side='right')
             c = tk.Canvas(box, width=14, height=14, bg=BG, highlightthickness=0)
@@ -419,19 +634,100 @@ class App:
     def key_release(self):
         self._key_stop_pending = self.root.after(80, self.motion_stop)
 
-    # ---------------------------------------------------- vista del auto
+    # ---------------------------------------------------- vista del auto + video
     def _build_car(self, parent):
         f = panel(parent, 'CAR VIEW', YELLOW)
 
         strip = tk.Frame(f, bg=PANEL)
-        strip.pack(side='bottom', fill='x', pady=(8, 0))
+        strip.pack(side='bottom', fill='x', pady=(6, 0))
         tk.Label(strip, text='ENCODERS', bg=PANEL, fg=MUTED,
                  font=(SANS, 8, 'bold')).pack(side='left', padx=(0, 10))
         flat_button(strip, 'RESET TICKS', self.zero_ticks).pack(side='right')
 
-        self.car = tk.Canvas(f, bg=BG, highlightthickness=0, width=440, height=520)
-        self.car.pack(fill='both', expand=True)
+        self.sonar = SonarStrip(f)
+        self.sonar.frame.pack(side='bottom', fill='x', pady=(8, 0))
+
+        top = tk.Frame(f, bg=PANEL)
+        top.pack(fill='both', expand=True)
+
+        # ---- video (derecha)
+        cam = tk.Frame(top, bg=PANEL)
+        cam.pack(side='right', fill='y', padx=(8, 0))
+        head = tk.Frame(cam, bg=PANEL)
+        head.pack(fill='x', pady=(0, 4))
+        tk.Label(head, text='CÁMARA EN VIVO', bg=PANEL, fg=FG,
+                 font=(SANS, 10, 'bold italic')).pack(side='left')
+        self.video_toggle = Toggle(head, 'VIDEO', YELLOW, self.set_video, font_size=9)
+        self.video_toggle.pack(side='right')
+        box = tk.Frame(cam, bg=BG, width=CAM_W, height=CAM_H)
+        box.pack()
+        box.pack_propagate(False)
+        self.cam_label = tk.Label(box, bg=BG, fg=MUTED, font=(SANS, 11, 'bold'),
+                                  text='VIDEO OFF', justify='center')
+        self.cam_label.pack(fill='both', expand=True)
+        src = (f'stream {self.node.cam_stream}' if self.node.cam_view == 'http'
+               else 'topic /camera/image_raw/compressed')
+        self.cam_info = tk.Label(cam, text=f'fuente: {src}', bg=PANEL, fg=MUTED,
+                                 font=(MONO, 8), anchor='w', justify='left', wraplength=CAM_W)
+        self.cam_info.pack(fill='x', pady=(4, 0))
+        if not HAVE_PIL:
+            self.cam_label.config(text='Falta Pillow:\nsudo apt install python3-pil python3-pil.imagetk',
+                                  fg=RED)
+
+        # ---- vista del auto (izquierda, ocupa el resto)
+        self.car = tk.Canvas(top, bg=BG, highlightthickness=0, width=360, height=420)
+        self.car.pack(side='left', fill='both', expand=True)
         return f
+
+    def set_video(self, on):
+        if on and not HAVE_PIL:
+            self.video_toggle.set(False)
+            self.log('Para ver video: sudo apt install python3-pil python3-pil.imagetk')
+            return
+        if on:
+            self.node.feed.start()
+            self.log('Video ON (ocupa ancho de banda del WiFi)')
+        else:
+            self.node.feed.stop()
+            self._photo = None
+            self.cam_label.config(image='', text='VIDEO OFF', fg=MUTED)
+            self.log('Video OFF')
+
+    def update_video(self):
+        on = self.video_toggle.on
+        jpg, t_jpg, frames = self.node.feed.latest()
+        now = time.time()
+
+        # cuadros por segundo
+        if now - self._fps_t >= 1.0:
+            self._fps = (frames - self._fps_frames) / (now - self._fps_t)
+            self._fps_frames, self._fps_t = frames, now
+
+        live = on and jpg is not None and now - t_jpg <= VIDEO_STALE_S
+        self._light('VIDEO', YELLOW if live else (RED if on else TROUGH))
+        if not on:
+            return
+        if not live:
+            err = self.node.feed.error
+            self._photo = None
+            self.cam_label.config(image='', fg=RED,
+                                  text='SIN SEÑAL' + (f'\n\n{err[:80]}' if err else ''))
+            return
+        if frames == self._drawn_frames:
+            return                                   # no hay cuadro nuevo
+        try:
+            img = Image.open(io.BytesIO(jpg))
+            img.load()
+        except Exception:  # noqa: B902
+            return                                   # JPEG cortado: se espera el próximo
+        scale = min(CAM_W / img.width, CAM_H / img.height)
+        img = img.resize((max(1, int(img.width * scale)), max(1, int(img.height * scale))))
+        self._photo = ImageTk.PhotoImage(img)
+        self.cam_label.config(image=self._photo, text='')
+        self._drawn_frames = frames
+        src = 'HTTP' if self.node.cam_view == 'http' else 'ROS'
+        self.cam_info.config(text=f'{src} · {img.width}x{img.height} en pantalla · '
+                                  f'{self._fps:4.1f} fps')
 
     def draw_car(self, us, ticks, rpm):
         c = self.car
@@ -463,7 +759,10 @@ class App:
             else:
                 cm = val * 100.0
                 r = (28 + 140 * clamp(cm, 0, US_MAX_CM) / US_MAX_CM) * s
-                color, txt = distance_color(cm), f'{cm:.0f} cm'
+                if cm >= US_FREE_CM:
+                    color, txt = GREEN, 'LIBRE'
+                else:
+                    color, txt = distance_color(cm), f'{cm:.0f} cm'
             c.create_arc(ox - r, oy - r, ox + r, oy + r, start=ang - 16, extent=32,
                          style='pieslice', fill=color, outline=color, stipple='gray25')
             c.create_arc(ox - r, oy - r, ox + r, oy + r, start=ang - 16, extent=32,
@@ -551,6 +850,7 @@ class App:
             side='left', expand=True, fill='x', padx=2)
         flat_button(f, 'SYNC CON POSICIÓN REAL', self.sync_from_state).pack(fill='x', padx=2)
 
+<<<<<<< Updated upstream
         cam = tk.Frame(f, bg=PANEL2, padx=10, pady=8)
         cam.pack(fill='x', pady=(14, 0))
         top = tk.Frame(cam, bg=PANEL2)
@@ -565,6 +865,14 @@ class App:
         self.cam_scale.bind('<ButtonRelease-1>',
                             lambda e: self.node.set_cam_servo(self.cam_scale.get()))
         tk.Label(cam, text='se envía al soltar', bg=PANEL2, fg=MUTED, font=(SANS, 7)).pack()
+=======
+        cam = tk.Frame(f, bg=PANEL2, padx=10, pady=6)
+        cam.pack(fill='x', pady=(12, 0))
+        self.cam_ctl = AngleControl(cam, 'SERVO CÁMARA', 0, 180, 90, YELLOW,
+                                    on_change=self.cam_changed, bg=PANEL2,
+                                    show_real=False, presets=CAM_PRESETS)
+        self.cam_ctl.frame.pack(fill='x')
+>>>>>>> Stashed changes
         return f
 
     def set_servos(self, on):
@@ -625,6 +933,8 @@ class App:
         self.g_v.set(self.node.v)
         self.g_w.set(self.node.w)
         self.draw_car(us, ticks, rpm)
+        self.sonar.update(self.node.us_history())
+        self.update_video()
 
         if arm:
             for lbl, a in zip(self.joint_real, arm):
@@ -652,6 +962,7 @@ class App:
     def on_close(self):
         self.node.motors_enabled = False
         self.node.stop_motors()
+        self.node.feed.stop()
         self.root.destroy()
 
 

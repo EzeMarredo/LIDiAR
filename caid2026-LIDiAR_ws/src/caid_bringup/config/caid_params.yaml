@@ -20,7 +20,7 @@ manipulation_node:
     grasp_z_offset: 0.0         # perception ya da el centro del cubo
     place_height: 0.05
     max_attempts: 2
-    motion: {timeout: 3.0, fallback_time: 1.5, tolerance_deg: 3.0, settle_time: 0.3}
+    motion: {timeout: 3.0, fallback_time: 1.5, tolerance_deg: 3.0, settle_time: 0.3, resend_period: 0.3}
     verify:
       enabled: true
       window: 1.0
@@ -112,8 +112,10 @@ nav_decision_node:
 camera_node:
   ros__parameters:
     # Con el firmware nuevo el stream va en el puerto 81 y el control en el 80.
-    url: http://172.16.0.65:81/stream
-    control_url: http://172.16.0.65
+    # La IP la asigna la red y puede cambiar: si no conecta, mirar la IP en el
+    # monitor serie de la cámara al arrancar y actualizarla acá.
+    url: http://172.16.0.60:81/stream
+    control_url: http://172.16.0.60
     frame_id: camera_optical_frame     # tiene que existir en el URDF
     # Calibración: reemplazar por la propia (calibrate_camera). Ruta absoluta.
     # Mientras tanto se puede usar la aproximada que trae el paquete:
