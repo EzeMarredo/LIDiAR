@@ -99,7 +99,7 @@ void arm_init(void)
         s_target[i] = s_home[i];
     }
 
-    xTaskCreate(arm_task, "arm", 2048, NULL, 4, NULL);
+    xTaskCreate(arm_task, "arm", 3072, NULL, 4, NULL);   // margen para ESP_LOG
     ESP_LOGI(TAG, "init (servos sueltos hasta el primer comando)");
 }
 

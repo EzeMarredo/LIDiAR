@@ -43,6 +43,7 @@ float safety_filter_linear(float v)
 static void safety_task(void *arg)
 {
     bool timed_out = false;
+    bool us_ok_prev = true;
 
     while (1) {
         // 1) watchdog: si la PC deja de mandar comandos, frenar
@@ -64,8 +65,16 @@ static void safety_task(void *arg)
             ESP_LOGW(TAG, "Obstaculo frontal: freno");
         }
 
-        if (ultrasonic_get_cm(US_FRONT) < 0.0f)
-            ESP_LOGW(TAG, "Ultrasonico frontal sin respuesta");
+        // solo al cambiar de estado: antes se imprimia 20 veces por segundo
+        bool us_ok = ultrasonic_get_cm(US_FRONT) >= 0.0f;
+        if (us_ok != us_ok_prev) {
+            if (us_ok) {
+                ESP_LOGI(TAG, "Ultrasonico frontal OK");
+            } else {
+                ESP_LOGW(TAG, "Ultrasonico frontal sin respuesta");
+            }
+            us_ok_prev = us_ok;
+        }
 
         vTaskDelay(pdMS_TO_TICKS(SAFETY_PERIOD_MS));
     }
@@ -74,6 +83,8 @@ static void safety_task(void *arg)
 void safety_init(void)
 {
     s_last_cmd_ms = now_ms();
-    xTaskCreate(safety_task, "safety", 2048, NULL, 10, NULL);
+    // 4096: con 2048 el ESP_LOG (vprintf) desbordaba la pila -> panic y reinicio
+    // ("A stack overflow in task safety has been detected")
+    xTaskCreate(safety_task, "safety", 4096, NULL, 10, NULL);
     ESP_LOGI(TAG, "init");
 }
