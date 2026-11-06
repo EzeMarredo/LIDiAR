@@ -94,7 +94,10 @@ static void wifi_event_handler(void *arg, esp_event_base_t base, int32_t id, voi
     else if (base == IP_EVENT && id == IP_EVENT_STA_GOT_IP)
     {
         ip_event_got_ip_t *e = (ip_event_got_ip_t *)data;
-        ESP_LOGI(TAG, "IP: " IPSTR, IP2STR(&e->ip_info.ip));
+        wifi_ap_record_t ap;
+        int rssi = esp_wifi_sta_get_ap_info(&ap) == ESP_OK ? ap.rssi : 0;
+        ESP_LOGI(TAG, "IP: " IPSTR "  (RSSI %d dBm, canal %d)", IP2STR(&e->ip_info.ip), rssi,
+                 rssi ? ap.primary : 0);
         xEventGroupSetBits(s_wifi_events, GOT_IP_BIT);
     }
 }
@@ -137,6 +140,13 @@ static void wifi_connect(void)
     wifi_config_t wifi_config = {0};
     strncpy((char *)wifi_config.sta.ssid, WIFI_SSID, sizeof(wifi_config.sta.ssid) - 1);
     strncpy((char *)wifi_config.sta.password, WIFI_PASSWORD, sizeof(wifi_config.sta.password) - 1);
+    // En una red con varios access points del mismo nombre (facultad, sede), el
+    // escaneo por defecto (FAST_SCAN) se conecta al PRIMERO que encuentra, que
+    // puede ser uno lejano. Escaneando todos los canales y ordenando por senal
+    // elige el de mayor RSSI.
+    wifi_config.sta.scan_method = WIFI_ALL_CHANNEL_SCAN;
+    wifi_config.sta.sort_method = WIFI_CONNECT_AP_BY_SIGNAL;
+    wifi_config.sta.threshold.authmode = WIFI_AUTH_WPA2_PSK;
 
     ESP_ERROR_CHECK(esp_wifi_set_mode(WIFI_MODE_STA));
     ESP_ERROR_CHECK(esp_wifi_set_config(WIFI_IF_STA, &wifi_config));
@@ -385,6 +395,8 @@ static esp_err_t status_handler(httpd_req_t *req)
     sensor_t *s = esp_camera_sensor_get();
     camera_status_t *st = &s->status;
     char json[640];
+    wifi_ap_record_t ap;
+    int rssi = esp_wifi_sta_get_ap_info(&ap) == ESP_OK ? ap.rssi : 0;
     // ganancias de balance en los registros (-1 si el sensor no es OV3660/OV5640)
     int wb_manual = -1, wb_r = -1, wb_g = -1, wb_b = -1;
     if (wb_regs_ok(s))
@@ -400,13 +412,13 @@ static esp_err_t status_handler(httpd_req_t *req)
                      "\"ae_level\":%d,\"aec_value\":%u,\"agc\":%u,\"agc_gain\":%u,"
                      "\"gainceiling\":%u,\"hmirror\":%u,\"vflip\":%u,\"lenc\":%u,"
                      "\"bpc\":%u,\"wpc\":%u,\"raw_gma\":%u,\"dcw\":%u,"
-                     "\"wb_manual\":%d,\"wb_r\":%d,\"wb_g\":%d,\"wb_b\":%d}",
+                     "\"wb_manual\":%d,\"wb_r\":%d,\"wb_g\":%d,\"wb_b\":%d,\"rssi\":%d}",
                      st->quality, st->brightness, st->contrast, st->saturation,
                      st->awb, st->awb_gain, st->wb_mode, st->aec, st->aec2,
                      st->ae_level, st->aec_value, st->agc, st->agc_gain,
                      st->gainceiling, st->hmirror, st->vflip, st->lenc,
                      st->bpc, st->wpc, st->raw_gma, st->dcw,
-                     wb_manual, wb_r, wb_g, wb_b);
+                     wb_manual, wb_r, wb_g, wb_b, rssi);
     httpd_resp_set_type(req, "application/json");
     httpd_resp_set_hdr(req, "Access-Control-Allow-Origin", "*");
     return httpd_resp_send(req, json, n);
