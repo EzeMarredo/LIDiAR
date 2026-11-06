@@ -38,7 +38,10 @@
   <group if="$(var agent)">
     <node pkg="micro_ros_agent" exec="micro_ros_agent" name="micro_ros_agent"
           args="udp4 --port 8888" output="screen" unless="$(var agent_docker)"/>
-    <executable cmd="docker run --rm --net=host microros/micro-ros-agent:jazzy udp4 --port 8888"
+    <!-- ipc=host: Fast DDS ve al contenedor y a la PC como la misma máquina y
+         usa memoria compartida (/dev/shm); sin compartir el IPC los nodos se
+         descubren pero no llegan los datos -->
+    <executable cmd="docker run --rm --net=host --ipc=host microros/micro-ros-agent:jazzy udp4 --port 8888"
                 output="screen" if="$(var agent_docker)"/>
   </group>
 
