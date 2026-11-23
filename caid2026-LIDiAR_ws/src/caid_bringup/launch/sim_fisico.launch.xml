@@ -1,0 +1,39 @@
+<!--
+  Navegación contra un robot simulado CON FÍSICA (sin ESP32):
+    sim_robot   motores que no hacen exactamente lo pedido, skid-steer que patina,
+                IMU con sesgo, ultrasónicos con cono, ruido y retardo
+  Sin cámara: explora todo (EXPLORED_ALL) y con RETURN vuelve al inicio.
+  A diferencia de sim.launch.xml (que mueve al robot de celda en celda), acá se
+  prueban de verdad el giro por IMU, el centrado y la odometría sin encoders.
+
+    ros2 launch caid_bringup sim_fisico.launch.xml
+  y en otra terminal el comando para explorar (está en el docstring de sim_robot.py).
+
+  En RViz: la flecha roja es dónde está el robot de verdad; el modelo, dónde cree
+  navigation_node que está. Variar el robot: sim_robot speed_gain:=0.7 drift:=0.4 ...
+-->
+<launch>
+  <arg name="speed_gain"   default="0.85"/>  <!-- velocidad real / pedida -->
+  <arg name="turn_gain"    default="0.70"/>  <!-- giro real / pedido (patinamiento) -->
+  <arg name="drift"        default="0.10"/>  <!-- un lado empuja más: rad/s por m/s -->
+  <arg name="imu"          default="true"/>
+  <let name="params" value="$(find-pkg-share caid_bringup)/config/caid_params.yaml"/>
+  <let name="model"  value="$(find-pkg-share caid_description)/urdf/armadillo.urdf.xacro"/>
+
+  <node pkg="robot_state_publisher" exec="robot_state_publisher">
+    <param name="robot_description" value="$(command 'xacro $(var model)')" type="str"/>
+  </node>
+  <node pkg="joint_state_publisher" exec="joint_state_publisher"/>
+
+  <node pkg="caid_navigation" exec="navigation_node" output="screen">
+    <param from="$(var params)"/>
+  </node>
+
+  <node pkg="caid_navigation" exec="sim_robot" output="screen">
+    <param name="speed_gain" value="$(var speed_gain)"/>
+    <param name="turn_gain"  value="$(var turn_gain)"/>
+    <param name="drift"      value="$(var drift)"/>
+    <param name="imu"        value="$(var imu)"/>
+  </node>
+  <node pkg="rviz2" exec="rviz2" args="-d $(find-pkg-share caid_bringup)/rviz/sim_fisico.rviz"/>
+</launch>

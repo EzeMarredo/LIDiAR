@@ -1,0 +1,220 @@
+"""
+Física simplificada del Armadillo en un laberinto de grilla (sin ROS).
+
+La usan el nodo sim_robot (para ver la navegación en RViz sin el robot) y los
+tests de navegación en lazo cerrado. Modela lo que hace difícil la navegación real:
+
+  - Motores: la velocidad real no es la pedida (sin encoders no se mide), tarda en
+    llegar (inercia) y el skid-steer gira menos de lo que se le pide (patina).
+    Además un lado empuja un poco más que el otro: si nadie corrige, el robot se tuerce.
+  - IMU: el sesgo del giróscopo cambia de a poco (temperatura). El firmware lo
+    reestima cada vez que el robot está quieto (como imu_filter.c) y no integra
+    quieto; en movimiento integra con el sesgo que le quedó. 50 Hz, con retardo.
+  - Ultrasónicos HC-SR04: cono de ±8°, sin eco si la pared está muy oblicua
+    (reflexión especular), mediana de 3, ruido, 10 Hz y retardo.
+
+Coordenadas: x, y en metros; centro de la celda (i, j) = (i * cell, j * cell).
+yaw = 0 apunta a +x, positivo antihorario. Rumbo 0 del laberinto = +y (yaw = 90°).
+Medidas por defecto: grilla de 40 cm con paredes de 2 cm (38 cm de pasillo libre)
+y ultrasónicos laterales separados 20 cm, como en caid_params.yaml.
+"""
+
+from collections import deque
+import math
+import random
+
+STEP = ((0, 1), (1, 0), (0, -1), (-1, 0))       # rumbo 0..3 -> paso (como navigation_node)
+
+# Laberinto de prueba (rumbo 0 = +y; la celda (0, 0) es la zona de inicio, afuera).
+# Tiene un lazo por arriba: la regla de "seguir la pared" no lo recorre entero.
+DEFAULT_MAZE = [
+    ((0, 0), (0, 1)), ((0, 1), (0, 2)), ((0, 2), (0, 3)),
+    ((-1, 3), (0, 3)), ((0, 3), (1, 3)), ((1, 3), (2, 3)), ((-2, 3), (-1, 3)),
+    ((-1, 3), (-1, 2)), ((-2, 2), (-1, 2)), ((-2, 2), (-2, 1)),
+    ((2, 3), (2, 2)), ((2, 2), (2, 1)),
+    ((1, 3), (1, 4)), ((0, 4), (1, 4)), ((1, 4), (1, 5)), ((1, 5), (2, 5)), ((2, 5), (2, 4)),
+    ((-2, 3), (-2, 4)), ((-2, 4), (-2, 5)), ((-2, 5), (-1, 5)), ((-1, 5), (0, 5)),
+    ((0, 5), (0, 4)),
+]
+
+
+class Maze:
+    """Laberinto de celdas con pasos abiertos entre celdas vecinas."""
+
+    def __init__(self, passages, cell=0.40, start=(0, 0), wall=0.02):
+        self.cell = cell
+        self.wall = wall                        # espesor de pared [m]
+        self.start = start
+        self.open = {frozenset(p) for p in passages}
+        self.cells = set()
+        for a, b in passages:
+            self.cells.update((a, b))
+        self.walls = self._build_walls()
+
+    def is_open(self, a, b):
+        return frozenset((a, b)) in self.open
+
+    def _build_walls(self):
+        """Caras de pared ((x1, y1), (x2, y2)) en los bordes de celda cerrados."""
+        c, segs = self.cell, set()
+        h = self.wall / 2.0                     # cada pared se ve desde su cara, no del eje
+        for cell in self.cells:
+            if cell == self.start:                 # el inicio está afuera: sin paredes
+                continue
+            cx, cy = cell[0] * c, cell[1] * c
+            for dx, dy in STEP:
+                n = (cell[0] + dx, cell[1] + dy)
+                if self.is_open(cell, n):
+                    continue
+                if dx == 0:
+                    y = round(cy + dy * (c / 2.0 - h), 6)
+                    seg = ((round(cx - c / 2, 6), y), (round(cx + c / 2, 6), y))
+                else:
+                    x = round(cx + dx * (c / 2.0 - h), 6)
+                    seg = ((x, round(cy - c / 2, 6)), (x, round(cy + c / 2, 6)))
+                segs.add(seg)
+        return sorted(segs)
+
+
+def ray_hit(px, py, ang, seg, max_range):
+    """Distancia del rayo (px, py, ang) al segmento, o None. También el coseno de incidencia."""
+    (x1, y1), (x2, y2) = seg
+    dx, dy = math.cos(ang), math.sin(ang)
+    ex, ey = x2 - x1, y2 - y1
+    den = dx * ey - dy * ex
+    if abs(den) < 1e-12:
+        return None
+    t = ((x1 - px) * ey - (y1 - py) * ex) / den
+    u = ((x1 - px) * dy - (y1 - py) * dx) / den
+    if t <= 0.0 or t > max_range or u < 0.0 or u > 1.0:
+        return None
+    # coseno entre el rayo y la normal de la pared
+    seg_len = math.hypot(ex, ey)
+    cos_inc = abs(dx * (-ey) + dy * ex) / seg_len
+    return t, cos_inc
+
+
+class Robot:
+    """Estado y parámetros físicos del robot simulado."""
+
+    def __init__(self, maze, seed=0, speed_gain=0.85, turn_gain=0.70, drift=0.10,
+                 imu_bias_dps=0.3, imu_noise_dps=0.2, imu_latency=0.03,
+                 us_latency=0.05, us_noise=0.003, imu=True):
+        self.maze = maze
+        self.rnd = random.Random(seed)
+        self.x, self.y = maze.start[0] * maze.cell, maze.start[1] * maze.cell
+        self.yaw = math.pi / 2.0 + math.radians(self.rnd.uniform(-2.0, 2.0))
+        self.v = self.w = 0.0                   # velocidades reales
+        self.cmd = (0.0, 0.0)
+        self.t = 0.0
+
+        self.speed_gain, self.turn_gain, self.drift = speed_gain, turn_gain, drift
+        self.tau_v, self.tau_w = 0.15, 0.10
+        self.length, self.width = 0.20, 0.20    # huella del chasis [m] (medir el real)
+
+        # sensores (en el marco del robot: x adelante, y a la izquierda)
+        self.us_pose = ((0.10, 0.0, 0.0), (0.0, 0.10, math.pi / 2), (0.0, -0.10, -math.pi / 2))
+        self.us_cone = math.radians(8.0)
+        self.us_max_oblique = math.cos(math.radians(30.0))   # más oblicuo que esto: no vuelve
+        self.us_noise, self.us_latency = us_noise, us_latency
+        self.us_hist = [deque(maxlen=3) for _ in range(3)]
+        self.us_queue = deque()                 # (t_entrega, lecturas)
+        self._next_us = 0.0
+
+        self.imu = imu
+        # error de la calibración inicial y deriva lenta (caminata aleatoria)
+        self.imu_bias = math.radians(imu_bias_dps) * self.rnd.choice((-1.0, 1.0))
+        self.imu_bias_est = 0.0
+        self.imu_bias_walk = math.radians(0.02)  # rad/s por raíz de segundo
+        self.imu_noise = math.radians(imu_noise_dps)
+        self.imu_latency = imu_latency
+        self.imu_yaw = 0.0                      # lo que integra el firmware
+        self._t_motion = -10.0
+        self.imu_queue = deque()
+        self._next_imu = 0.0
+        self.collided = False
+
+    # ---------- dinámica ----------
+    def step(self, dt):
+        v_cmd, w_cmd = self.cmd
+        v_target = v_cmd * self.speed_gain if abs(v_cmd) > 0.02 else 0.0
+        w_target = w_cmd * self.turn_gain if abs(w_cmd) > 0.15 else 0.0
+        self.v += (v_target - self.v) * min(1.0, dt / self.tau_v)
+        self.w += (w_target - self.w) * min(1.0, dt / self.tau_w)
+        w_real = self.w + self.drift * self.v + self.rnd.gauss(0.0, 0.02)
+        self.yaw += w_real * dt
+        self.x += self.v * math.cos(self.yaw) * dt
+        self.y += self.v * math.sin(self.yaw) * dt
+        self.t += dt
+
+        self.imu_bias += self.imu_bias_walk * math.sqrt(dt) * self.rnd.gauss(0.0, 1.0)
+        gz = w_real + self.imu_bias + self.rnd.gauss(0.0, self.imu_noise)
+        if abs(v_cmd) > 1e-3 or abs(w_cmd) > 1e-3:
+            self._t_motion = self.t
+        r = gz - self.imu_bias_est
+        if self.t - self._t_motion > 0.3 and abs(r) < 0.035:   # quieto (igual que imu_filter.c)
+            self.imu_bias_est += r * dt / 0.5
+        else:
+            self.imu_yaw += r * dt
+        if self._collides():
+            self.collided = True
+
+    def _footprint(self):
+        c, s = math.cos(self.yaw), math.sin(self.yaw)
+        hl, hw = self.length / 2.0, self.width / 2.0
+        return [(self.x + c * ax - s * ay, self.y + s * ax + c * ay)
+                for ax, ay in ((hl, hw), (hl, -hw), (-hl, -hw), (-hl, hw))]
+
+    def _collides(self):
+        pts = self._footprint()
+        edges = list(zip(pts, pts[1:] + pts[:1]))
+        for seg in self.maze.walls:
+            for a, b in edges:
+                if _segments_cross(a, b, seg[0], seg[1]):
+                    return True
+        return False
+
+    # ---------- sensores ----------
+    def _range(self, k):
+        ox, oy, oa = self.us_pose[k]
+        c, s = math.cos(self.yaw), math.sin(self.yaw)
+        px, py = self.x + c * ox - s * oy, self.y + s * ox + c * oy
+        best = None
+        for da in (-self.us_cone, 0.0, self.us_cone):
+            for seg in self.maze.walls:
+                hit = ray_hit(px, py, self.yaw + oa + da, seg, 3.0)
+                if hit and hit[1] >= self.us_max_oblique and (best is None or hit[0] < best):
+                    best = hit[0]
+        if best is None:
+            return 3.0                          # sin eco en 60 ms: el firmware manda 300 cm
+        return max(0.02, best + self.rnd.gauss(0.0, self.us_noise))
+
+    def poll(self):
+        """Lecturas que llegan a la PC en este instante: (ultrasonicos | None, imu | None)."""
+        if self.t >= self._next_us:
+            self._next_us += 0.1
+            for k in range(3):
+                self.us_hist[k].append(self._range(k))
+            reading = [sorted(h)[len(h) // 2] for h in self.us_hist]
+            self.us_queue.append((self.t + self.us_latency, reading))
+        if self.imu and self.t >= self._next_imu:
+            self._next_imu += 0.02
+            self.imu_queue.append((self.t + self.imu_latency, [self.imu_yaw, self.w, 2.0]))
+        us = imu = None
+        while self.us_queue and self.us_queue[0][0] <= self.t:
+            us = self.us_queue.popleft()[1]
+        while self.imu_queue and self.imu_queue[0][0] <= self.t:
+            imu = self.imu_queue.popleft()[1]
+        return us, imu
+
+    def cell(self):
+        c = self.maze.cell
+        return (round(self.x / c), round(self.y / c))
+
+
+def _segments_cross(p1, p2, q1, q2):
+    def orient(a, b, c):
+        return (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0])
+    d1, d2 = orient(q1, q2, p1), orient(q1, q2, p2)
+    d3, d4 = orient(p1, p2, q1), orient(p1, p2, q2)
+    return (d1 * d2 < 0) and (d3 * d4 < 0)

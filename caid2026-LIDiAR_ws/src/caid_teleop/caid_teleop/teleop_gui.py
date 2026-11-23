@@ -2,7 +2,7 @@
 """Panel de control del Armadillo (CAID 2026), estilo telemetría de F1.
 
 Motores (cmd_vel), brazo (arm/command, arm/enable), servo de la ESP32-CAM (HTTP),
-video en vivo de la cámara y lectura de ultrasónicos y encoders, todo en una ventana.
+video en vivo de la cámara y lectura de ultrasónicos e IMU (yaw), todo en una ventana.
 
 NO usar junto con caid_navigation: los dos publicarían en /cmd_vel.
 
@@ -211,6 +211,7 @@ class TeleopNode(Node):
         self.create_subscription(Float32MultiArray, '/ultrasonic', self._on_us, qos)
         self.create_subscription(Int32MultiArray, '/wheel_ticks', self._on_ticks, qos)
         self.create_subscription(Float32MultiArray, '/wheel_rpm', self._on_rpm, qos)
+        self.create_subscription(Float32MultiArray, '/imu/yaw', self._on_imu, qos)
         self.create_subscription(Float32MultiArray, '/arm/state', self._on_arm, qos)
 
         self.feed = CameraFeed(self, self.cam_view, self.cam_stream)
@@ -220,6 +221,7 @@ class TeleopNode(Node):
         self.us_hist = deque(maxlen=300)          # (t, [front, left, right]) de los últimos ~30 s
         self.ticks = None
         self.rpm = None
+        self.imu = None                           # (yaw rad, giro rad/s, estado 0/1/2)
         self.arm_state = None
         self.last_rx = 0.0
 
@@ -240,6 +242,16 @@ class TeleopNode(Node):
         with self.lock:
             self.ticks = list(msg.data)
             self.last_rx = time.time()
+
+    def _on_imu(self, msg):
+        if len(msg.data) >= 3:
+            with self.lock:
+                self.imu = (msg.data[0], msg.data[1], int(round(msg.data[2])))
+                self.last_rx = time.time()
+
+    def imu_snapshot(self):
+        with self.lock:
+            return self.imu
 
     def _on_rpm(self, msg):
         with self.lock:
@@ -767,9 +779,13 @@ class App:
 
         strip = tk.Frame(f, bg=PANEL)
         strip.pack(side='bottom', fill='x', pady=(6, 0))
-        tk.Label(strip, text='ENCODERS', bg=PANEL, fg=MUTED,
+        tk.Label(strip, text='IMU', bg=PANEL, fg=MUTED,
                  font=(SANS, 8, 'bold')).pack(side='left', padx=(0, 10))
-        flat_button(strip, 'RESET TICKS', self.zero_ticks).pack(side='right')
+        self.imu_label = tk.Label(strip, text='sin datos de /imu/yaw', bg=PANEL, fg=MUTED,
+                                  font=(MONO, 11, 'bold'), anchor='w')
+        self.imu_label.pack(side='left', fill='x', expand=True)
+        flat_button(strip, 'YAW = 0', self.zero_yaw).pack(side='right')
+        self.yaw_offset = 0.0
 
         self.sonar = SonarStrip(f)
         self.sonar.frame.pack(side='bottom', fill='x', pady=(8, 0))
@@ -936,6 +952,23 @@ class App:
                          style='arc', outline=ORANGE, width=max(3, int(5 * s)))
         c.create_oval(cx - 5, cy - 5, cx + 5, cy + 5, fill=FG, outline='')
 
+    def zero_yaw(self):
+        imu = self.node.imu_snapshot()
+        if imu:
+            self.yaw_offset = imu[0]
+            self.log('Yaw en cero: girá el robot y mirá cuánto marca')
+
+    def update_imu(self):
+        imu = self.node.imu_snapshot()
+        if imu is None:
+            return
+        yaw, rate, st = imu
+        names = {0: ('SIN IMU', RED), 1: ('CALIBRANDO: no mover', YELLOW), 2: ('OK', GREEN)}
+        txt, col = names.get(st, ('?', MUTED))
+        self.imu_label.config(
+            text=f'yaw {math.degrees(yaw - self.yaw_offset):+7.1f}°   '
+                 f'giro {math.degrees(rate):+6.1f} °/s   {txt}', fg=col)
+
     def zero_ticks(self):
         _, ticks, _, _, _ = self.node.snapshot()
         if ticks:
@@ -1040,6 +1073,7 @@ class App:
         self.g_v.set(self.node.v)
         self.g_w.set(self.node.w)
         self.draw_car(us, ticks, rpm)
+        self.update_imu()
         self.sonar.update(self.node.us_history())
         self.update_video()
 
