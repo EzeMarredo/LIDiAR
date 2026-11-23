@@ -16,11 +16,10 @@
 #include <geometry_msgs/msg/twist.h>
 #include <std_msgs/msg/bool.h>
 #include <std_msgs/msg/float32_multi_array.h>
-#include <std_msgs/msg/int32_multi_array.h>
 
 #include "config.h"
 #include "motor_driver.h"
-#include "encoder.h"
+#include "imu.h"
 #include "ultrasonic.h"
 #include "arm.h"
 #include "safety.h"
@@ -72,23 +71,20 @@ static rcl_subscription_t sub_cmd_vel;
 static rcl_subscription_t sub_arm;
 static rcl_subscription_t sub_arm_enable;
 static rcl_publisher_t    pub_ultra;
-static rcl_publisher_t    pub_rpm;
 static rcl_publisher_t    pub_arm_state;
-static rcl_publisher_t    pub_ticks;
+static rcl_publisher_t    pub_imu;
 
 static geometry_msgs__msg__Twist        msg_cmd_vel;     // m/s, rad/s
 static std_msgs__msg__Float32MultiArray msg_arm;         // [base, hombro, codo, pinza] grados
 static std_msgs__msg__Bool              msg_arm_enable;  // false = servos sueltos
 static std_msgs__msg__Float32MultiArray msg_arm_state;   // [base, hombro, codo, pinza] grados actuales
 static std_msgs__msg__Float32MultiArray msg_ultra;       // [front, left, right] m (-1 = sin respuesta)
-static std_msgs__msg__Float32MultiArray msg_rpm;         // [FL, FR, RL, RR] rpm
-static std_msgs__msg__Int32MultiArray   msg_ticks;       // [FL, FR, RL, RR] pulsos acumulados
+static std_msgs__msg__Float32MultiArray msg_imu;         // [yaw rad, giro rad/s, estado 0/1/2]
 
 static float   arm_buf[4];
 static float   arm_state_buf[4];
 static float   ultra_buf[3];
-static float   rpm_buf[ENC_COUNT];
-static int32_t ticks_buf[ENC_COUNT];
+static float   imu_buf[3];
 
 static inline float cm_to_m(float cm)
 {
@@ -105,6 +101,7 @@ static void cmd_vel_cb(const void *in)
 {
     const geometry_msgs__msg__Twist *m = in;
     safety_feed_watchdog();
+    imu_notify_cmd(m->linear.x, m->angular.z);
     motors_set_twist(safety_filter_linear(m->linear.x), m->angular.z);
 }
 
@@ -125,7 +122,13 @@ static void arm_enable_cb(const void *in)
     arm_enable(m->data);
 }
 
-// 10 Hz: ultrasonicos y ticks (navegacion los necesita). 5 Hz: rpm y estado del brazo.
+// Timer de 20 ms. 50 Hz: IMU (el giro de 90° se controla con esto: cuanto mas
+// viejo llega el yaw, mas se pasa el robot). 10 Hz: ultrasonicos (un disparo cada
+// 60 ms, no tiene sentido mas). 5 Hz: estado del brazo.
+#define TIMER_PERIOD_MS  20
+#define ULTRA_EVERY      5
+#define ARM_EVERY        10
+
 static void timer_cb(rcl_timer_t *t, int64_t last)
 {
     (void)last;
@@ -133,18 +136,18 @@ static void timer_cb(rcl_timer_t *t, int64_t last)
     static uint32_t n = 0;
     n++;
 
-    ultra_buf[0] = cm_to_m(ultrasonic_get_cm(US_FRONT));
-    ultra_buf[1] = cm_to_m(ultrasonic_get_cm(US_LEFT));
-    ultra_buf[2] = cm_to_m(ultrasonic_get_cm(US_RIGHT));
-    rcl_publish(&pub_ultra, &msg_ultra, NULL);
+    imu_status_t st;
+    imu_get(&imu_buf[0], &imu_buf[1], &st);
+    imu_buf[2] = (float)st;
+    rcl_publish(&pub_imu, &msg_imu, NULL);
 
-    encoder_get_all_ticks(ticks_buf);
-    rcl_publish(&pub_ticks, &msg_ticks, NULL);
-
-    if (n % 2 == 0) {
-        for (int i = 0; i < ENC_COUNT; i++) rpm_buf[i] = encoder_get_rpm((enc_id_t)i);
-        rcl_publish(&pub_rpm, &msg_rpm, NULL);
-    } else {
+    if (n % ULTRA_EVERY == 0) {
+        ultra_buf[0] = cm_to_m(ultrasonic_get_cm(US_FRONT));
+        ultra_buf[1] = cm_to_m(ultrasonic_get_cm(US_LEFT));
+        ultra_buf[2] = cm_to_m(ultrasonic_get_cm(US_RIGHT));
+        rcl_publish(&pub_ultra, &msg_ultra, NULL);
+    }
+    if (n % ARM_EVERY == 0) {
         arm_get_state(arm_state_buf);
         rcl_publish(&pub_arm_state, &msg_arm_state, NULL);
     }
@@ -180,9 +183,8 @@ static bool create_entities(void)
     sub_arm       = rcl_get_zero_initialized_subscription();
     sub_arm_enable = rcl_get_zero_initialized_subscription();
     pub_ultra     = rcl_get_zero_initialized_publisher();
-    pub_rpm       = rcl_get_zero_initialized_publisher();
     pub_arm_state = rcl_get_zero_initialized_publisher();
-    pub_ticks     = rcl_get_zero_initialized_publisher();
+    pub_imu       = rcl_get_zero_initialized_publisher();
 
     RCCHECK_RET(rclc_support_init_with_options(&support, 0, NULL, &init_opts, &alloc));
     support_ok = true;
@@ -201,22 +203,18 @@ static bool create_entities(void)
     // Salidas (best effort)
     RCCHECK_RET(rclc_publisher_init_best_effort(&pub_ultra, &node,
         ROSIDL_GET_MSG_TYPE_SUPPORT(std_msgs, msg, Float32MultiArray), "ultrasonic"));
-    RCCHECK_RET(rclc_publisher_init_best_effort(&pub_rpm, &node,
-        ROSIDL_GET_MSG_TYPE_SUPPORT(std_msgs, msg, Float32MultiArray), "wheel_rpm"));
-    RCCHECK_RET(rclc_publisher_init_best_effort(&pub_ticks, &node,
-        ROSIDL_GET_MSG_TYPE_SUPPORT(std_msgs, msg, Int32MultiArray), "wheel_ticks"));
+    RCCHECK_RET(rclc_publisher_init_best_effort(&pub_imu, &node,
+        ROSIDL_GET_MSG_TYPE_SUPPORT(std_msgs, msg, Float32MultiArray), "imu/yaw"));
     RCCHECK_RET(rclc_publisher_init_best_effort(&pub_arm_state, &node,
         ROSIDL_GET_MSG_TYPE_SUPPORT(std_msgs, msg, Float32MultiArray), "arm/state"));
 
     set_array(&msg_arm,       arm_buf,       4,         0);
     set_array(&msg_arm_state, arm_state_buf, 4,         4);
     set_array(&msg_ultra,     ultra_buf,     3,         3);
-    set_array(&msg_rpm,       rpm_buf,       ENC_COUNT, ENC_COUNT);
-    msg_ticks.data.data     = ticks_buf;
-    msg_ticks.data.capacity = ENC_COUNT;
-    msg_ticks.data.size     = ENC_COUNT;
+    set_array(&msg_imu,       imu_buf,       3,         3);
 
-    RCCHECK_RET(rclc_timer_init_default2(&timer, &support, RCL_MS_TO_NS(100), timer_cb, true));
+    RCCHECK_RET(rclc_timer_init_default2(&timer, &support, RCL_MS_TO_NS(TIMER_PERIOD_MS),
+                                         timer_cb, true));
 
     RCCHECK_RET(rclc_executor_init(&exec, &support.context, 4, &alloc));
     RCCHECK_RET(rclc_executor_add_subscription(&exec, &sub_cmd_vel, &msg_cmd_vel,
@@ -237,8 +235,7 @@ static void destroy_entities(void)
     (void)rmw_uros_set_context_entity_destroy_session_timeout(ctx, 0);
 
     (void)rcl_publisher_fini(&pub_ultra, &node);
-    (void)rcl_publisher_fini(&pub_rpm, &node);
-    (void)rcl_publisher_fini(&pub_ticks, &node);
+    (void)rcl_publisher_fini(&pub_imu, &node);
     (void)rcl_publisher_fini(&pub_arm_state, &node);
     (void)rcl_subscription_fini(&sub_cmd_vel, &node);
     (void)rcl_subscription_fini(&sub_arm, &node);
@@ -361,11 +358,11 @@ void app_main(void)
 {
     ESP_LOGI(TAG, "CAID 2026 LIDiAR - esp32_main");
 
-    // Servicio de ISR compartido por encoders y ultrasonicos (instalar una sola vez)
+    // Servicio de ISR de los ultrasonicos (instalar una sola vez)
     ESP_ERROR_CHECK(gpio_install_isr_service(0));
 
     motors_init();
-    encoders_init();
+    imu_init();      // empieza calibrando el sesgo: el robot tiene que estar quieto ~1 s
     ultrasonics_start();
     arm_init();      // servos sueltos hasta el primer /arm/command
     safety_init();   // prioridad 10, independiente de micro-ROS
