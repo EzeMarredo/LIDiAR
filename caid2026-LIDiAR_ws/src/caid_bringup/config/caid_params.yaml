@@ -51,12 +51,12 @@ perception_node:
     cube.max_aspect: 2.0
     cube.cube_size: 0.02
     cube.metric_tol: 0.6
-    cube.platform_height: 0.10       # columnas de 10 cm (reglamento final); -1 = sin filtro
+    cube.platform_height: -1.0       # columnas de 10 cm (reglamento final); -1 = sin filtro
     arrow.min_area_px: 120
-    arrow.min_solidity: 0.40         # flecha "lejos" (L = 100): ideal 0.48
+    arrow.min_solidity: 0.40
     arrow.max_solidity: 0.92
-    arrow.min_body_px: 6.0           # cuerpo de 10 mm en >= 6 px: alcance ~1 m
-    arrow.min_wing_ratio: 1.5        # alas/cuerpo: ~6.4 la oficial, ~2.5-3 puntas angostas
+    arrow.min_body_px: 6.0
+    arrow.min_wing_ratio: 1.5
     arrow.max_wing_ratio: 9.0
     arrow.max_apex_offset: 0.35
     # Geometría del anexo del reglamento (mm). Si las flechas impresas difieren,
@@ -70,7 +70,7 @@ perception_node:
     # exige mayoría también en el largo.
     arrow.use_length_class: false
     tracker.window: 5                # n
-    tracker.min_hits: 3              # k: una flecha se confirma con 3 de 5 cuadros
+    tracker.min_hits: 3
     tracker.gate_px: 60.0
     deposit.enabled: true
     deposit.min_area_px: 4000
