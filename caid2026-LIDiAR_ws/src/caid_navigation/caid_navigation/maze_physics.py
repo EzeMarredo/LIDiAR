@@ -7,9 +7,12 @@ tests de navegación en lazo cerrado. Modela lo que hace difícil la navegación
   - Motores: la velocidad real no es la pedida (sin encoders no se mide), tarda en
     llegar (inercia) y el skid-steer gira menos de lo que se le pide (patina).
     Además un lado empuja un poco más que el otro: si nadie corrige, el robot se tuerce.
-  - IMU: el sesgo del giróscopo cambia de a poco (temperatura). El firmware lo
-    reestima cada vez que el robot está quieto (como imu_filter.c) y no integra
-    quieto; en movimiento integra con el sesgo que le quedó. 50 Hz, con retardo.
+  - IMU: como el firmware de esp32_main (imu.c). El sesgo real del giróscopo
+    cambia de a poco (temperatura). El firmware lo reestima cada vez que el
+    robot está quieto (sin comandos hace 0,3 s y casi sin giro) y no integra
+    quieto; en movimiento integra con el sesgo que le quedó, salvo giros
+    menores a la banda muerta de 0,3 °/s. Rumbo envuelto en ±180° a 20 Hz, con
+    retardo. imu_zupt=False: sin reestimar (como estaba el firmware antes).
   - Ultrasónicos HC-SR04: cono de ±8°, sin eco si la pared está muy oblicua
     (reflexión especular), mediana de 3, ruido, 10 Hz y retardo.
 
@@ -58,6 +61,17 @@ MAZE_8X8 = [
     ((3, 6), (4, 6)), ((3, 8), (4, 8)), ((4, 1), (4, 2)), ((4, 2), (4, 3)), ((4, 4), (4, 5)),
     ((4, 5), (4, 6)), ((4, 6), (4, 7)), ((4, 7), (4, 8)),
 ]
+
+
+def imu_msg(yaw, rate):
+    """sensor_msgs/Imu como el del firmware: solo rumbo (z, w) y giro en z."""
+    from sensor_msgs.msg import Imu
+    m = Imu()
+    m.orientation.z = math.sin(yaw / 2.0)
+    m.orientation.w = math.cos(yaw / 2.0)
+    m.angular_velocity.z = rate
+    return m
+
 
 MAZES = {'default': DEFAULT_MAZE, '8x8': MAZE_8X8}
 
@@ -123,7 +137,7 @@ class Robot:
 
     def __init__(self, maze, seed=0, speed_gain=0.85, turn_gain=0.70, drift=0.10,
                  imu_bias_dps=0.3, imu_noise_dps=0.2, imu_latency=0.03,
-                 us_latency=0.05, us_noise=0.003, imu=True):
+                 us_latency=0.05, us_noise=0.003, imu=True, imu_zupt=True):
         self.maze = maze
         self.rnd = random.Random(seed)
         self.x, self.y = maze.start[0] * maze.cell, maze.start[1] * maze.cell
@@ -146,6 +160,10 @@ class Robot:
         self._next_us = 0.0
 
         self.imu = imu
+        self.imu_zupt = imu_zupt
+        self.imu_period = 0.05                  # el firmware publica /imu a 20 Hz
+        self.imu_deadband = math.radians(0.3)
+        self.imu_gz = 0.0                       # último giro medido (sin sesgo calibrado)
         # error de la calibración inicial y deriva lenta (caminata aleatoria)
         self.imu_bias = math.radians(imu_bias_dps) * self.rnd.choice((-1.0, 1.0))
         self.imu_bias_est = 0.0
@@ -176,9 +194,10 @@ class Robot:
         if abs(v_cmd) > 1e-3 or abs(w_cmd) > 1e-3:
             self._t_motion = self.t
         r = gz - self.imu_bias_est
-        if self.t - self._t_motion > 0.3 and abs(r) < 0.035:   # quieto (igual que imu_filter.c)
-            self.imu_bias_est += r * dt / 0.5
-        else:
+        self.imu_gz = r
+        if self.imu_zupt and self.t - self._t_motion > 0.3 and abs(r) < 0.035:
+            self.imu_bias_est += r * dt / 0.5   # quieto: lo que mide es sesgo
+        elif abs(r) >= self.imu_deadband:
             self.imu_yaw += r * dt
         if self._collides():
             self.collided = True
@@ -214,7 +233,11 @@ class Robot:
         return max(0.02, best + self.rnd.gauss(0.0, self.us_noise))
 
     def poll(self):
-        """Lecturas que llegan a la PC en este instante: (ultrasonicos | None, imu | None)."""
+        """
+        Lecturas que llegan a la PC en este instante: (ultrasónicos | None, imu | None).
+
+        imu = (yaw envuelto en ±π, giro rad/s), lo que lleva el sensor_msgs/Imu.
+        """
         if self.t >= self._next_us:
             self._next_us += 0.1
             for k in range(3):
@@ -222,8 +245,9 @@ class Robot:
             reading = [sorted(h)[len(h) // 2] for h in self.us_hist]
             self.us_queue.append((self.t + self.us_latency, reading))
         if self.imu and self.t >= self._next_imu:
-            self._next_imu += 0.02
-            self.imu_queue.append((self.t + self.imu_latency, [self.imu_yaw, self.w, 2.0]))
+            self._next_imu += self.imu_period
+            yaw = math.atan2(math.sin(self.imu_yaw), math.cos(self.imu_yaw))   # ±180°
+            self.imu_queue.append((self.t + self.imu_latency, (yaw, self.imu_gz)))
         us = imu = None
         while self.us_queue and self.us_queue[0][0] <= self.t:
             us = self.us_queue.popleft()[1]

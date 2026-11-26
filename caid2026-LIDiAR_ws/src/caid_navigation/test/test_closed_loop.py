@@ -21,7 +21,8 @@ import pytest
 rclpy = pytest.importorskip('rclpy')
 msgs = pytest.importorskip('caid_interfaces.msg')
 
-from caid_navigation.maze_physics import DEFAULT_MAZE, Maze, MAZE_8X8, Robot  # noqa: E402,I100
+from caid_navigation.maze_physics import (  # noqa: E402,I100
+    DEFAULT_MAZE, imu_msg, Maze, MAZE_8X8, Robot)
 from caid_navigation.navigation_node import NavigationNode, Phase  # noqa: E402
 from std_msgs.msg import Float32MultiArray                       # noqa: E402
 
@@ -77,7 +78,7 @@ def run_closed_loop(passages, seed=0, imu=True, overrides=None, t_max=400.0, rob
             if us is not None:
                 node._on_us(Float32MultiArray(data=us))
             if im is not None:
-                node._on_imu(Float32MultiArray(data=im))
+                node._on_imu(imu_msg(*im))
             if clock[0] >= next_loop:
                 next_loop += 1.0 / node.rate
                 node._loop()

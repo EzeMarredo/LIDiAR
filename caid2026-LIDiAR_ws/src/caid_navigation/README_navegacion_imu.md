@@ -9,27 +9,26 @@
 | Distancia por encoders | **Tiempo × velocidad**, corregido con la **pared de enfrente** y con los **bordes de las aberturas laterales** | Sin encoders; una pared a menos de 70 cm adelante, o una pared lateral que se termina, dan la posición absoluta |
 | Frena en cada celda | **Pasa de largo** por pasillos rectos; frena solo donde hay algo que decidir | Más rápido y sin perder bifurcaciones |
 
-Tópico nuevo del firmware: **`/imu/yaw`** (`std_msgs/Float32MultiArray`, 50 Hz):
-`[yaw en rad (continuo, + = izquierda), velocidad angular en rad/s, estado]`,
-estado 0 = no responde, 1 = calibrando (no mover), 2 = OK.
-`/wheel_ticks` y `/wheel_rpm` ya no existen.
+Tópico del firmware: **`/imu`** (`sensor_msgs/Imu`, 20 Hz): rumbo en
+`orientation` (solo z y w, envuelto en ±180°; la navegación lo desenvuelve) y
+giro del robot sobre el piso en `angular_velocity.z` (+ = izquierda). Si no
+llega, la navegación gira por tiempo (`turn.time_90`) y avisa.
 
 ## 1. Cableado del MPU6050 (GY-521)
 
 | GY-521 | ESP32 |
 |---|---|
-| VCC | 3V3 (el módulo tiene regulador; también acepta 5 V) |
+| VCC | 3V3 |
 | GND | GND |
-| SDA | GPIO13 (era el encoder trasero izquierdo) |
-| SCL | GPIO14 (era el encoder trasero derecho) |
+| SDA | GPIO15 |
+| SCL | GPIO0 |
 | AD0, INT, XDA, XCL | sin conectar |
 
-Antes de conectarlo: con los encoders desenchufados y la placa encendida, medir
-GPIO13 y GPIO14 contra GND. Tienen que dar 0 V o 3,3 V, **nunca 5 V** (si hay
-una resistencia a 5 V en la placa, usar GPIO5 y cambiar `IMU_SDA_PIN` en `config.h`).
-
-Montaje: plano (el chip mirando para arriba), bien fijo al chasis (cinta doble
-faz de espuma: amortigua la vibración de los motores), cables cortos.
+GPIO15 y GPIO0 son pines de arranque que tienen que estar en alto al prender:
+los pull-ups del GY-521 los dejan así. Los encoders siguen en 5, 2, 13 y 14
+(`/wheel_ticks`). El firmware calcula la vertical con el acelerómetro al
+arrancar, así que el módulo puede ir en cualquier orientación, pero **fijo**
+(cinta doble faz de espuma: amortigua la vibración de los motores).
 
 ## 2. Flashear y verificar
 
@@ -42,17 +41,22 @@ idf.py build && idf.py -p /dev/ttyUSB0 flash monitor
 Con el robot **quieto** al prender, en el monitor:
 
 ```
-I (...) imu: MPU6050 en 0x68 (SDA=13 SCL=14, 400 kHz): calibrando, NO mover el robot
-I (...) imu: Calibrado: sesgo 1.23 °/s
-I (...) imu: yaw     0.0°  giro    0.0 °/s  sesgo  1.23 °/s  (quieto)
+I (...) imu: bias giroscopo [deg/s]: x=... y=... z=...
+I (...) imu: vertical en ejes del chip: (...) -> eje vertical +Z (|g| = 9.8 m/s2)
+I (...) imu: IMU lista
 ```
 
-Prueba de signo: girar el robot **a mano 90° a la izquierda** (antihorario visto
-desde arriba). El yaw tiene que subir a ~+90. Si baja, `IMU_YAW_SIGN -1.0f` en
-`config.h`. El panel de teleop también muestra el yaw (botón YAW = 0 para medir giros).
+Si dice "gravedad medida ... ¿se movió el robot?", se movió durante la
+calibración: dejarlo quieto (reintenta solo).
 
-Si dice "no responde": revisar SDA/SCL (no estén cruzados), 3,3 V y GND. Si hay
-errores de lectura sueltos, bajar `IMU_I2C_HZ` a 100000.
+**Sesgo con el robot quieto:** el sesgo del giróscopo cambia con la temperatura
+(el chip se calienta los primeros minutos). El firmware lo reestima cada vez que
+el robot está quieto, es decir sin comandos de movimiento hace 0,3 s y girando
+menos de 2 °/s. En la simulación, sin esto el rumbo deriva ~15° por minuto.
+
+Prueba de signo: girar el robot **a mano 90° a la izquierda** (antihorario visto
+desde arriba). En el panel de teleop (IMU), el yaw tiene que subir a ~+90. Si
+baja: `IMU_YAW_SIGN -1.0f` en `config.h`. El botón YAW = 0 sirve para medir giros.
 
 ## 3. Calibraciones en la pista (en este orden)
 

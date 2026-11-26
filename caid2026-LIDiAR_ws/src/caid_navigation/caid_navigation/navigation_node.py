@@ -21,9 +21,11 @@ navigation sobre dónde está el robot).
 Sensores (sin encoders):
   /ultrasonic  [frente, izq, der] en m. Paredes, centrado lateral y distancia
                recorrida cuando hay una pared adelante (odometría 'fused').
-  /imu/yaw     [yaw rad, giro rad/s, estado] del MPU6050. Giros de 90° medidos de
-               verdad (no por pulsos de rueda, que en un skid-steer patinan) y
-               rumbo para mantener al robot paralelo al pasillo.
+  /imu         sensor_msgs/Imu del MPU6050 (firmware esp32_main): rumbo en
+               orientation (envuelto en ±180°: acá se desenvuelve) y giro en
+               angular_velocity.z. Giros de 90° medidos de verdad (no por pulsos
+               de rueda, que en un skid-steer patinan) y rumbo para mantener al
+               robot paralelo al pasillo.
 
 Control en el pasillo (con IMU): realimentación de los dos estados del robot.
   ω = k_heading · (θ_ref + corr − θ_imu),   corr = clamp(k_lateral · e, ±max_correction)
@@ -54,6 +56,7 @@ from rcl_interfaces.msg import ParameterDescriptor
 import rclpy
 from rclpy.node import Node
 from rclpy.qos import qos_profile_sensor_data
+from sensor_msgs.msg import Imu
 from std_msgs.msg import Float32MultiArray, Int32MultiArray
 from tf2_ros import TransformBroadcaster
 
@@ -202,6 +205,7 @@ class NavigationNode(Node):
         self._last_ticks = None
         self.yaw = self.yaw_rate = 0.0                  # último dato del IMU
         self.imu_status = 0
+        self._yaw_raw = None                            # última muestra envuelta (±π)
         self.imu_t = None
         self._imu_warned = False
         self._front_prev = None
@@ -236,8 +240,7 @@ class NavigationNode(Node):
                                  qos_profile_sensor_data)
         self.create_subscription(Int32MultiArray, '/wheel_ticks', self._on_ticks,
                                  qos_profile_sensor_data)
-        self.create_subscription(Float32MultiArray, '/imu/yaw', self._on_imu,
-                                 qos_profile_sensor_data)
+        self.create_subscription(Imu, '/imu', self._on_imu, qos_profile_sensor_data)
         self.create_subscription(ArrowDetectionArray, '/perception/arrows', self._on_arrows, 10)
         self.create_subscription(CubeDetection, '/perception/cube', self._on_cube, 10)
         self.create_subscription(NavCommand, '/navigation/command', self._on_cmd, 10)
@@ -362,10 +365,25 @@ class NavigationNode(Node):
             self._edge_fix()
 
     def _on_imu(self, msg):
-        if len(msg.data) < 3:
-            return
-        self.yaw, self.yaw_rate = float(msg.data[0]), float(msg.data[1])
-        self.imu_status = int(round(msg.data[2]))
+        """
+        Rumbo y giro del /imu de la ESP32.
+
+        El firmware manda el rumbo envuelto en [-π, π]. El control y los giros
+        necesitan un rumbo continuo (un giro de 90° que cruza ±180° no puede
+        saltar 360°): se suma la diferencia envuelta con la muestra anterior.
+        Entre dos muestras (50 ms) el robot gira mucho menos de 180°, así que la
+        diferencia envuelta es siempre la real.
+        """
+        q = msg.orientation
+        raw = math.atan2(2.0 * (q.w * q.z + q.x * q.y), 1.0 - 2.0 * (q.y * q.y + q.z * q.z))
+        if self._yaw_raw is None:
+            self.yaw = raw
+        else:
+            d = raw - self._yaw_raw
+            self.yaw += math.atan2(math.sin(d), math.cos(d))
+        self._yaw_raw = raw
+        self.yaw_rate = float(msg.angular_velocity.z)
+        self.imu_status = 2                 # el firmware publica solo con el IMU calibrado
         self.imu_t = self._now()
 
     def _learn_side_target(self):
@@ -757,7 +775,7 @@ class NavigationNode(Node):
                              and self.yaw_target is not None)
         if self.turn_mode == 'imu' and not self._turn_by_imu and not self._imu_warned:
             self._imu_warned = True
-            self.get_logger().warn('Sin datos del IMU (/imu/yaw): giro por tiempo (turn.time_90)')
+            self.get_logger().warn('Sin datos del IMU (/imu): giro por tiempo (turn.time_90)')
         self._start(Phase.TURN)
 
     def _step_turn(self, dt, dticks):

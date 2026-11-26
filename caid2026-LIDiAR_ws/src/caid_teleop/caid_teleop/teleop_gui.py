@@ -2,23 +2,17 @@
 """Panel de control del Armadillo (CAID 2026), estilo telemetría de F1.
 
 Motores (cmd_vel), brazo (arm/command, arm/enable), servo de la ESP32-CAM (HTTP),
-video en vivo de la cámara y lectura de ultrasónicos e IMU (yaw), todo en una ventana.
+video en vivo de la cámara y lectura de ultrasónicos, encoders e IMU, todo en una ventana.
 
 NO usar junto con caid_navigation: los dos publicarían en /cmd_vel.
 
-La cámara se busca por nombre (lidiar-cam.local), así no importa qué IP le dé la red.
-
 Uso:
     ros2 run caid_teleop teleop_gui
-    # si el nombre no resuelve, con la IP de la cámara (reserva DHCP de la red LIDIAR):
+    # con otra IP de cámara (la muestra el monitor serie de la cámara al arrancar):
     ros2 run caid_teleop teleop_gui --ros-args \
-        -p camera.stream_url:=http://192.168.1.60:81/stream \
-        -p camera.control_url:=http://192.168.1.60
+        -p camera.stream_url:=http://<IP>:81/stream -p camera.control_url:=http://<IP>
     # video desde camera_node en lugar de directo de la cámara:
     ros2 run caid_teleop teleop_gui --ros-args -p camera.view:=ros
-
-El servidor de video de la ESP32-CAM atiende UN cliente a la vez: si camera_node está
-corriendo, el panel tiene que usar camera.view:=ros (teleop.launch.xml lo elige solo).
 """
 
 from collections import deque
@@ -34,7 +28,7 @@ from geometry_msgs.msg import Twist
 import rclpy
 from rclpy.node import Node
 from rclpy.qos import qos_profile_sensor_data
-from sensor_msgs.msg import CompressedImage
+from sensor_msgs.msg import CompressedImage, Imu
 from std_msgs.msg import Bool, Float32MultiArray, Int32MultiArray
 
 try:
@@ -44,7 +38,7 @@ except ImportError:          # sudo apt install python3-pil python3-pil.imagetk
     HAVE_PIL = False
 
 # ---------------------------------------------------------------- configuración
-CAM_HOST = 'lidiar-cam.local'               # nombre que publica el firmware de la ESP32-CAM
+CAM_HOST = 'lidiar-cam.local'               # nombre de la ESP32-CAM (o su IP, del monitor)
 
 # (nombre, mínimo, máximo, home) — mismos límites que arm.c del firmware
 ARM_JOINTS = [
@@ -63,6 +57,7 @@ US_FREE_CM = 290.0                          # el firmware manda 300 cm cuando no
 ARM_RESEND_S = 0.5                          # reenvío periódico del brazo (best effort)
 CAM_W, CAM_H = 400, 300                     # tamaño del video en pantalla
 VIDEO_STALE_S = 2.0                         # sin cuadros nuevos por más que esto: SIN SEÑAL
+IMU_STALE_S = 0.5                           # sin mensajes de /imu por más que esto: SIN DATOS
 
 # ---------------------------------------------------------------- estética
 BG = '#0b0d12'
@@ -83,6 +78,11 @@ MONO = 'DejaVu Sans Mono'
 
 def clamp(x, lo, hi):
     return max(lo, min(hi, x))
+
+
+def wrap_deg(d):
+    """Ángulo en grados a [-180, 180)."""
+    return (d + 180.0) % 360.0 - 180.0
 
 
 def mix(c1, c2, t):
@@ -198,9 +198,6 @@ class TeleopNode(Node):
         self.cam_view = str(self.declare_parameter('camera.view', 'http').value)       # http | ros
         self.cam_stream = str(self.declare_parameter('camera.stream_url',
                                                      f'http://{CAM_HOST}:81/stream').value)
-        # El firmware actual de la ESP32-CAM no maneja un servo (/control?var=servo da
-        # error): el panel SERVO CÁMARA aparece solo con camera.servo_enabled:=true.
-        self.cam_servo = bool(self.declare_parameter('camera.servo_enabled', False).value)
 
         self.cmd_pub = self.create_publisher(Twist, '/cmd_vel', 10)
         self.arm_pub = self.create_publisher(Float32MultiArray, '/arm/command', 10)
@@ -211,17 +208,17 @@ class TeleopNode(Node):
         self.create_subscription(Float32MultiArray, '/ultrasonic', self._on_us, qos)
         self.create_subscription(Int32MultiArray, '/wheel_ticks', self._on_ticks, qos)
         self.create_subscription(Float32MultiArray, '/wheel_rpm', self._on_rpm, qos)
-        self.create_subscription(Float32MultiArray, '/imu/yaw', self._on_imu, qos)
         self.create_subscription(Float32MultiArray, '/arm/state', self._on_arm, qos)
+        self.create_subscription(Imu, '/imu', self._on_imu, qos)
 
         self.feed = CameraFeed(self, self.cam_view, self.cam_stream)
 
         self.lock = threading.Lock()
         self.us = None
         self.us_hist = deque(maxlen=300)          # (t, [front, left, right]) de los últimos ~30 s
+        self.imu_hist = deque(maxlen=400)         # (t, yaw [rad], giro z [rad/s], |a| [m/s2])
         self.ticks = None
         self.rpm = None
-        self.imu = None                           # (yaw rad, giro rad/s, estado 0/1/2)
         self.arm_state = None
         self.last_rx = 0.0
 
@@ -243,16 +240,6 @@ class TeleopNode(Node):
             self.ticks = list(msg.data)
             self.last_rx = time.time()
 
-    def _on_imu(self, msg):
-        if len(msg.data) >= 3:
-            with self.lock:
-                self.imu = (msg.data[0], msg.data[1], int(round(msg.data[2])))
-                self.last_rx = time.time()
-
-    def imu_snapshot(self):
-        with self.lock:
-            return self.imu
-
     def _on_rpm(self, msg):
         with self.lock:
             self.rpm = list(msg.data)
@@ -261,6 +248,16 @@ class TeleopNode(Node):
         with self.lock:
             self.arm_state = list(msg.data[:4])
 
+    def _on_imu(self, msg):
+        q = msg.orientation
+        yaw = 2.0 * math.atan2(q.z, q.w)        # la ESP32 solo estima el rumbo
+        a = msg.linear_acceleration
+        amag = math.sqrt(a.x * a.x + a.y * a.y + a.z * a.z)
+        now = time.time()
+        with self.lock:
+            self.imu_hist.append((now, yaw, msg.angular_velocity.z, amag))
+            self.last_rx = now
+
     def snapshot(self):
         with self.lock:
             return self.us, self.ticks, self.rpm, self.arm_state, self.last_rx
@@ -268,6 +265,14 @@ class TeleopNode(Node):
     def us_history(self):
         with self.lock:
             return list(self.us_hist)
+
+    def imu_history(self):
+        with self.lock:
+            return list(self.imu_hist)
+
+    def imu_last(self):
+        with self.lock:
+            return self.imu_hist[-1] if self.imu_hist else None
 
     def _publish_cmd(self):
         if not self.motors_enabled:
@@ -348,8 +353,7 @@ class SonarStrip:
 
     def __init__(self, parent):
         self.frame = tk.Frame(parent, bg=PANEL)
-        tk.Label(self.frame,
-                 text='ULTRASÓNICOS · últimos 10 s (escala 0–100 cm, guías en 10 y 20)',
+        tk.Label(self.frame, text='ULTRASÓNICOS · últimos 10 s (escala 0–100 cm, guías en 10 y 20)',
                  bg=PANEL, fg=MUTED, font=(SANS, 8, 'bold')).grid(
                      row=0, column=0, columnspan=4, sticky='w', pady=(0, 2))
         self.rows = []
@@ -419,6 +423,105 @@ class SonarStrip:
                 prev = (x, y)
 
 
+class ImuStrip:
+    """IMU: brújula con el rumbo, valores actuales e historial de 10 s (yaw y giro)."""
+
+    CS = 104          # tamaño de la brújula
+    H = 104           # alto del gráfico
+    SPAN = 10.0       # segundos de historial
+
+    def __init__(self, parent, on_zero):
+        self.frame = tk.Frame(parent, bg=PANEL)
+        head = tk.Frame(self.frame, bg=PANEL)
+        head.grid(row=0, column=0, columnspan=3, sticky='ew', pady=(0, 4))
+        tk.Label(head, text='IMU · rumbo (yaw, + = giro a la izquierda) y velocidad de giro, '
+                            'últimos 10 s',
+                 bg=PANEL, fg=MUTED, font=(SANS, 8, 'bold')).pack(side='left')
+        flat_button(head, 'YAW = 0', on_zero).pack(side='right')
+
+        self.compass = tk.Canvas(self.frame, width=self.CS, height=self.CS, bg=BG,
+                                 highlightthickness=0)
+        self.compass.grid(row=1, column=0, padx=(0, 8))
+        self.info = tk.Label(self.frame, text='', bg=PANEL, fg=FG, font=(MONO, 10),
+                             justify='left', anchor='nw', width=18)
+        self.info.grid(row=1, column=1, sticky='nw')
+        self.plot = tk.Canvas(self.frame, height=self.H, bg=BG, highlightthickness=0)
+        self.plot.grid(row=1, column=2, sticky='ew')
+        self.frame.columnconfigure(2, weight=1)
+
+    def update(self, hist, offset):
+        now = time.time()
+        pts = [(t, wrap_deg(math.degrees(yaw - offset)), math.degrees(gz), amag)
+               for t, yaw, gz, amag in hist if now - t <= self.SPAN]
+        fresh = bool(pts) and now - pts[-1][0] <= IMU_STALE_S
+        rate = sum(1 for p in pts if now - p[0] <= 2.0) / 2.0
+
+        if fresh:
+            _, yaw, gz, amag = pts[-1]
+            self._draw_compass(yaw)
+            self.info.config(fg=FG, text=(f'YAW  {yaw:+7.1f}°\n'
+                                          f'GIRO {gz:+7.1f}°/s\n'
+                                          f'|a|  {amag:7.2f} m/s²\n'
+                                          f'{rate:5.1f} Hz'))
+        else:
+            self._draw_compass(None)
+            self.info.config(fg=RED, text=f'SIN DATOS\n\n¿IMU conectada?\n{rate:5.1f} Hz')
+        self._draw_plot(pts, now)
+
+    def _draw_compass(self, yaw):
+        c = self.compass
+        c.delete('all')
+        s = self.CS
+        cx = cy = s / 2
+        r = s / 2 - 8
+        c.create_oval(cx - r, cy - r, cx + r, cy + r, outline=TROUGH, width=2)
+        for k in range(12):                                  # marcas cada 30°
+            a = math.radians(k * 30)
+            r1 = r - (9 if k % 3 == 0 else 4)
+            c.create_line(cx + r * math.sin(a), cy - r * math.cos(a),
+                          cx + r1 * math.sin(a), cy - r1 * math.cos(a), fill=MUTED)
+        c.create_text(cx, cy - r + 16, text='0', fill=MUTED, font=(MONO, 7))
+        c.create_text(cx - r + 16, cy, text='+90', fill=MUTED, font=(MONO, 7))
+        c.create_text(cx + r - 16, cy, text='-90', fill=MUTED, font=(MONO, 7))
+        if yaw is None:
+            c.create_text(cx, cy, text='—', fill=MUTED, font=(MONO, 14, 'bold'))
+            return
+        a = math.radians(yaw)                                # positivo: aguja hacia la izquierda
+        tx, ty = cx - (r - 6) * math.sin(a), cy - (r - 6) * math.cos(a)
+        c.create_line(cx, cy, tx, ty, fill=CYAN, width=4, arrow='last', arrowshape=(10, 12, 4))
+        c.create_oval(cx - 4, cy - 4, cx + 4, cy + 4, fill=FG, outline='')
+
+    def _draw_plot(self, pts, now):
+        c = self.plot
+        c.delete('all')
+        w = max(c.winfo_width(), 80)
+        h = self.H
+
+        def y_of(v):                                         # escala ±180 (° y °/s)
+            return h / 2 - (clamp(v, -180.0, 180.0) / 180.0) * (h / 2 - 4)
+
+        for ref in (-90, 0, 90):
+            if ref == 0:
+                c.create_line(0, y_of(ref), w, y_of(ref), fill=TROUGH)
+            else:
+                c.create_line(0, y_of(ref), w, y_of(ref), fill=TROUGH, dash=(2, 3))
+        c.create_text(4, y_of(90) - 7, text='+90', anchor='w', fill=MUTED, font=(MONO, 7))
+        c.create_text(4, y_of(-90) + 7, text='-90', anchor='w', fill=MUTED, font=(MONO, 7))
+        c.create_text(w - 4, 8, text='yaw [°]', anchor='e', fill=CYAN, font=(MONO, 8, 'bold'))
+        c.create_text(w - 4, 20, text='giro [°/s]', anchor='e', fill=ORANGE, font=(MONO, 8, 'bold'))
+
+        prev_y = prev_g = None
+        for t, yaw, gz, _ in pts:
+            x = w * (1.0 - (now - t) / self.SPAN)
+            yy, yg = y_of(yaw), y_of(gz)
+            if prev_g is not None:
+                c.create_line(prev_g[0], prev_g[1], x, yg, fill=ORANGE, width=1)
+            # no unir el salto de +180 a -180
+            if prev_y is not None and abs(yaw - prev_y[2]) < 180.0:
+                c.create_line(prev_y[0], prev_y[1], x, yy, fill=CYAN, width=2)
+            prev_y, prev_g = (x, yy, yaw), (x, yg)
+
+
 class Toggle(tk.Button):
     """Interruptor ON/OFF con color."""
 
@@ -472,10 +575,8 @@ def panel(parent, title, accent):
 
 class AngleControl:
     """
-    Control de un ángulo.
-
-    Botones -10 -1 +1 +10 (mantener apretado repite), casilla para escribir
-    el valor (Enter), slider y rueda del mouse.
+    Control de un ángulo: botones -10 -1 +1 +10 (mantener apretado repite),
+    casilla para escribir el valor (Enter), slider y rueda del mouse.
     """
 
     def __init__(self, parent, name, lo, hi, init, accent, on_change=None,
@@ -504,8 +605,7 @@ class AngleControl:
                               insertbackground=accent, relief='flat', highlightthickness=1,
                               highlightcolor=accent, highlightbackground=TROUGH)
         self.entry.pack(side='left', expand=True, fill='x', padx=(6, 0))
-        tk.Label(row, text='°', bg=bg, fg=accent,
-                 font=(MONO, 15, 'bold')).pack(side='left', padx=(0, 6))
+        tk.Label(row, text='°', bg=bg, fg=accent, font=(MONO, 15, 'bold')).pack(side='left', padx=(0, 6))
         for txt, d in (('+1', 1), ('+10', 10)):
             self._step_button(row, txt, d).pack(side='left', padx=1)
 
@@ -610,6 +710,7 @@ class App:
         self._arm_synced = False
         self._last_arm_resend = 0.0
         self.tick_offset = [0, 0, 0, 0]
+        self.yaw_offset = 0.0
         self._last_cam_result = None
         self._photo = None                  # referencia al cuadro (si no, Tk lo borra)
         self._drawn_frames = -1
@@ -617,8 +718,8 @@ class App:
 
         root.title('ARMADILLO // TELEMETRY')
         root.configure(bg=BG)
-        root.geometry('1660x920')
-        root.minsize(1400, 740)
+        root.geometry('1660x1000')
+        root.minsize(1400, 800)
         root.protocol('WM_DELETE_WINDOW', self.on_close)
 
         # orden de empaquetado: cabecera arriba, pie abajo, el cuerpo ocupa el resto
@@ -654,7 +755,7 @@ class App:
                   cursor='hand2').pack(side='right')
 
         self.lights = {}
-        for name in ('VIDEO', 'ARM', 'DRIVE', 'ESP32'):
+        for name in ('VIDEO', 'IMU', 'ARM', 'DRIVE', 'ESP32'):
             box = tk.Frame(h, bg=BG, padx=10)
             box.pack(side='right')
             c = tk.Canvas(box, width=14, height=14, bg=BG, highlightthickness=0)
@@ -746,7 +847,7 @@ class App:
         self.node.set_motion(0.0, 0.0)
 
     def _typing(self):
-        """Indicar si el foco está en una casilla de texto (no mover el robot al tipear)."""
+        """True si el foco está en una casilla de texto (no mover el robot al tipear)."""
         return isinstance(self.root.focus_get(), tk.Entry)
 
     def _bind_keys(self):
@@ -754,8 +855,7 @@ class App:
                  's': (-1, 0, 'down'), 'Left': (0, 1, 'left'), 'a': (0, 1, 'left'),
                  'Right': (0, -1, 'right'), 'd': (0, -1, 'right')}
         for key, (dv, dw, k) in moves.items():
-            self.root.bind(f'<KeyPress-{key}>',
-                           lambda e, a=dv, z=dw, kk=k: self.key_move(a, z, kk))
+            self.root.bind(f'<KeyPress-{key}>', lambda e, a=dv, z=dw, kk=k: self.key_move(a, z, kk))
             self.root.bind(f'<KeyRelease-{key}>', lambda e: self.key_release())
         self.root.bind('<space>', lambda e: None if self._typing() else self.motion_stop())
 
@@ -773,19 +873,19 @@ class App:
             return
         self._key_stop_pending = self.root.after(80, self.motion_stop)
 
-    # ---------------------------------------------------- vista del auto + video
+    # ---------------------------------------------------- vista del auto + video + sensores
     def _build_car(self, parent):
         f = panel(parent, 'CAR VIEW', YELLOW)
 
+        # de abajo hacia arriba: encoders, IMU, ultrasónicos
         strip = tk.Frame(f, bg=PANEL)
         strip.pack(side='bottom', fill='x', pady=(6, 0))
-        tk.Label(strip, text='IMU', bg=PANEL, fg=MUTED,
+        tk.Label(strip, text='ENCODERS', bg=PANEL, fg=MUTED,
                  font=(SANS, 8, 'bold')).pack(side='left', padx=(0, 10))
-        self.imu_label = tk.Label(strip, text='sin datos de /imu/yaw', bg=PANEL, fg=MUTED,
-                                  font=(MONO, 11, 'bold'), anchor='w')
-        self.imu_label.pack(side='left', fill='x', expand=True)
-        flat_button(strip, 'YAW = 0', self.zero_yaw).pack(side='right')
-        self.yaw_offset = 0.0
+        flat_button(strip, 'RESET TICKS', self.zero_ticks).pack(side='right')
+
+        self.imu_strip = ImuStrip(f, self.zero_yaw)
+        self.imu_strip.frame.pack(side='bottom', fill='x', pady=(8, 0))
 
         self.sonar = SonarStrip(f)
         self.sonar.frame.pack(side='bottom', fill='x', pady=(8, 0))
@@ -814,11 +914,11 @@ class App:
                                  font=(MONO, 8), anchor='w', justify='left', wraplength=CAM_W)
         self.cam_info.pack(fill='x', pady=(4, 0))
         if not HAVE_PIL:
-            self.cam_label.config(
-                text='Falta Pillow:\nsudo apt install python3-pil python3-pil.imagetk', fg=RED)
+            self.cam_label.config(text='Falta Pillow:\nsudo apt install python3-pil python3-pil.imagetk',
+                                  fg=RED)
 
         # ---- vista del auto (izquierda, ocupa el resto)
-        self.car = tk.Canvas(top, bg=BG, highlightthickness=0, width=360, height=420)
+        self.car = tk.Canvas(top, bg=BG, highlightthickness=0, width=360, height=360)
         self.car.pack(side='left', fill='both', expand=True)
         return f
 
@@ -952,28 +1052,19 @@ class App:
                          style='arc', outline=ORANGE, width=max(3, int(5 * s)))
         c.create_oval(cx - 5, cy - 5, cx + 5, cy + 5, fill=FG, outline='')
 
-    def zero_yaw(self):
-        imu = self.node.imu_snapshot()
-        if imu:
-            self.yaw_offset = imu[0]
-            self.log('Yaw en cero: girá el robot y mirá cuánto marca')
-
-    def update_imu(self):
-        imu = self.node.imu_snapshot()
-        if imu is None:
-            return
-        yaw, rate, st = imu
-        names = {0: ('SIN IMU', RED), 1: ('CALIBRANDO: no mover', YELLOW), 2: ('OK', GREEN)}
-        txt, col = names.get(st, ('?', MUTED))
-        self.imu_label.config(
-            text=f'yaw {math.degrees(yaw - self.yaw_offset):+7.1f}°   '
-                 f'giro {math.degrees(rate):+6.1f} °/s   {txt}', fg=col)
-
     def zero_ticks(self):
         _, ticks, _, _, _ = self.node.snapshot()
         if ticks:
             self.tick_offset = (list(ticks[:4]) + [0, 0, 0, 0])[:4]
             self.log('Ticks en cero')
+
+    def zero_yaw(self):
+        last = self.node.imu_last()
+        if last is None:
+            self.log('No hay datos de la IMU todavía')
+            return
+        self.yaw_offset = last[1]
+        self.log('Yaw en cero (solo en el panel)')
 
     # ---------------------------------------------------- ARM
     def _build_arm(self, parent):
@@ -997,8 +1088,6 @@ class App:
             side='left', expand=True, fill='x', padx=2)
         flat_button(f, 'SYNC CON POSICIÓN REAL', self.sync_from_state).pack(fill='x', padx=2)
 
-        if not self.node.cam_servo:
-            return f
         cam = tk.Frame(f, bg=PANEL2, padx=10, pady=6)
         cam.pack(fill='x', pady=(12, 0))
         self.cam_ctl = AngleControl(cam, 'SERVO CÁMARA', 0, 180, 90, YELLOW,
@@ -1050,8 +1139,7 @@ class App:
     def _build_footer(self):
         foot = tk.Frame(self.root, bg=PANEL, padx=12, pady=6)
         foot.pack(side='bottom', fill='x', padx=10, pady=(0, 10))
-        tk.Label(foot, text='LOG', bg=PANEL, fg=RED,
-                 font=(SANS, 9, 'bold italic')).pack(side='left')
+        tk.Label(foot, text='LOG', bg=PANEL, fg=RED, font=(SANS, 9, 'bold italic')).pack(side='left')
         self.log_label = tk.Label(foot, text='', bg=PANEL, fg=FG, font=(MONO, 10), anchor='w')
         self.log_label.pack(side='left', fill='x', expand=True, padx=10)
 
@@ -1062,19 +1150,23 @@ class App:
     # ---------------------------------------------------- refresco
     def refresh(self):
         us, ticks, rpm, arm, last_rx = self.node.snapshot()
+        now = time.time()
 
-        t = time.time() - self.t0
+        t = now - self.t0
         self.timer_label.config(text=f'SESSION {int(t // 60):02d}:{int(t % 60):02d}')
-        connected = bool(last_rx) and time.time() - last_rx < 1.0
+        connected = bool(last_rx) and now - last_rx < 1.0
         self._light('ESP32', GREEN if connected else RED)
         self._light('DRIVE', CYAN if self.drive_toggle.on else TROUGH)
         self._light('ARM', ORANGE if self.arm_toggle.on else TROUGH)
+        last_imu = self.node.imu_last()
+        imu_fresh = last_imu is not None and now - last_imu[0] <= IMU_STALE_S
+        self._light('IMU', GREEN if imu_fresh else (RED if connected else TROUGH))
 
         self.g_v.set(self.node.v)
         self.g_w.set(self.node.w)
         self.draw_car(us, ticks, rpm)
-        self.update_imu()
         self.sonar.update(self.node.us_history())
+        self.imu_strip.update(self.node.imu_history(), self.yaw_offset)
         self.update_video()
 
         if arm:
@@ -1084,10 +1176,9 @@ class App:
                 self.sync_from_state()
                 self._arm_synced = True
 
-        # reenvío periódico del brazo: con best effort, si se pierde un comando
-        # lo corrige el siguiente
+        # reenvío periódico del brazo: con best effort, si se pierde un comando lo corrige el siguiente
         if (self.arm_toggle.on and not self._arm_send_pending
-                and time.time() - self._last_arm_resend > ARM_RESEND_S):
+                and now - self._last_arm_resend > ARM_RESEND_S):
             self.send_arm_now()
 
         if self.node.cam_result is not None and self.node.cam_result != self._last_cam_result:

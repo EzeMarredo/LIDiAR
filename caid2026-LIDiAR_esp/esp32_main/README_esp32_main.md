@@ -1,6 +1,6 @@
 # esp32_main — Firmware del robot Armadillo (CAID 2026 · LIDiAR)
 
-Firmware de la ESP32 principal del robot. Controla motores, IMU (MPU6050), ultrasónicos y el brazo 3 GDL + pinza, y se comunica con ROS 2 Jazzy mediante **micro-ROS** por WiFi (UDP).
+Firmware de la ESP32 principal del robot. Controla motores, encoders, ultrasónicos y el brazo 3 GDL + pinza, y se comunica con ROS 2 Jazzy mediante **micro-ROS** por WiFi (UDP).
 
 La ESP32 no toma decisiones: ejecuta lo que le pide la PC, informa lo que mide y protege al robot (watchdog y freno por obstáculo). La lógica de alto nivel vive en el workspace de ROS 2.
 
@@ -53,7 +53,9 @@ esp32_main/
 | `/arm/command` | PC → ESP32 | `std_msgs/Float32MultiArray` | `[base, hombro, codo, pinza]` en grados de servo |
 | `/arm/state` | ESP32 → PC | `std_msgs/Float32MultiArray` | `[base, hombro, codo, pinza]` posición actual en grados (10 Hz) |
 | `/ultrasonic` | ESP32 → PC | `std_msgs/Float32MultiArray` | `[frontal, izquierdo, derecho]` en metros (10 Hz) |
-| `/imu/yaw` | ESP32 → PC | `std_msgs/Float32MultiArray` | `[yaw rad, giro rad/s, estado 0/1/2]` del MPU6050 (50 Hz). Reemplaza a los encoders: ver `caid_navigation/README_navegacion_imu.md` |
+| `/wheel_rpm` | ESP32 → PC | `std_msgs/Float32MultiArray` | `[izquierda, derecha]` en RPM, sin signo, actualizado cada 1 s |
+| `/wheel_ticks` | ESP32 → PC | `std_msgs/Int32MultiArray` | `[izquierda, derecha]` pulsos acumulados desde el arranque, sin signo (10 Hz) |
+| `/imu` | ESP32 → PC | `sensor_msgs/Imu` | rumbo (yaw) en `orientation` (solo z, w), giro del robot sobre el piso en `angular_velocity.z`, aceleración (20 Hz). MPU6050 en SDA GPIO15, SCL GPIO0 |
 
 - **Nodo:** `/esp32_main`
 - **ROS_DOMAIN_ID:** `77`
@@ -73,7 +75,7 @@ esp32_main/
 | Tópico | Paquete |
 |---|---|
 | `/cmd_vel` | publica `caid_navigation` (**único publisher**) |
-| `/ultrasonic`, `/wheel_ticks` | escucha `caid_navigation` |
+| `/ultrasonic`, `/imu` | escucha `caid_navigation` |
 | `/arm/command`, `/arm/state` | `caid_manipulation` |
 
 ---

@@ -2,7 +2,7 @@
 """
 Robot simulado con física (reemplaza a la ESP32 para probar navigation_node).
 
-Lee /cmd_vel y publica lo mismo que el firmware: /ultrasonic y /imu/yaw, con los
+Lee /cmd_vel y publica lo mismo que el firmware: /ultrasonic y /imu, con los
 defectos del robot real (ver maze_physics). En RViz muestra dónde está el robot
 DE VERDAD (flecha roja), para compararlo con lo que cree navigation_node (el
 modelo, TF map -> base_footprint). Si se separan, la navegación se perdió.
@@ -17,10 +17,11 @@ y después, para que explore:
 
 import math
 
-from caid_navigation.maze_physics import Maze, MAZES, Robot
+from caid_navigation.maze_physics import imu_msg, Maze, MAZES, Robot
 from geometry_msgs.msg import Point, Twist
 import rclpy
 from rclpy.node import Node
+from sensor_msgs.msg import Imu
 from std_msgs.msg import ColorRGBA, Float32MultiArray
 from visualization_msgs.msg import Marker, MarkerArray
 
@@ -49,7 +50,7 @@ class SimRobot(Node):
         self._last_cmd = -1.0
 
         self.us_pub = self.create_publisher(Float32MultiArray, '/ultrasonic', 10)
-        self.imu_pub = self.create_publisher(Float32MultiArray, '/imu/yaw', 10)
+        self.imu_pub = self.create_publisher(Imu, '/imu', 10)
         self.marker_pub = self.create_publisher(MarkerArray, '/sim_robot/markers', 10)
         self.create_subscription(Twist, '/cmd_vel', self._on_cmd, 10)
         self.create_timer(0.02, self._tick)             # 4 pasos de física por tick
@@ -70,7 +71,7 @@ class SimRobot(Node):
             if us is not None:
                 self.us_pub.publish(Float32MultiArray(data=[float(d) for d in us]))
             if imu is not None:
-                self.imu_pub.publish(Float32MultiArray(data=[float(d) for d in imu]))
+                self.imu_pub.publish(imu_msg(*imu))
         if r.collided:
             self.get_logger().warn('¡Choque!', throttle_duration_sec=2.0)
             r.collided = False

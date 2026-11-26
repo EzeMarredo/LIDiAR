@@ -20,7 +20,7 @@ manipulation_node:
     grasp_z_offset: 0.0         # perception ya da el centro del cubo
     place_height: 0.05
     max_attempts: 2
-    motion: {timeout: 3.0, fallback_time: 1.5, tolerance_deg: 3.0, settle_time: 0.3}
+    motion: {timeout: 3.0, fallback_time: 1.5, tolerance_deg: 3.0, settle_time: 0.3, resend_period: 0.3}
     verify:
       enabled: true
       window: 1.0
@@ -35,28 +35,29 @@ perception_node:
     # Cada color: grupos de 6 enteros [H_lo, S_lo, V_lo, H_hi, S_hi, V_hi].
     # El rojo lleva dos grupos porque su matiz cruza H = 0.
     # Valores de partida: se reemplazan con la salida de hsv_tuner en la pista.
-    hsv.red:   [0, 150, 70, 16, 255, 255, 170, 150, 70, 179, 255, 255]
-    hsv.green: [50, 80, 50, 85, 255, 255]
-    hsv.blue:  [90, 120, 50, 130, 255, 255]
+    # Calibrados por Cata con el robot y los cubos reales (26/11)
+    hsv.red:   [0, 120, 70, 8, 255, 255, 172, 120, 70, 179, 255, 255]
+    hsv.green: [40, 80, 50, 85, 255, 255]
+    hsv.blue:  [95, 120, 50, 130, 255, 255]
     blur_px: 3
     ground_frame: base_footprint     # z = 0 es el piso
     output_frame: base_link          # convención de caid_interfaces
     publish_debug: true
     topics.image: /camera/image_raw
     topics.camera_info: /camera/camera_info
-    cube.min_area_px: 80             # cubo de 20 mm a ~1.7 m; manchas chicas de ruido afuera
+    cube.min_area_px: 25
     cube.max_area_px: 12000
     cube.min_solidity: 0.85
     cube.min_aspect: 0.5
     cube.max_aspect: 2.0
     cube.cube_size: 0.02
     cube.metric_tol: 0.6
-    cube.platform_height: -1.0       # columnas de 10 cm (reglamento final); -1 = sin filtro
+    cube.platform_height: 0.10       # columnas de 10 cm (reglamento final); -1 = sin filtro
     arrow.min_area_px: 120
-    arrow.min_solidity: 0.40
+    arrow.min_solidity: 0.40         # flecha "lejos" (L = 100): ideal 0.48
     arrow.max_solidity: 0.92
-    arrow.min_body_px: 6.0
-    arrow.min_wing_ratio: 1.5
+    arrow.min_body_px: 6.0           # cuerpo de 10 mm en >= 6 px: alcance ~1 m
+    arrow.min_wing_ratio: 1.5        # alas/cuerpo: ~6.4 la oficial, ~2.5-3 puntas angostas
     arrow.max_wing_ratio: 9.0
     arrow.max_apex_offset: 0.35
     # Geometría del anexo del reglamento (mm). Si las flechas impresas difieren,
@@ -70,7 +71,7 @@ perception_node:
     # exige mayoría también en el largo.
     arrow.use_length_class: false
     tracker.window: 5                # n
-    tracker.min_hits: 3
+    tracker.min_hits: 3              # k: una flecha se confirma con 3 de 5 cuadros
     tracker.gate_px: 60.0
     deposit.enabled: true
     deposit.min_area_px: 4000
@@ -101,8 +102,12 @@ camera_node:
     # luz de la sede, agregar por ejemplo:
     #   names:  [vflip, hmirror, awb, awb_gain, wb_mode, aec, aec_value, agc, agc_gain]
     #   values: [0,     0,       0,   1,        3,       0,   300,       0,   5]
-    sensor.names: [vflip, hmirror, awb, wb_r, wb_g, wb_b, aec, aec_value, agc, agc_gain, saturation]
-    sensor.values: [1, 0, 1, 1345, 1040, 2484, 0, 650, 0, 11, 0]
+    # Balance de blancos y exposición automáticos: con ellos calibró Cata el HSV
+    # (26/11). Los fijos de la Fundación eran estos (con otra luz dan la imagen azul):
+    #   names:  [vflip, hmirror, awb, wb_r, wb_g, wb_b, aec, aec_value, agc, agc_gain, saturation]
+    #   values: [1, 0, 1, 1345, 1040, 2484, 0, 650, 0, 11, 0]
+    sensor.names: [vflip, hmirror]
+    sensor.values: [1, 0]
 
 mission_node:
   ros__parameters:
@@ -168,7 +173,7 @@ navigation_node:
       dead_zone: 0.01
       max_angular: 1.0
     turn:
-      mode: imu                      # imu | time | ticks (si no llega /imu/yaw, gira por tiempo)
+      mode: imu                      # imu | time | ticks (si no llega /imu, gira por tiempo)
       tolerance_deg: 2.0
       kp: 3.0                        # rad/s por rad que falta girar
       min_speed: 0.6                 # por debajo los motores no vencen el rozamiento

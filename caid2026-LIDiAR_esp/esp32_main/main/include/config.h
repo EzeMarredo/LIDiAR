@@ -28,23 +28,16 @@
 #define WHEEL_BASE_M        0.15f   // distancia entre ruedas izq-der (medir)
 #define MAX_WHEEL_SPEED_MS  0.40f   // velocidad lineal a duty maximo (medir)
 
-// ---------- IMU MPU6050 (I2C) ----------
-// Reemplaza a los encoders: el giro se mide con el giroscopo Z (en un skid-steer
-// las ruedas patinan al girar y los pulsos no dicen cuanto giro el robot).
-// Usa los pines que eran de los encoders traseros (nets encoderRTI/RTD). Con los
-// encoders desconectados, los optoacopladores PC817 (U3, U4) quedan cortados y no
-// cargan la linea. ANTES de conectar el IMU, medir con el tester GPIO13 y GPIO14
-// contra GND con la placa prendida: tienen que dar 0 V o 3.3 V, NUNCA 5 V.
-// Alternativa si dan 5 V: GPIO5 (era encoder FL, sin optoacoplador).
-// GPIO2 no: es pin de arranque y en la NodeMCU tiene un LED que carga la linea.
-#define IMU_SDA_PIN         GPIO_NUM_13
-#define IMU_SCL_PIN         GPIO_NUM_14
-#define IMU_I2C_HZ          400000  // bajar a 100000 si aparecen errores de lectura (cables largos)
-#define IMU_PERIOD_MS       5       // 200 Hz
-// Signo de montaje: girando el robot a la IZQUIERDA (antihorario visto desde
-// arriba) el yaw tiene que AUMENTAR. Si disminuye, el chip quedo boca abajo: -1.0f.
-#define IMU_YAW_SIGN        1.0f
-#define IMU_DEBUG           1       // 1: imprime yaw, giro y sesgo cada 1 s por el monitor serie
+// ---------- Encoders (uno por rueda) ----------
+// Delanteros: encoder de ranura (modulo con comparador, flancos limpios).
+// Traseros:   la señal pasa por un optoacoplador PC817 (U3, U4): flancos mas lentos.
+#define ENC_FL_PIN          GPIO_NUM_5    // encoderRDI
+#define ENC_FR_PIN          GPIO_NUM_2    // encoderRDD  (pin de arranque: si falla el flash, girar la rueda)
+#define ENC_RL_PIN          GPIO_NUM_13   // encoderRTI  (via optoacoplador)
+#define ENC_RR_PIN          GPIO_NUM_14   // encoderRTD  (via optoacoplador)
+#define ENC_PPR             20      // ranuras del disco (verificar en las traseras)
+#define ENC_MIN_PULSE_US    2000    // ignora pulsos mas juntos que esto (rebote)
+#define ENC_PERIOD_MS       1000    // solo para /wheel_rpm; navegacion usa /wheel_ticks
 
 // ---------- Ultrasonicos HC-SR04 ----------
 // Un solo TRIG compartido (net 'trigger'): cada disparo mide los 3 a la vez,
@@ -69,3 +62,17 @@
 // ---------- Safety ----------
 #define CMD_TIMEOUT_MS      300
 #define FRONT_STOP_CM       5.0f    // laberinto de 32 cm: el robot llega a ~7 cm de la pared
+
+
+// ---------- IMU (MPU6050 / GY-521) por I2C ----------
+// SDA en GPIO15 y SCL en GPIO0. Son pines de arranque que tienen que estar en ALTO
+// al prender (GPIO0 bajo = modo descarga): los pull-ups del GY-521 los dejan en alto.
+// No se usan GPIO1/GPIO3 porque el chip USB-serie maneja GPIO3 y la consola usa ambos.
+#define IMU_SDA_PIN        GPIO_NUM_15
+#define IMU_SCL_PIN        GPIO_NUM_0
+#define IMU_I2C_ADDR       0x68          // AD0 a GND (0x69 si AD0 a 3.3 V)
+#define IMU_I2C_HZ         100000
+#define IMU_YAW_SIGN       1.0f          // -1.0f si la IMU esta montada boca abajo
+#define IMU_DEADBAND_DPS   0.3f          // giro menor a esto = quieto (reduce la deriva)
+#define IMU_CALIB_SAMPLES  200           // ~1 s de promedio al arrancar (robot quieto)
+#define IMU_FRAME_ID       "base_link"

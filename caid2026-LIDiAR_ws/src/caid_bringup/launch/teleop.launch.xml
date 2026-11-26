@@ -1,12 +1,13 @@
 <!--
   Robot manejado a mano: agente micro-ROS + modelo/TF + cámara + percepción +
-  panel teleop_gui (ruedas, brazo, video en vivo, ultrasónicos y encoders).
+  panel teleop_gui (ruedas, brazo, video en vivo, ultrasónicos, encoders e IMU).
   Sin navegación, brazo automático ni misión: para probar el robot en la pista
   y ver qué detecta la cámara mientras se lo maneja.
 
     ros2 launch caid_bringup teleop.launch.xml agent_docker:=true
     ros2 launch caid_bringup teleop.launch.xml camera:=false   # sin camera_node: el panel lee el video directo
     ros2 launch caid_bringup teleop.launch.xml rqt:=true       # además, visor con las detecciones
+    ros2 launch caid_bringup teleop.launch.xml cam_host:=192.168.0.57   # cámara por IP (otra red)
 
   Video del panel: el servidor de la ESP32-CAM atiende UN cliente a la vez.
     camera:=true  -> camera_node tiene el stream; el panel muestra /camera/image_raw/compressed (cam_view ros)
@@ -36,6 +37,7 @@
     <arg name="agent_docker" value="$(var agent_docker)"/>
     <arg name="rqt"          value="$(var rqt)"/>
     <arg name="domain"       value="$(var domain)"/>
+    <arg name="cam_host"     value="$(var cam_host)"/>
   </include>
 
   <node pkg="caid_teleop" exec="teleop_gui" output="screen">

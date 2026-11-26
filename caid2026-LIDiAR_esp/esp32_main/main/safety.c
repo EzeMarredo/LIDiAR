@@ -65,7 +65,8 @@ static void safety_task(void *arg)
             ESP_LOGW(TAG, "Obstaculo frontal: freno");
         }
 
-        // solo al cambiar de estado: antes se imprimia 20 veces por segundo
+        // solo al cambiar de estado: si no, con el frontal desconectado se imprime
+        // 20 veces por segundo y tapa el resto del monitor
         bool us_ok = ultrasonic_get_cm(US_FRONT) >= 0.0f;
         if (us_ok != us_ok_prev) {
             if (us_ok) {
