@@ -148,6 +148,8 @@ navigation_node:
       front_max: 0.70                # más lejos el cono del HC-SR04 ya toca las paredes laterales
       us_latency: 0.10               # retardo de los ultrasónicos (mediana de 3 + WiFi)
       front_gain: 0.5
+      front_max_yaw_deg: 4.0         # corrige con el frontal solo si mira derecho (inclinado ve paredes de al lado)
+      stop_lead: 0.10                # s que sigue avanzando por inercia al frenar (medir: ver README_navegacion_imu.md)
       speed_scale: 1.0               # velocidad real / pedida: MEDIR (ver README_navegacion_imu.md)
       adapt_speed_scale: true        # la reajusta sola al acercarse a una pared
       side_edge_margin: 0.02         # al abrirse una pared lateral el robot está a cell/2 + esto del centro anterior

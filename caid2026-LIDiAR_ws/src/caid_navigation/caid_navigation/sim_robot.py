@@ -9,7 +9,7 @@ modelo, TF map -> base_footprint). Si se separan, la navegación se perdió.
 Sin cámara: sirve para probar el movimiento y el mapa (explora todo y termina en
 EXPLORED_ALL; después RETURN vuelve al inicio).
 
-Uso: ros2 launch caid_bringup sim_fisico.launch.xml
+Uso: ros2 launch caid_bringup sim_fisico.launch.xml   (maze:=8x8 para el de 3.2 x 3.2 m)
 y después, para que explore:
   ros2 topic pub --once /navigation/command caid_interfaces/msg/NavCommand \
     "{mode: 1, target_color: red, reset_map: true}"
@@ -17,7 +17,7 @@ y después, para que explore:
 
 import math
 
-from caid_navigation.maze_physics import DEFAULT_MAZE, Maze, Robot
+from caid_navigation.maze_physics import Maze, MAZES, Robot
 from geometry_msgs.msg import Point, Twist
 import rclpy
 from rclpy.node import Node
@@ -33,7 +33,12 @@ class SimRobot(Node):
         super().__init__('sim_robot')
         cell = float(self.declare_parameter('cell_length', 0.40).value)
         seed = int(self.declare_parameter('seed', 0).value)
-        self.maze = Maze(DEFAULT_MAZE, cell=cell)
+        name = str(self.declare_parameter('maze', 'default').value)
+        if name not in MAZES:
+            self.get_logger().error(f'Laberinto "{name}" desconocido: uso "default" '
+                                    f'(hay: {", ".join(MAZES)})')
+            name = 'default'
+        self.maze = Maze(MAZES[name], cell=cell)
         self.robot = Robot(
             self.maze, seed=seed,
             speed_gain=float(self.declare_parameter('speed_gain', 0.85).value),
@@ -49,7 +54,7 @@ class SimRobot(Node):
         self.create_subscription(Twist, '/cmd_vel', self._on_cmd, 10)
         self.create_timer(0.02, self._tick)             # 4 pasos de física por tick
         self.create_timer(0.2, self._markers)
-        self.get_logger().info(f'Robot simulado (celda {cell} m)')
+        self.get_logger().info(f'Robot simulado en el laberinto {name} (celda {cell} m)')
 
     def _on_cmd(self, msg):
         self.robot.cmd = (msg.linear.x, msg.angular.z)

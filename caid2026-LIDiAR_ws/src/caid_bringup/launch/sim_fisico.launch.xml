@@ -10,13 +10,15 @@
   y en otra terminal el comando para explorar (está en el docstring de sim_robot.py).
 
   En RViz: la flecha roja es dónde está el robot de verdad; el modelo, dónde cree
-  navigation_node que está. Variar el robot: sim_robot speed_gain:=0.7 drift:=0.4 ...
+  navigation_node que está. Variar el robot: speed_gain:=0.7 drift:=0.4 ...
+  El laberinto de 3.2 x 3.2 m que se arma en la vida real: maze:=8x8
 -->
 <launch>
   <arg name="speed_gain"   default="0.85"/>  <!-- velocidad real / pedida -->
   <arg name="turn_gain"    default="0.70"/>  <!-- giro real / pedido (patinamiento) -->
   <arg name="drift"        default="0.10"/>  <!-- un lado empuja más: rad/s por m/s -->
   <arg name="imu"          default="true"/>
+  <arg name="maze"         default="default"/>  <!-- default (5x5) u 8x8 (caid_navigation/docs/laberinto_8x8.pdf) -->
   <let name="params" value="$(find-pkg-share caid_bringup)/config/caid_params.yaml"/>
   <let name="model"  value="$(find-pkg-share caid_description)/urdf/armadillo.urdf.xacro"/>
 
@@ -27,6 +29,9 @@
 
   <node pkg="caid_navigation" exec="navigation_node" output="screen">
     <param from="$(var params)"/>
+    <!-- lo que lee el frontal del robot simulado centrado frente a una pared
+         (medio pasillo 19 cm - sensor 10 cm adelante); el del robot real se mide -->
+    <param name="maze.front_stop" value="0.09"/>
   </node>
 
   <node pkg="caid_navigation" exec="sim_robot" output="screen">
@@ -34,6 +39,7 @@
     <param name="turn_gain"  value="$(var turn_gain)"/>
     <param name="drift"      value="$(var drift)"/>
     <param name="imu"        value="$(var imu)"/>
+    <param name="maze"       value="$(var maze)"/>
   </node>
   <node pkg="rviz2" exec="rviz2" args="-d $(find-pkg-share caid_bringup)/rviz/sim_fisico.rviz"/>
 </launch>

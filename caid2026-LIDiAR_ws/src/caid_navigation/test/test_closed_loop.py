@@ -21,15 +21,19 @@ import pytest
 rclpy = pytest.importorskip('rclpy')
 msgs = pytest.importorskip('caid_interfaces.msg')
 
-from caid_navigation.maze_physics import DEFAULT_MAZE, Maze, Robot  # noqa: E402,I100
+from caid_navigation.maze_physics import DEFAULT_MAZE, Maze, MAZE_8X8, Robot  # noqa: E402,I100
 from caid_navigation.navigation_node import NavigationNode, Phase  # noqa: E402
 from std_msgs.msg import Float32MultiArray                       # noqa: E402
 
 NavCommand, NavStatus = msgs.NavCommand, msgs.NavStatus
 
 # mismos valores que navigation_node en caid_params.yaml (el nodo del test se
-# crea sin el yaml, con los valores por defecto del código)
-CONFIG = {'cell': 0.40, 'side_wall': 0.25, 'front_wall': 0.30, 'front_stop': 0.07,
+# crea sin el yaml, con los valores por defecto del código). front_stop es lo que
+# lee el frontal con el robot centrado frente a una pared (paso 4 de la
+# calibración): en el robot simulado, medio pasillo (19 cm) menos lo que el
+# sensor está adelantado del centro (10 cm). Con 0.07 cada corrección con la
+# pared de enfrente dejaba el robot 2 cm pasado del centro de la celda.
+CONFIG = {'cell': 0.40, 'side_wall': 0.25, 'front_wall': 0.30, 'front_stop': 0.09,
           'side_target': 0.09}
 # pasillos largos y rectos: prueba la odometría sin encoders y el pasar de largo
 LONG_CORRIDORS = [
@@ -149,8 +153,26 @@ def test_strong_drift_and_bias():
                            robot_kw={'drift': 0.4, 'imu_bias_dps': 1.0, 'speed_gain': 0.75}))
 
 
+@pytest.mark.parametrize('seed,robot_kw,speed_scale', [
+    (0, {}, 0.9),
+    (10, {'drift': 0.4, 'imu_bias_dps': 1.0, 'speed_gain': 0.75}, 0.8),
+])
+def test_maze_8x8(seed, robot_kw, speed_scale):
+    """
+    El laberinto de 3.2 x 3.2 m de docs/laberinto_8x8.pdf (el que se arma de verdad).
+
+    Tiene celdas abiertas a los costados donde el frontal no ve la pared de
+    enfrente sino, si el robot va inclinado, una de la columna de al lado (ver
+    _facing_corridor), y termina la exploración pasando de largo por un pasillo
+    (ver _arrive: el avance no puede quedar en una celda entera al detenerse).
+    """
+    _check(run_closed_loop(MAZE_8X8, seed=seed, overrides={'speed_scale': speed_scale},
+                           robot_kw=robot_kw, t_max=1200.0))
+
+
 if __name__ == '__main__':
-    for name, passages in (('laberinto', DEFAULT_MAZE), ('pasillos largos', LONG_CORRIDORS)):
+    for name, passages in (('laberinto', DEFAULT_MAZE), ('pasillos largos', LONG_CORRIDORS),
+                           ('8x8', MAZE_8X8)):
         for imu in (True, False):
             # las dos variantes con la velocidad medida (0.9 contra 0.85 real); sin IMU,
             # además con el tiempo de giro calibrado: 90° / (1.2 rad/s x 0.7 que gira de verdad)
@@ -158,7 +180,7 @@ if __name__ == '__main__':
             if not imu:
                 over.update({'turn_mode': 'time', 'odom_mode': 'time', 'time_90': 1.87})
             for seed in range(3):
-                r = run_closed_loop(passages, seed=seed, imu=imu, overrides=over)
+                r = run_closed_loop(passages, seed=seed, imu=imu, overrides=over, t_max=1200.0)
                 print(f'{name:16s} IMU={imu!s:5s} seed={seed}: explorar={r["explore"]:8s} '
                       f'volver={r["back"]:8s} t={r["t_total"]:6.1f}s '
                       f'faltan={len(r["missing"])} aristas_falsas={len(r["wrong_edges"])} '

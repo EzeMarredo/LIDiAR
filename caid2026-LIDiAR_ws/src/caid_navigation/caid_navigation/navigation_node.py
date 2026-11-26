@@ -136,6 +136,9 @@ class NavigationNode(Node):
         self.front_odom_max = float(self._p('odom.front_max', 0.70))
         self.us_latency = float(self._p('odom.us_latency', 0.10))
         self.odom_gain = float(self._p('odom.front_gain', 0.5))
+        self.front_max_yaw = math.radians(float(self._p('odom.front_max_yaw_deg', 4.0)))
+        # el robot sigue avanzando ~v·move_stop_lead después de mandar 0 (inercia)
+        self.move_stop_lead = float(self._p('odom.stop_lead', 0.10))
         self.speed_scale = float(self._p('odom.speed_scale', 1.0))
         self.adapt_scale = bool(self._p('odom.adapt_speed_scale', True))
         self.edge_margin = float(self._p('odom.side_edge_margin', 0.02))
@@ -380,6 +383,20 @@ class NavigationNode(Node):
             if 0.02 < c < self.side_wall:
                 self.side_target += 0.1 * (c - self.side_target)
 
+    def _facing_corridor(self):
+        """
+        ¿El robot mira derecho por el pasillo? (para confiar en el frontal).
+
+        El centrado inclina el robot hasta max_correction_deg. Inclinado, el cono de
+        ±8° del HC-SR04 llega a ver de reojo una pared de la columna de al lado (a
+        0.7 m, ~15° alcanzan) y esa lectura no es la pared de enfrente: la
+        corrección movería el avance varios cm para el lado equivocado.
+        Sin IMU no se sabe el rumbo y se confía (como antes).
+        """
+        if not self._imu_ok() or self.yaw_target is None:
+            return True
+        return abs(self._yaw_now() - self.yaw_target) <= self.front_max_yaw
+
     def _front_fix(self):
         """
         Corrige la distancia recorrida con la pared de enfrente (odometría 'fused').
@@ -393,7 +410,7 @@ class NavigationNode(Node):
         """
         f, t = self.front, self._now()
         if (self.phase != Phase.MOVE or f is None or f > self.front_odom_max
-                or self._v_cmd <= 0.0):
+                or self._v_cmd <= 0.0 or not self._facing_corridor()):
             self._front_prev = None
             return
         v = self._v_cmd * self.speed_scale
@@ -654,7 +671,13 @@ class NavigationNode(Node):
         f = self.front
         if f is not None and f <= self.front_stop:
             return self._arrive(by_wall=True)
-        if self.offset >= self.cell:
+        # Llega al centro un poco antes de que el avance marque una celda: al frenar
+        # el robot sigue ~v·stop_lead por inercia y ese tramo no se integra (en
+        # SETTLE el avance vuelve a 0). Sin esto queda ~2 cm pasado en cada parada;
+        # después de girar, ese error es lateral y en una celda sin paredes al
+        # costado no hay con qué corregirlo antes del próximo giro en el lugar.
+        lead = abs(self._v_cmd) * self.speed_scale * self.move_stop_lead
+        if self.offset + lead >= self.cell:
             tw = self._arrive(by_wall=False)
             if tw is not None:
                 return tw                       # se detiene (si no, sigue de largo)
@@ -699,6 +722,11 @@ class NavigationNode(Node):
                 return None
             self.arrows_used = saved
             if rel is None:
+                # se detiene acá (EXPLORED_ALL, llegó, vio el cubo): el avance pasa a
+                # medirse desde el centro de esta celda. Si quedara en ~1 celda, la
+                # orden siguiente (_resume) retrocedería una celda entera creyendo
+                # que el robot quedó corrido, y el mapa quedaría desfasado.
+                self.offset -= self.cell
                 self._execute(None, opened)
                 return Twist()
         self.offset = 0.0

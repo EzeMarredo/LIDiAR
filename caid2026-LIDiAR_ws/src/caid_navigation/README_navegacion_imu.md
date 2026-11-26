@@ -72,7 +72,21 @@ errores de lectura sueltos, bajar `IMU_I2C_HZ` a 100000.
 3. **`turn.min_speed`**: en el panel de teleop, bajar GIRO hasta el mínimo con el
    que el robot todavía gira en el lugar; poner un poco más.
 4. **`maze.front_stop`**: con el robot centrado en una celda frente a una pared,
-   la lectura del frontal.
+   la lectura del frontal. Es la referencia de todas las correcciones con la pared
+   de enfrente: 2 cm mal acá son 2 cm de error en cada parada.
+5. **`odom.stop_lead`** (cuánto sigue por inercia al frenar, en segundos): con el
+   frontal mirando una pared a ~1 m, mandar avance y cortar, mirando el frontal:
+   ```bash
+   ros2 topic pub -r 20 -t 30 /cmd_vel geometry_msgs/msg/Twist "{linear: {x: 0.15}}"
+   ros2 topic echo /ultrasonic --field data     # en otra terminal, antes de lo anterior
+   ```
+   El frontal baja ~1,3 cm por lectura (10 Hz) mientras anda. Cuando la ESP32
+   corta los motores (0,3 s después del último mensaje, por el watchdog) las
+   lecturas empiezan a bajar menos hasta quedar fijas: lo que baja desde la
+   primera lectura "más corta" hasta que se queda quieto es d.
+   `stop_lead = d / (0.15 × speed_scale)`.
+   Si en las celdas sin pared adelante el robot frena sistemáticamente pasado del
+   centro, subirlo; si frena corto, bajarlo.
 
 Todo en `caid_bringup/config/caid_params.yaml`, sección `navigation_node`, y
 `colcon build --packages-select caid_bringup`.
@@ -83,6 +97,14 @@ Todo en `caid_bringup/config/caid_params.yaml`, sección `navigation_node`, y
 ros2 launch caid_bringup sim_fisico.launch.xml
 ros2 topic pub --once /navigation/command caid_interfaces/msg/NavCommand \
   "{mode: 1, target_color: red, reset_map: true}"
+```
+
+Con `maze:=8x8` el simulador usa el laberinto de 3,2 × 3,2 m de
+`docs/laberinto_8x8.pdf` (el que se arma para probar el robot real), así se puede
+comparar celda por celda lo que hace el robot simulado y el real:
+
+```bash
+ros2 launch caid_bringup sim_fisico.launch.xml maze:=8x8
 ```
 
 El robot simulado (`sim_robot`) tiene los defectos del real: velocidad distinta
@@ -107,4 +129,5 @@ python3 test/test_closed_loop.py      # tabla con IMU / sin IMU
 | Se va contra una pared de a poco | yaw con deriva: dejar el robot quieto 2 s al prender; ver el sesgo en el monitor |
 | Cuenta una celda de más/menos en pasillos largos | `odom.speed_scale` y `maze.cell_length` |
 | Se frena en cada celda | lecturas laterales cerca de `side_wall_max` (el pasar de largo exige < 80 % del umbral) |
+| Después de girar queda corrido hacia una pared, en celdas abiertas a los costados | llegó a la celda pasado o corto. El frontal solo corrige el avance si el robot mira derecho (`odom.front_max_yaw_deg`, 4°): inclinado, el cono ve paredes de la columna de al lado. Si pasa igual: medir de nuevo `odom.speed_scale` |
 | Roza las paredes al girar en el lugar | el robot gira sobre su centro: necesita la mitad de su diagonal libre a cada lado. Medir la diagonal del chasis; con 20 × 20 cm en un pasillo de 38 cm el margen es ~5 cm |
