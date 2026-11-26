@@ -132,20 +132,22 @@ navigation_node:
     # time:  solo tiempo x velocidad | ticks: encoders (/wheel_ticks)
     odometry: fused
     maze:
-      # Grilla final informada por la organización: ~40 cm entre centros de celda.
+      # Laberinto de prueba: pasillos de 60 cm (2 tablas de 30 cm por lado de celda).
       # MEDIR EN LA PISTA (centro a centro de dos pasillos paralelos) y ajustar:
-      # la odometría cuenta celdas con este valor (2 cm de error = 1 celda cada 20).
-      cell_length: 0.40
-      # Con ~38 cm de pasillo libre y ~20 cm entre los ultrasónicos laterales, el
-      # robot centrado lee ~9 cm a cada pared. Umbrales a mitad de camino entre
-      # "pared al lado/enfrente" y "abierto". Verificar con el robot en la pista.
-      side_wall_max: 0.25            # lateral menor a esto = hay pared
-      front_wall_max: 0.30           # frontal menor a esto en el centro de celda = hay pared
-      front_stop: 0.07               # distancia a la que frena frente a una pared
-      side_target: 0.09              # lectura lateral con el robot centrado (se reajusta sola con dos paredes)
+      # la odometría cuenta celdas con este valor (2 cm de error = 1 celda cada 30).
+      # Para la grilla de ~40 cm: cell_length 0.40, side_wall_max 0.25,
+      # front_wall_max 0.30, front_stop 0.07, side_target 0.09, odom.front_max 0.70.
+      cell_length: 0.60
+      # Con ~60 cm de pasillo y ~20 cm entre los ultrasónicos laterales, el robot
+      # centrado lee ~20 cm a cada pared; si la pared no está, lee la de la celda
+      # siguiente (>= 80 cm). Umbrales a mitad de camino. Verificar en la pista.
+      side_wall_max: 0.40            # lateral menor a esto = hay pared
+      front_wall_max: 0.45           # frontal menor a esto en el centro de celda = hay pared
+      front_stop: 0.20               # lo que lee el frontal con el robot centrado frente a una pared: MEDIR
+      side_target: 0.20              # lectura lateral con el robot centrado (se reajusta sola con dos paredes)
       learn_side_target: true
     odom:
-      front_max: 0.70                # más lejos el cono del HC-SR04 ya toca las paredes laterales
+      front_max: 1.30                # pasillo de 60 cm: el cono toca las paredes laterales recién a ~2 m
       us_latency: 0.10               # retardo de los ultrasónicos (mediana de 3 + WiFi)
       front_gain: 0.5
       front_max_yaw_deg: 4.0         # corrige con el frontal solo si mira derecho (inclinado ve paredes de al lado)

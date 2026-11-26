@@ -11,7 +11,7 @@
 
   En RViz: la flecha roja es dónde está el robot de verdad; el modelo, dónde cree
   navigation_node que está. Variar el robot: speed_gain:=0.7 drift:=0.4 ...
-  El laberinto de 3.2 x 3.2 m que se arma en la vida real: maze:=8x8
+  Celdas de 60 cm (como caid_params.yaml) por defecto; cell:=0.40 para la grilla chica.
 -->
 <launch>
   <arg name="speed_gain"   default="0.85"/>  <!-- velocidad real / pedida -->
@@ -19,6 +19,7 @@
   <arg name="drift"        default="0.10"/>  <!-- un lado empuja más: rad/s por m/s -->
   <arg name="imu"          default="true"/>
   <arg name="maze"         default="default"/>  <!-- default (5x5) u 8x8 (caid_navigation/docs/laberinto_8x8.pdf) -->
+  <arg name="cell"         default="0.60"/>  <!-- largo de celda [m]: 0.60 (pasillos de 60 cm) o 0.40 -->
   <let name="params" value="$(find-pkg-share caid_bringup)/config/caid_params.yaml"/>
   <let name="model"  value="$(find-pkg-share caid_description)/urdf/armadillo.urdf.xacro"/>
 
@@ -29,9 +30,13 @@
 
   <node pkg="caid_navigation" exec="navigation_node" output="screen">
     <param from="$(var params)"/>
-    <!-- lo que lee el frontal del robot simulado centrado frente a una pared
-         (medio pasillo 19 cm - sensor 10 cm adelante); el del robot real se mide -->
-    <param name="maze.front_stop" value="0.09"/>
+    <!-- la geometría del robot simulado: centrado frente a una pared el frontal
+         lee medio pasillo (cell/2 - 1 cm de pared) menos 10 cm que el sensor
+         está adelantado; los laterales, lo mismo (están a 10 cm del centro).
+         En el robot real estos valores se miden (README_navegacion_imu.md) -->
+    <param name="maze.cell_length" value="$(var cell)"/>
+    <param name="maze.front_stop"  value="$(eval '$(var cell) / 2.0 - 0.11')"/>
+    <param name="maze.side_target" value="$(eval '$(var cell) / 2.0 - 0.11')"/>
   </node>
 
   <node pkg="caid_navigation" exec="sim_robot" output="screen">
@@ -40,6 +45,7 @@
     <param name="drift"      value="$(var drift)"/>
     <param name="imu"        value="$(var imu)"/>
     <param name="maze"       value="$(var maze)"/>
+    <param name="cell_length" value="$(var cell)"/>
   </node>
   <node pkg="rviz2" exec="rviz2" args="-d $(find-pkg-share caid_bringup)/rviz/sim_fisico.rviz"/>
 </launch>
