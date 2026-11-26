@@ -62,3 +62,17 @@
 // ---------- Safety ----------
 #define CMD_TIMEOUT_MS      300
 #define FRONT_STOP_CM       5.0f    // laberinto de 32 cm: el robot llega a ~7 cm de la pared
+
+
+// ---------- IMU (MPU6050 / GY-521) por I2C ----------
+// SDA en GPIO15 y SCL en GPIO0. Son pines de arranque que tienen que estar en ALTO
+// al prender (GPIO0 bajo = modo descarga): los pull-ups del GY-521 los dejan en alto.
+// No se usan GPIO1/GPIO3 porque el chip USB-serie maneja GPIO3 y la consola usa ambos.
+#define IMU_SDA_PIN        GPIO_NUM_15
+#define IMU_SCL_PIN        GPIO_NUM_0
+#define IMU_I2C_ADDR       0x68          // AD0 a GND (0x69 si AD0 a 3.3 V)
+#define IMU_I2C_HZ         100000
+#define IMU_YAW_SIGN       1.0f          // -1.0f si la IMU esta montada boca abajo
+#define IMU_DEADBAND_DPS   0.3f          // giro menor a esto = quieto (reduce la deriva)
+#define IMU_CALIB_SAMPLES  200           // ~1 s de promedio al arrancar (robot quieto)
+#define IMU_FRAME_ID       "base_link"

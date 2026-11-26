@@ -14,8 +14,18 @@ Modos (NavCommand):
   GOTO      ir a una celda conocida (BFS)
   HOLD      quieto
 
+Sensores:
+  paredes y centrado  ultrasónicos (/ultrasonic)
+  avance              `odometry`: ticks (encoders) | time (velocidad x tiempo)
+  giros               `turn.mode`: imu | ticks | time
+  La IMU se usa SOLO para medir cuánto rota el robot cuando gira: no interviene
+  en las decisiones ni en los tramos rectos.
+
 Publica la pose estimada como TF map -> base_footprint (para ver en RViz qué cree
 navigation sobre dónde está el robot).
+
+/ultrasonic, /wheel_ticks e /imu llegan de la ESP32 en best effort: se suscriben con
+qos_profile_sensor_data (un suscriptor reliable no recibiría nada).
 """
 
 from collections import deque
@@ -28,6 +38,8 @@ from geometry_msgs.msg import TransformStamped, Twist
 from rcl_interfaces.msg import ParameterDescriptor
 import rclpy
 from rclpy.node import Node
+from rclpy.qos import qos_profile_sensor_data
+from sensor_msgs.msg import Imu
 from std_msgs.msg import Float32MultiArray, Int32MultiArray
 from tf2_ros import TransformBroadcaster
 
@@ -51,6 +63,11 @@ def step(cell, heading):
 
 def heading_to_yaw(h):
     return math.pi / 2.0 - h * math.pi / 2.0      # rumbo 0 = +y, 1 = +x
+
+
+def wrap(a):
+    """Ángulo a [-pi, pi]."""
+    return math.atan2(math.sin(a), math.cos(a))
 
 
 class Phase(Enum):
@@ -90,9 +107,13 @@ class NavigationNode(Node):
         self.dead = float(self._p('centering.dead_zone', 0.01))
         self.w_max = float(self._p('centering.max_angular', 1.0))
 
-        self.turn_mode = str(self._p('turn.mode', 'ticks'))            # ticks | time
+        self.turn_mode = str(self._p('turn.mode', 'imu'))              # imu | ticks | time
         self.ticks_90 = int(self._p('turn.ticks_90', 6))
         self.time_90 = float(self._p('turn.time_90', 1.3))
+        self.imu_tol = float(self._p('turn.imu_tol_deg', 3.0))         # frena antes (inercia)
+        self.imu_slow_deg = float(self._p('turn.imu_slow_deg', 20.0))  # últimos grados, despacio
+        self.imu_slow_factor = float(self._p('turn.imu_slow_factor', 0.4))
+        self.imu_timeout = float(self._p('imu.timeout', 0.5))
 
         self.settle_time = float(self._p('decision.settle_time', 0.4))
         self.preference = [REL[s] for s in
@@ -120,6 +141,9 @@ class NavigationNode(Node):
         self._prev_t = 0.0
         self.ticks = None                               # (izq, der) pulsos acumulados
         self._last_ticks = None
+        self.yaw = None                                 # rumbo de la IMU [rad] (solo para giros)
+        self._imu_t = 0.0
+        self._turn_last_yaw = None
         self.cubes = {}                                 # color -> (t, x, y) en base_link
 
         self.mode = NavCommand.HOLD
@@ -140,8 +164,12 @@ class NavigationNode(Node):
         self.cmd_pub = self.create_publisher(Twist, '/cmd_vel', 10)
         self.status_pub = self.create_publisher(NavStatus, '/navigation/status', 10)
         self.tf_pub = TransformBroadcaster(self) if self.publish_tf else None
-        self.create_subscription(Float32MultiArray, '/ultrasonic', self._on_us, 10)
-        self.create_subscription(Int32MultiArray, '/wheel_ticks', self._on_ticks, 10)
+        # La ESP32 publica en best effort
+        self.create_subscription(Float32MultiArray, '/ultrasonic', self._on_us,
+                                 qos_profile_sensor_data)
+        self.create_subscription(Int32MultiArray, '/wheel_ticks', self._on_ticks,
+                                 qos_profile_sensor_data)
+        self.create_subscription(Imu, '/imu', self._on_imu, qos_profile_sensor_data)
         self.create_subscription(ArrowDetectionArray, '/perception/arrows', self._on_arrows, 10)
         self.create_subscription(CubeDetection, '/perception/cube', self._on_cube, 10)
         self.create_subscription(NavCommand, '/navigation/command', self._on_cmd, 10)
@@ -149,7 +177,7 @@ class NavigationNode(Node):
         self.create_timer(0.1, self._publish_status)
 
         self.get_logger().info(
-            f'navigation_node listo (celda {self.cell} m, odometría {self.odom_mode}, '
+            f'navigation_node listo (celda {self.cell} m, avance por {self.odom_mode}, '
             f'giros por {self.turn_mode})')
 
     # ================= helpers =================
@@ -159,6 +187,9 @@ class NavigationNode(Node):
 
     def _now(self):
         return self.get_clock().now().nanoseconds * 1e-9
+
+    def _imu_ok(self):
+        return self.yaw is not None and self._now() - self._imu_t <= self.imu_timeout
 
     def _reset_pose(self):
         self.cell_xy = START
@@ -177,6 +208,7 @@ class NavigationNode(Node):
         self.phase = phase
         self._phase_t0 = self._now()
         self._turn_progress = 0.0
+        self._turn_last_yaw = self.yaw if self._imu_ok() else None   # referencia del giro
 
     def _neighbor(self, rel):
         return step(self.cell_xy, self.heading + rel)
@@ -256,6 +288,11 @@ class NavigationNode(Node):
             self.ticks = ((d[0] + d[2]) / 2.0, (d[1] + d[3]) / 2.0)
         elif len(d) >= 2:                       # [izq, der]
             self.ticks = (d[0], d[1])
+
+    def _on_imu(self, msg):
+        q = msg.orientation
+        self.yaw = 2.0 * math.atan2(q.z, q.w)   # la ESP32 solo estima el rumbo
+        self._imu_t = self._now()
 
     def _on_arrows(self, msg):
         if self.phase == Phase.TURN:        # la dirección relativa cambia mientras gira
@@ -376,7 +413,7 @@ class NavigationNode(Node):
             v = min(v, max(0.05, 1.5 * (f - self.front_stop)))   # frena al acercarse a una pared
         tw = Twist()
         tw.linear.x = v
-        tw.angular.z = self.w_center
+        tw.angular.z = self.w_center    # centrado con los ultrasónicos (la IMU no interviene)
         return tw
 
     def _arrive(self, by_wall):
@@ -392,15 +429,32 @@ class NavigationNode(Node):
 
     def _turn_total(self):
         n = 2 if self._turn_rel == 2 else 1
-        return (self.ticks_90 if self.turn_mode == 'ticks' else self.time_90) * n
+        if self.turn_mode == 'ticks':
+            return self.ticks_90 * n
+        if self.turn_mode == 'time':
+            return self.time_90 * n
+        return 90.0 * n - self.imu_tol                       # imu: grados
 
     def _step_turn(self, dt, dticks):
-        self._turn_progress += dticks if self.turn_mode == 'ticks' else dt
-        done = self._turn_progress >= self._turn_total()
+        # La IMU mide cuántos grados rotó el robot desde que empezó el giro
+        if self.turn_mode == 'imu':
+            if self._imu_ok():
+                if self._turn_last_yaw is not None:
+                    self._turn_progress += abs(math.degrees(wrap(self.yaw - self._turn_last_yaw)))
+                self._turn_last_yaw = self.yaw
+            else:                                            # sin IMU: por tiempo, en grados
+                self._turn_progress += dt * 90.0 / self.time_90
+                self._turn_last_yaw = None
+        elif self.turn_mode == 'ticks':
+            self._turn_progress += dticks
+        else:
+            self._turn_progress += dt
+        total = self._turn_total()
+        done = self._turn_progress >= total
 
         n = 2 if self._turn_rel == 2 else 1
         if not done and self._now() - self._phase_t0 > 3.0 * self.time_90 * n:
-            self.get_logger().warn('Giro terminado por timeout (¿llegan los /wheel_ticks?)')
+            self.get_logger().warn('Giro terminado por timeout (¿llegan /imu o /wheel_ticks?)')
             done = True
 
         if done:
@@ -411,8 +465,11 @@ class NavigationNode(Node):
             self._start(Phase.MOVE)
             return Twist()
 
+        w = self.w_turn
+        if self.turn_mode == 'imu' and total - self._turn_progress < self.imu_slow_deg:
+            w *= self.imu_slow_factor                        # últimos grados más despacio
         tw = Twist()
-        tw.angular.z = self.w_turn if self._turn_rel in (-1, 2) else -self.w_turn
+        tw.angular.z = w if self._turn_rel in (-1, 2) else -w
         return tw
 
     def _step_backup(self, dt, dticks):

@@ -1,3 +1,4 @@
+#include <math.h>
 #include <string.h>
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
@@ -14,6 +15,7 @@
 #include <rmw_microros/rmw_microros.h>
 #include <uros_network_interfaces.h>
 #include <geometry_msgs/msg/twist.h>
+#include <sensor_msgs/msg/imu.h>
 #include <std_msgs/msg/bool.h>
 #include <std_msgs/msg/float32_multi_array.h>
 #include <std_msgs/msg/int32_multi_array.h>
@@ -23,13 +25,11 @@
 #include "encoder.h"
 #include "ultrasonic.h"
 #include "arm.h"
+#include "imu.h"
 #include "safety.h"
 
 static const char *TAG = "MAIN";
 
-<<<<<<< Updated upstream
-#define RCCHECK(fn) { rcl_ret_t rc = fn; if (rc != RCL_RET_OK) { \
-=======
 // 1: mueve los servos solo, sin WiFi ni micro-ROS (diagnostico de hardware)
 #define ARM_SELFTEST 0
 
@@ -37,26 +37,24 @@ static const char *TAG = "MAIN";
 #define PING_TIMEOUT_MS  200
 #define PING_ATTEMPTS    3      // fallos seguidos antes de considerar el enlace caido
 #define RSSI_PERIOD_MS   5000   // log de la intensidad de la senal WiFi
+#define TIMER_MS         50     // 20 Hz: IMU cada ciclo; ultrasonicos y ticks cada 2; rpm y brazo cada 4
 
 // Corta la creacion de entidades si algo falla (sin matar la tarea)
 #define RCCHECK_RET(fn) { rcl_ret_t rc = fn; if (rc != RCL_RET_OK) { \
->>>>>>> Stashed changes
     ESP_LOGE(TAG, "Fallo %s:%d (%d): %s", __FILE__, __LINE__, (int)rc, \
              rcl_get_error_string().str); \
     rcl_reset_error(); return false; } }
 
 // ---------- micro-ROS ----------
-<<<<<<< Updated upstream
-=======
 // Todo en BEST EFFORT: con WiFi con perdidas, RELIABLE frena todo el canal hasta
-// reenviar el paquete perdido. Los datos se mandan de forma continua, asi que perder
-// uno no importa. En la PC, los suscriptores de estos topicos tienen que ser best
-// effort (qos_profile_sensor_data).
+// reenviar el paquete perdido. En la PC, los suscriptores de estos topicos tienen
+// que ser best effort (qos_profile_sensor_data).
+// Son 5 publishers: colcon.meta tiene que tener RMW_UXRCE_MAX_PUBLISHERS >= 5.
 typedef enum {
-    WAITING_AGENT,          // buscando al agente
-    AGENT_AVAILABLE,        // respondio: crear nodo, topics, timer
-    AGENT_CONNECTED,        // funcionando
-    AGENT_DISCONNECTED,     // se corto: borrar todo y volver a buscar
+    WAITING_AGENT,
+    AGENT_AVAILABLE,
+    AGENT_CONNECTED,
+    AGENT_DISCONNECTED,
 } uros_state_t;
 
 static rcl_allocator_t     alloc;
@@ -68,14 +66,14 @@ static rcl_node_t          node;
 static rcl_timer_t         timer;
 static rclc_executor_t     exec;
 
->>>>>>> Stashed changes
 static rcl_subscription_t sub_cmd_vel;
 static rcl_subscription_t sub_arm;
 static rcl_subscription_t sub_arm_enable;
 static rcl_publisher_t    pub_ultra;
 static rcl_publisher_t    pub_rpm;
-static rcl_publisher_t    pub_arm_state;
 static rcl_publisher_t    pub_ticks;
+static rcl_publisher_t    pub_arm_state;
+static rcl_publisher_t    pub_imu;
 
 static geometry_msgs__msg__Twist        msg_cmd_vel;     // m/s, rad/s
 static std_msgs__msg__Float32MultiArray msg_arm;         // [base, hombro, codo, pinza] grados
@@ -84,12 +82,14 @@ static std_msgs__msg__Float32MultiArray msg_arm_state;   // [base, hombro, codo,
 static std_msgs__msg__Float32MultiArray msg_ultra;       // [front, left, right] m (-1 = sin respuesta)
 static std_msgs__msg__Float32MultiArray msg_rpm;         // [FL, FR, RL, RR] rpm
 static std_msgs__msg__Int32MultiArray   msg_ticks;       // [FL, FR, RL, RR] pulsos acumulados
+static sensor_msgs__msg__Imu            msg_imu;         // rumbo (yaw), giroscopo y acelerometro
 
 static float   arm_buf[4];
 static float   arm_state_buf[4];
 static float   ultra_buf[3];
 static float   rpm_buf[ENC_COUNT];
 static int32_t ticks_buf[ENC_COUNT];
+static char    imu_frame[] = IMU_FRAME_ID;
 
 static inline float cm_to_m(float cm)
 {
@@ -126,7 +126,28 @@ static void arm_enable_cb(const void *in)
     arm_enable(m->data);
 }
 
-// 10 Hz: ultrasonicos y ticks (navegacion los necesita). 5 Hz: rpm y estado del brazo.
+static void publish_imu(void)
+{
+    imu_data_t d;
+    if (!imu_get(&d)) return;               // sin IMU: no se publica
+
+    int64_t ns = rmw_uros_epoch_nanos();    // hora sincronizada con el agente
+    msg_imu.header.stamp.sec     = (int32_t)(ns / 1000000000LL);
+    msg_imu.header.stamp.nanosec = (uint32_t)(ns % 1000000000LL);
+
+    msg_imu.orientation.x = 0.0;            // solo rumbo (yaw): roll y pitch no se estiman
+    msg_imu.orientation.y = 0.0;
+    msg_imu.orientation.z = sinf(d.yaw * 0.5f);
+    msg_imu.orientation.w = cosf(d.yaw * 0.5f);
+    msg_imu.angular_velocity.x = d.gx;
+    msg_imu.angular_velocity.y = d.gy;
+    msg_imu.angular_velocity.z = d.gz;
+    msg_imu.linear_acceleration.x = d.ax;
+    msg_imu.linear_acceleration.y = d.ay;
+    msg_imu.linear_acceleration.z = d.az;
+    rcl_publish(&pub_imu, &msg_imu, NULL);
+}
+
 static void timer_cb(rcl_timer_t *t, int64_t last)
 {
     (void)last;
@@ -134,20 +155,22 @@ static void timer_cb(rcl_timer_t *t, int64_t last)
     static uint32_t n = 0;
     n++;
 
-    ultra_buf[0] = cm_to_m(ultrasonic_get_cm(US_FRONT));
-    ultra_buf[1] = cm_to_m(ultrasonic_get_cm(US_LEFT));
-    ultra_buf[2] = cm_to_m(ultrasonic_get_cm(US_RIGHT));
-    rcl_publish(&pub_ultra, &msg_ultra, NULL);
+    publish_imu();                                          // 20 Hz
 
-    encoder_get_all_ticks(ticks_buf);
-    rcl_publish(&pub_ticks, &msg_ticks, NULL);
+    if (n % 2 == 0) {                                       // 10 Hz
+        ultra_buf[0] = cm_to_m(ultrasonic_get_cm(US_FRONT));
+        ultra_buf[1] = cm_to_m(ultrasonic_get_cm(US_LEFT));
+        ultra_buf[2] = cm_to_m(ultrasonic_get_cm(US_RIGHT));
+        rcl_publish(&pub_ultra, &msg_ultra, NULL);
 
-    if (n % 2 == 0) {
-        for (int i = 0; i < ENC_COUNT; i++) rpm_buf[i] = encoder_get_rpm((enc_id_t)i);
-        rcl_publish(&pub_rpm, &msg_rpm, NULL);
-    } else {
+        encoder_get_all_ticks(ticks_buf);
+        rcl_publish(&pub_ticks, &msg_ticks, NULL);
+    } else if (n % 4 == 1) {                                // 5 Hz
         arm_get_state(arm_state_buf);
         rcl_publish(&pub_arm_state, &msg_arm_state, NULL);
+    } else {                                                // 5 Hz
+        for (int i = 0; i < ENC_COUNT; i++) rpm_buf[i] = encoder_get_rpm((enc_id_t)i);
+        rcl_publish(&pub_rpm, &msg_rpm, NULL);
     }
 }
 
@@ -156,6 +179,24 @@ static void set_array(std_msgs__msg__Float32MultiArray *m, float *buf, size_t ca
     m->data.data     = buf;
     m->data.capacity = cap;
     m->data.size     = size;
+}
+
+static void imu_msg_init(void)
+{
+    memset(&msg_imu, 0, sizeof(msg_imu));
+    msg_imu.header.frame_id.data     = imu_frame;
+    msg_imu.header.frame_id.size     = strlen(imu_frame);
+    msg_imu.header.frame_id.capacity = sizeof(imu_frame);
+    // Covarianzas (diagonal): roll y pitch desconocidos, yaw integrado
+    msg_imu.orientation_covariance[0]         = 1e6;
+    msg_imu.orientation_covariance[4]         = 1e6;
+    msg_imu.orientation_covariance[8]         = 0.01;
+    msg_imu.angular_velocity_covariance[0]    = 1e-4;
+    msg_imu.angular_velocity_covariance[4]    = 1e-4;
+    msg_imu.angular_velocity_covariance[8]    = 1e-4;
+    msg_imu.linear_acceleration_covariance[0] = 0.04;
+    msg_imu.linear_acceleration_covariance[4] = 0.04;
+    msg_imu.linear_acceleration_covariance[8] = 0.04;
 }
 
 // ---------- ciclo de vida de micro-ROS ----------
@@ -174,39 +215,22 @@ static bool uros_options_init(void)
 static bool create_entities(void)
 {
     // handles en cero: si algo falla a mitad de camino, destroy_entities no rompe nada
-    node          = rcl_get_zero_initialized_node();
-    timer         = rcl_get_zero_initialized_timer();
-    exec          = rclc_executor_get_zero_initialized_executor();
-    sub_cmd_vel   = rcl_get_zero_initialized_subscription();
-    sub_arm       = rcl_get_zero_initialized_subscription();
+    node           = rcl_get_zero_initialized_node();
+    timer          = rcl_get_zero_initialized_timer();
+    exec           = rclc_executor_get_zero_initialized_executor();
+    sub_cmd_vel    = rcl_get_zero_initialized_subscription();
+    sub_arm        = rcl_get_zero_initialized_subscription();
     sub_arm_enable = rcl_get_zero_initialized_subscription();
-    pub_ultra     = rcl_get_zero_initialized_publisher();
-    pub_rpm       = rcl_get_zero_initialized_publisher();
-    pub_arm_state = rcl_get_zero_initialized_publisher();
-    pub_ticks     = rcl_get_zero_initialized_publisher();
+    pub_ultra      = rcl_get_zero_initialized_publisher();
+    pub_rpm        = rcl_get_zero_initialized_publisher();
+    pub_ticks      = rcl_get_zero_initialized_publisher();
+    pub_arm_state  = rcl_get_zero_initialized_publisher();
+    pub_imu        = rcl_get_zero_initialized_publisher();
 
     RCCHECK_RET(rclc_support_init_with_options(&support, 0, NULL, &init_opts, &alloc));
     support_ok = true;
     RCCHECK_RET(rclc_node_init_default(&node, "esp32_main", "", &support));
 
-<<<<<<< Updated upstream
-    // Entradas
-    RCCHECK(rclc_subscription_init_default(&sub_cmd_vel, &node,
-        ROSIDL_GET_MSG_TYPE_SUPPORT(geometry_msgs, msg, Twist), "cmd_vel"));
-    RCCHECK(rclc_subscription_init_default(&sub_arm, &node,
-        ROSIDL_GET_MSG_TYPE_SUPPORT(std_msgs, msg, Float32MultiArray), "arm/command"));
-    RCCHECK(rclc_subscription_init_default(&sub_arm_enable, &node,
-        ROSIDL_GET_MSG_TYPE_SUPPORT(std_msgs, msg, Bool), "arm/enable"));
-
-    // Salidas
-    RCCHECK(rclc_publisher_init_default(&pub_ultra, &node,
-        ROSIDL_GET_MSG_TYPE_SUPPORT(std_msgs, msg, Float32MultiArray), "ultrasonic"));
-    RCCHECK(rclc_publisher_init_default(&pub_rpm, &node,
-        ROSIDL_GET_MSG_TYPE_SUPPORT(std_msgs, msg, Float32MultiArray), "wheel_rpm"));
-    RCCHECK(rclc_publisher_init_default(&pub_ticks, &node,
-        ROSIDL_GET_MSG_TYPE_SUPPORT(std_msgs, msg, Int32MultiArray), "wheel_ticks"));
-    RCCHECK(rclc_publisher_init_default(&pub_arm_state, &node,
-=======
     // Entradas (best effort)
     RCCHECK_RET(rclc_subscription_init_best_effort(&sub_cmd_vel, &node,
         ROSIDL_GET_MSG_TYPE_SUPPORT(geometry_msgs, msg, Twist), "cmd_vel"));
@@ -223,8 +247,9 @@ static bool create_entities(void)
     RCCHECK_RET(rclc_publisher_init_best_effort(&pub_ticks, &node,
         ROSIDL_GET_MSG_TYPE_SUPPORT(std_msgs, msg, Int32MultiArray), "wheel_ticks"));
     RCCHECK_RET(rclc_publisher_init_best_effort(&pub_arm_state, &node,
->>>>>>> Stashed changes
         ROSIDL_GET_MSG_TYPE_SUPPORT(std_msgs, msg, Float32MultiArray), "arm/state"));
+    RCCHECK_RET(rclc_publisher_init_best_effort(&pub_imu, &node,
+        ROSIDL_GET_MSG_TYPE_SUPPORT(sensor_msgs, msg, Imu), "imu"));
 
     set_array(&msg_arm,       arm_buf,       4,         0);
     set_array(&msg_arm_state, arm_state_buf, 4,         4);
@@ -233,8 +258,9 @@ static bool create_entities(void)
     msg_ticks.data.data     = ticks_buf;
     msg_ticks.data.capacity = ENC_COUNT;
     msg_ticks.data.size     = ENC_COUNT;
+    imu_msg_init();
 
-    RCCHECK_RET(rclc_timer_init_default2(&timer, &support, RCL_MS_TO_NS(100), timer_cb, true));
+    RCCHECK_RET(rclc_timer_init_default2(&timer, &support, RCL_MS_TO_NS(TIMER_MS), timer_cb, true));
 
     RCCHECK_RET(rclc_executor_init(&exec, &support.context, 4, &alloc));
     RCCHECK_RET(rclc_executor_add_subscription(&exec, &sub_cmd_vel, &msg_cmd_vel,
@@ -244,13 +270,17 @@ static bool create_entities(void)
     RCCHECK_RET(rclc_executor_add_subscription(&exec, &sub_arm_enable, &msg_arm_enable,
                                                arm_enable_cb, ON_NEW_DATA));
     RCCHECK_RET(rclc_executor_add_timer(&exec, &timer));
+
+    // Hora del agente para los timestamps de /imu (si falla, se publica igual)
+    if (rmw_uros_sync_session(1000) != RMW_RET_OK) {
+        ESP_LOGW(TAG, "No se pudo sincronizar el reloj con el agente");
+    }
     return true;
 }
 
 static void destroy_entities(void)
 {
     if (!support_ok) return;
-    // sin esperar al agente (que justamente no responde) al borrar
     rmw_context_t *ctx = rcl_context_get_rmw_context(&support.context);
     (void)rmw_uros_set_context_entity_destroy_session_timeout(ctx, 0);
 
@@ -258,6 +288,7 @@ static void destroy_entities(void)
     (void)rcl_publisher_fini(&pub_rpm, &node);
     (void)rcl_publisher_fini(&pub_ticks, &node);
     (void)rcl_publisher_fini(&pub_arm_state, &node);
+    (void)rcl_publisher_fini(&pub_imu, &node);
     (void)rcl_subscription_fini(&sub_cmd_vel, &node);
     (void)rcl_subscription_fini(&sub_arm, &node);
     (void)rcl_subscription_fini(&sub_arm_enable, &node);
@@ -289,10 +320,6 @@ static void uros_task(void *arg)
     uros_state_t state = WAITING_AGENT;
     int64_t last_ping = 0, last_rssi = 0;
 
-<<<<<<< Updated upstream
-    ESP_LOGI(TAG, "micro-ROS listo (domain %d)", CAID_ROS_DOMAIN_ID);
-=======
->>>>>>> Stashed changes
     while (1) {
         switch (state) {
         case WAITING_AGENT:
@@ -343,8 +370,6 @@ static void uros_task(void *arg)
     }
 }
 
-<<<<<<< Updated upstream
-=======
 // El componente de micro-ROS reintenta el WiFi un numero limitado de veces:
 // este handler reintenta siempre.
 static void wifi_retry_handler(void *arg, esp_event_base_t base, int32_t id, void *data)
@@ -358,7 +383,6 @@ static void wifi_retry_handler(void *arg, esp_event_base_t base, int32_t id, voi
 #if ARM_SELFTEST
 static void arm_selftest_task(void *arg)
 {
-    // Movimientos chicos alrededor de 90 para no forzar contra los topes
     static const float seq[][4] = {
         {90, 90, 90, 90},
         {70, 90, 90, 90}, {110, 90, 90, 90}, {90, 90, 90, 90},   // base
@@ -369,8 +393,6 @@ static void arm_selftest_task(void *arg)
     arm_enable(true);
     while (1) {
         for (size_t i = 0; i < sizeof(seq) / sizeof(seq[0]); i++) {
-            ESP_LOGI(TAG, "selftest: base=%.0f hombro=%.0f codo=%.0f pinza=%.0f",
-                     seq[i][0], seq[i][1], seq[i][2], seq[i][3]);
             arm_set_joint(JOINT_BASE,     seq[i][0]);
             arm_set_joint(JOINT_SHOULDER, seq[i][1]);
             arm_set_joint(JOINT_ELBOW,    seq[i][2]);
@@ -381,7 +403,6 @@ static void arm_selftest_task(void *arg)
 }
 #endif
 
->>>>>>> Stashed changes
 void app_main(void)
 {
     ESP_LOGI(TAG, "CAID 2026 LIDiAR - esp32_main");
@@ -393,16 +414,19 @@ void app_main(void)
     encoders_init();
     ultrasonics_start();
     arm_init();      // servos sueltos hasta el primer /arm/command
+    imu_init();      // calibra el giroscopo al arrancar: robot QUIETO el primer segundo
+
+#if ARM_SELFTEST
+    xTaskCreate(arm_selftest_task, "arm_test", 3072, NULL, 3, NULL);
+    return;          // no arranca WiFi ni micro-ROS
+#endif
+
     safety_init();   // prioridad 10, independiente de micro-ROS
 
     ESP_ERROR_CHECK(uros_network_interface_initialize());
     esp_wifi_set_ps(WIFI_PS_NONE);   // sin ahorro de energia: menos latencia en micro-ROS
-<<<<<<< Updated upstream
-    
-=======
     ESP_ERROR_CHECK(esp_event_handler_register(WIFI_EVENT, WIFI_EVENT_STA_DISCONNECTED,
                                                &wifi_retry_handler, NULL));
->>>>>>> Stashed changes
 
     xTaskCreate(uros_task, "uros", 16000, NULL, 5, NULL);
 }
