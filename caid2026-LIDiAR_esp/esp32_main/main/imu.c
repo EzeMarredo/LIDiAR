@@ -10,9 +10,14 @@
 #include "freertos/task.h"
 
 // MPU6050 (y compatibles: MPU6500/9250, ICM-20689) por I2C.
-// Tarea a 100 Hz: lee acelerometro y giroscopo, resta el bias del giroscopo
-// (calibrado al arrancar con el robot quieto) e integra el rumbo (yaw).
-// Si la IMU no responde, la tarea reintenta sola cada 1 s.
+//
+// Funciona con la IMU montada en CUALQUIER orientacion (acostada, parada, de costado):
+// al arrancar, con el robot quieto sobre el piso, el acelerometro mide la gravedad y
+// de ahi sale el vector "arriba" en el sistema del chip. El giro del robot sobre el
+// piso (yaw) es la proyeccion del giroscopo sobre ese vector.
+//
+// Tarea a 100 Hz: lee acelerometro y giroscopo, resta el bias del giroscopo, proyecta
+// sobre el eje vertical e integra el rumbo. Si la IMU no responde, reintenta cada 1 s.
 
 #define I2C_PORT          I2C_NUM_0
 #define IMU_PERIOD_MS     10
@@ -30,13 +35,18 @@
 #define GRAVITY           9.80665f
 #define DEG2RAD           0.017453293f
 
+#define G_MIN             7.0f        // gravedad medida fuera de [G_MIN, G_MAX]:
+#define G_MAX             12.5f       // el robot se movio durante la calibracion
+#define CALIB_TRIES       5
+
 static const char *TAG = "imu";
 
 static portMUX_TYPE   s_mux = portMUX_INITIALIZER_UNLOCKED;
 static imu_data_t     s_data;
 static volatile bool  s_ok = false;
 static bool           s_driver = false;
-static float          s_bias[3];
+static float          s_bias[3];                 // bias del giroscopo [deg/s], ejes del chip
+static float          s_up[3] = { 0, 0, 1 };     // vector unitario "arriba", ejes del chip
 static float          s_yaw = 0.0f;
 
 static inline float wrap_pi(float a)
@@ -46,8 +56,7 @@ static inline float wrap_pi(float a)
     return a;
 }
 
-// Destraba el bus: si la ESP32 se reinicia a mitad de una transaccion, la IMU
-// puede quedar sosteniendo SDA en 0.
+// Destraba el bus: si la IMU quedo a mitad de una transaccion sosteniendo SDA en 0
 static void bus_clear(void)
 {
     gpio_config_t c = {
@@ -137,23 +146,60 @@ static bool read_raw(float acc[3], float gyr_dps[3])
     return true;
 }
 
-// Promedio del giroscopo con el robot quieto = bias a restar
+// Con el robot QUIETO sobre el piso: bias del giroscopo y vector "arriba" (gravedad)
 static bool calibrate(void)
 {
-    float sum[3] = { 0 };
-    int n = 0;
-    for (int i = 0; i < IMU_CALIB_SAMPLES; i++) {
-        float a[3], g[3];
-        if (read_raw(a, g)) {
-            for (int k = 0; k < 3; k++) sum[k] += g[k];
-            n++;
+    static const char *AXIS = "XYZ";
+
+    for (int attempt = 1; attempt <= CALIB_TRIES; attempt++) {
+        float gsum[3] = { 0 }, asum[3] = { 0 };
+        int n = 0;
+        for (int i = 0; i < IMU_CALIB_SAMPLES; i++) {
+            float a[3], g[3];
+            if (read_raw(a, g)) {
+                for (int k = 0; k < 3; k++) {
+                    gsum[k] += g[k];
+                    asum[k] += a[k];
+                }
+                n++;
+            }
+            vTaskDelay(pdMS_TO_TICKS(5));
         }
-        vTaskDelay(pdMS_TO_TICKS(5));
+        if (n < IMU_CALIB_SAMPLES / 2) return false;
+
+        float am[3];
+        for (int k = 0; k < 3; k++) am[k] = asum[k] / n;
+        float norm = sqrtf(am[0] * am[0] + am[1] * am[1] + am[2] * am[2]);
+        if (norm < G_MIN || norm > G_MAX) {
+            ESP_LOGW(TAG, "gravedad medida %.2f m/s2 (intento %d): ¿se movio el robot? "
+                          "recalibrando", norm, attempt);
+            vTaskDelay(pdMS_TO_TICKS(500));
+            continue;
+        }
+
+        for (int k = 0; k < 3; k++) {
+            s_bias[k] = gsum[k] / n;
+            s_up[k] = am[k] / norm;            // el acelerometro quieto mide +g hacia ARRIBA
+        }
+
+        // eje del chip mas alineado con la vertical (solo para el log)
+        int dom = 0;
+        for (int k = 1; k < 3; k++)
+            if (fabsf(s_up[k]) > fabsf(s_up[dom])) dom = k;
+
+        ESP_LOGI(TAG, "bias giroscopo [deg/s]: x=%.2f y=%.2f z=%.2f",
+                 s_bias[0], s_bias[1], s_bias[2]);
+        ESP_LOGI(TAG, "vertical en ejes del chip: (%.2f, %.2f, %.2f) -> eje vertical %c%c "
+                      "(|g| = %.2f m/s2)", s_up[0], s_up[1], s_up[2],
+                 s_up[dom] >= 0 ? '+' : '-', AXIS[dom], norm);
+        if (fabsf(s_up[dom]) < 0.9f) {
+            ESP_LOGW(TAG, "la IMU esta inclinada (ningun eje vertical): el giro se calcula "
+                          "igual, proyectado sobre la vertical");
+        }
+        return true;
     }
-    if (n < IMU_CALIB_SAMPLES / 2) return false;
-    for (int k = 0; k < 3; k++) s_bias[k] = sum[k] / n;
-    ESP_LOGI(TAG, "bias giroscopo [deg/s]: x=%.2f y=%.2f z=%.2f", s_bias[0], s_bias[1], s_bias[2]);
-    return true;
+    ESP_LOGE(TAG, "no se pudo calibrar: dejar el robot QUIETO al encender");
+    return false;
 }
 
 static void imu_task(void *arg)
@@ -194,19 +240,22 @@ static void imu_task(void *arg)
         last_t = now;
         if (dt > 0.1f) dt = 0.1f;
 
-        float gx = g[0] - s_bias[0];
-        float gy = g[1] - s_bias[1];
-        float gz = (g[2] - s_bias[2]) * IMU_YAW_SIGN;
-        float gz_int = fabsf(gz) < IMU_DEADBAND_DPS ? 0.0f : gz;   // quieto: no deriva
+        float gb[3];                                     // giroscopo sin bias [deg/s]
+        for (int k = 0; k < 3; k++) gb[k] = g[k] - s_bias[k];
+
+        // giro del robot sobre el piso = giroscopo proyectado sobre la vertical
+        // (positivo = giro a la izquierda, visto desde arriba)
+        float wz = (gb[0] * s_up[0] + gb[1] * s_up[1] + gb[2] * s_up[2]) * IMU_YAW_SIGN;
+        float wz_int = fabsf(wz) < IMU_DEADBAND_DPS ? 0.0f : wz;   // quieto: no deriva
 
         portENTER_CRITICAL(&s_mux);
-        s_yaw = wrap_pi(s_yaw + gz_int * DEG2RAD * dt);
-        s_data.ax = a[0];
+        s_yaw = wrap_pi(s_yaw + wz_int * DEG2RAD * dt);
+        s_data.ax = a[0];                                // ejes del chip
         s_data.ay = a[1];
         s_data.az = a[2];
-        s_data.gx = gx * DEG2RAD;
-        s_data.gy = gy * DEG2RAD;
-        s_data.gz = gz * DEG2RAD;
+        s_data.gx = gb[0] * DEG2RAD;                     // ejes del chip
+        s_data.gy = gb[1] * DEG2RAD;
+        s_data.gz = wz * DEG2RAD;                        // giro del ROBOT (vertical)
         s_data.yaw = s_yaw;
         portEXIT_CRITICAL(&s_mux);
 
