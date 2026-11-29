@@ -1,9 +1,10 @@
 /*
- * CAID 2026 - ESP32-CAM (AI-Thinker): stream MJPEG por WiFi
+ * CAID 2026 - ESP32-CAM (AI-Thinker): stream MJPEG por WiFi + servo de la camara
  *
  *   http://<IP>:81/stream -> stream MJPEG (el que consume el nodo ROS 2)
  *   http://<IP>/capture   -> un solo JPEG (para probar en el navegador)
  *   http://<IP>/control?var=<nombre>&val=<entero> -> cambia un ajuste del sensor
+ *   http://<IP>/control?var=servo&val=<0..180>    -> mueve el servo de la camara
  *   http://<IP>/status    -> ajustes actuales en JSON
  *   http://<IP>/          -> pagina con links
  *
@@ -12,6 +13,11 @@
  * solo servidor, mientras alguien mira el stream no se puede usar /control.
  * El stream va en el puerto 81 y lo demas en el 80 (igual que el ejemplo
  * CameraWebServer de Espressif).
+ *
+ * Servo: GPIO4 -> R2 (4K7) -> base del NPN Q1 -> colector con pull-up a 5 V
+ * (PWMGiro, conector P1). El transistor INVIERTE la senal: el PWM sale invertido.
+ * OJO: en la AI-Thinker el GPIO4 tambien maneja el LED flash, que con el PWM
+ * invertido queda prendido casi todo el tiempo. Desoldar el LED o su resistencia.
  */
 
 #include <stdlib.h>
@@ -27,18 +33,40 @@
 #include "esp_camera.h"
 #include "esp_http_server.h"
 #include "esp_timer.h"
+#include "driver/ledc.h"
+#include "lwip/ip4_addr.h"
 
 // ======================= CONFIG =======================
-// Red WiFi. Para usar otra red (la de tu casa, el router de la competencia)
-// sin tocar este archivo ni subir claves a git, crear main/wifi_secrets.h con:
-//     #define WIFI_SSID     "MiRed"
-//     #define WIFI_PASSWORD "MiClave"
-// Ese archivo esta en .gitignore. Si no existe, se usa la red de la Fundacion.
+// Red WiFi (y, opcionalmente, IP fija) para cada red: crear main/wifi_secrets.h con
+//     #define WIFI_SSID         "MiRed"
+//     #define WIFI_PASSWORD     "MiClave"
+//   y, si se quiere IP fija en esa red:
+//     #define CAM_USE_STATIC_IP 1
+//     #define CAM_STATIC_IP     "172.16.0.245"
+//     #define CAM_STATIC_GW     "172.16.0.1"
+//     #define CAM_STATIC_MASK   "255.255.255.0"
+// Ese archivo esta en .gitignore. Si no existe, se usa la red de la Fundacion con DHCP.
 #if __has_include("wifi_secrets.h")
 #include "wifi_secrets.h"
-#else
+#endif
+
+#ifndef WIFI_SSID
 #define WIFI_SSID     "Ingenieria"
 #define WIFI_PASSWORD "!fund4cion."
+#endif
+
+// IP fija OPCIONAL: si wifi_secrets.h no la define, usa DHCP (la IP que le de la red)
+#ifndef CAM_USE_STATIC_IP
+#define CAM_USE_STATIC_IP 0
+#endif
+#ifndef CAM_STATIC_IP
+#define CAM_STATIC_IP     "0.0.0.0"
+#endif
+#ifndef CAM_STATIC_GW
+#define CAM_STATIC_GW     "0.0.0.0"
+#endif
+#ifndef CAM_STATIC_MASK
+#define CAM_STATIC_MASK   "255.255.255.0"
 #endif
 
 // Orientacion de la imagen segun como quedo montada la camara.
@@ -46,6 +74,18 @@
 // tiene que verse apuntando a la izquierda en /capture.
 #define CAM_VFLIP   0
 #define CAM_HMIRROR 0
+
+// Servo de la camara
+#define SERVO_GPIO      4
+#define SERVO_INVERT    1                   // el transistor Q1 invierte la senal
+#define SERVO_MODE      LEDC_LOW_SPEED_MODE
+#define SERVO_TIMER     LEDC_TIMER_1        // TIMER_0 / CHANNEL_0 los usa la camara (XCLK)
+#define SERVO_CHANNEL   LEDC_CHANNEL_1
+#define SERVO_FREQ_HZ   50
+#define SERVO_RES_BITS  14
+#define SERVO_MIN_US    500
+#define SERVO_MAX_US    2500
+#define SERVO_HOME_DEG  90
 // ======================================================
 
 static const char *TAG = "esp32cam";
@@ -68,9 +108,52 @@ static const char *TAG = "esp32cam";
 #define CAM_PIN_HREF  23
 #define CAM_PIN_PCLK  22
 
+// ---------- Servo ----------
+static int s_servo_deg = SERVO_HOME_DEG;
+
+static void servo_set(int deg)
+{
+    if (deg < 0) deg = 0;
+    if (deg > 180) deg = 180;
+    uint32_t us = SERVO_MIN_US + (uint32_t)deg * (SERVO_MAX_US - SERVO_MIN_US) / 180;
+    uint32_t period_us = 1000000 / SERVO_FREQ_HZ;
+    uint32_t duty = us * ((1 << SERVO_RES_BITS) - 1) / period_us;
+    ledc_set_duty(SERVO_MODE, SERVO_CHANNEL, duty);
+    ledc_update_duty(SERVO_MODE, SERVO_CHANNEL);
+    s_servo_deg = deg;
+}
+
+static void servo_init(void)
+{
+    ledc_timer_config_t t = {
+        .speed_mode      = SERVO_MODE,
+        .duty_resolution = SERVO_RES_BITS,
+        .timer_num       = SERVO_TIMER,
+        .freq_hz         = SERVO_FREQ_HZ,
+        .clk_cfg         = LEDC_AUTO_CLK,
+    };
+    ESP_ERROR_CHECK(ledc_timer_config(&t));
+
+    ledc_channel_config_t ch = {
+        .gpio_num   = SERVO_GPIO,
+        .speed_mode = SERVO_MODE,
+        .channel    = SERVO_CHANNEL,
+        .timer_sel  = SERVO_TIMER,
+        .intr_type  = LEDC_INTR_DISABLE,
+        .duty       = 0,
+        .hpoint     = 0,
+        .flags.output_invert = SERVO_INVERT,
+    };
+    ESP_ERROR_CHECK(ledc_channel_config(&ch));
+    servo_set(SERVO_HOME_DEG);
+    ESP_LOGI(TAG, "Servo en GPIO%d (invertido=%d), %d grados", SERVO_GPIO, SERVO_INVERT,
+             SERVO_HOME_DEG);
+}
+
 // ---------- WiFi ----------
 static EventGroupHandle_t s_wifi_events;
-#define GOT_IP_BIT BIT0
+#define GOT_IP_BIT     BIT0
+#define CONNECTED_BIT  BIT1
 
 static void wifi_event_handler(void *arg, esp_event_base_t base, int32_t id, void *data)
 {
@@ -78,8 +161,13 @@ static void wifi_event_handler(void *arg, esp_event_base_t base, int32_t id, voi
     {
         esp_wifi_connect();
     }
+    else if (base == WIFI_EVENT && id == WIFI_EVENT_STA_CONNECTED)
+    {
+        xEventGroupSetBits(s_wifi_events, CONNECTED_BIT);
+    }
     else if (base == WIFI_EVENT && id == WIFI_EVENT_STA_DISCONNECTED)
     {
+        xEventGroupClearBits(s_wifi_events, CONNECTED_BIT);
         ESP_LOGW(TAG, "WiFi desconectado, reintentando...");
         esp_wifi_connect(); // reintenta siempre
     }
@@ -97,7 +185,21 @@ static void wifi_connect(void)
 
     ESP_ERROR_CHECK(esp_netif_init());
     ESP_ERROR_CHECK(esp_event_loop_create_default());
-    esp_netif_create_default_wifi_sta();
+    esp_netif_t *netif = esp_netif_create_default_wifi_sta();
+
+#if CAM_USE_STATIC_IP
+    // IP fija: se apaga el DHCP y se carga la direccion a mano
+    esp_netif_dhcpc_stop(netif);
+    esp_netif_ip_info_t ip = {0};
+    ip.ip.addr      = ipaddr_addr(CAM_STATIC_IP);
+    ip.gw.addr      = ipaddr_addr(CAM_STATIC_GW);
+    ip.netmask.addr = ipaddr_addr(CAM_STATIC_MASK);
+    ESP_ERROR_CHECK(esp_netif_set_ip_info(netif, &ip));
+    ESP_LOGI(TAG, "IP fija: %s", CAM_STATIC_IP);
+#else
+    (void)netif;
+    ESP_LOGI(TAG, "IP por DHCP (la asigna la red)");
+#endif
 
     wifi_init_config_t cfg = WIFI_INIT_CONFIG_DEFAULT();
     ESP_ERROR_CHECK(esp_wifi_init(&cfg));
@@ -115,7 +217,13 @@ static void wifi_connect(void)
     esp_wifi_set_ps(WIFI_PS_NONE); // sin power save -> menor latencia
 
     ESP_LOGI(TAG, "Conectando a '%s'...", WIFI_SSID);
+#if CAM_USE_STATIC_IP
+    // con IP fija no hay evento GOT_IP: alcanza con estar asociado a la red
+    xEventGroupWaitBits(s_wifi_events, CONNECTED_BIT, pdFALSE, pdFALSE, portMAX_DELAY);
+    ESP_LOGI(TAG, "IP: %s (fija)", CAM_STATIC_IP);
+#else
     xEventGroupWaitBits(s_wifi_events, GOT_IP_BIT, pdFALSE, pdFALSE, portMAX_DELAY);
+#endif
 }
 
 // ---------- Camara ----------
@@ -281,6 +389,15 @@ static esp_err_t control_handler(httpd_req_t *req)
         return ESP_FAIL;
     }
     int val = atoi(val_str);
+
+    // el servo no es un ajuste del sensor: se atiende aparte
+    if (!strcmp(var, "servo"))
+    {
+        servo_set(val);
+        ESP_LOGI(TAG, "control: servo = %d", s_servo_deg);
+        return httpd_resp_sendstr(req, "ok");
+    }
+
     int r = apply_setting(esp_camera_sensor_get(), var, val);
     if (r == -2)
     {
@@ -300,13 +417,15 @@ static esp_err_t status_handler(httpd_req_t *req)
 {
     sensor_t *s = esp_camera_sensor_get();
     camera_status_t *st = &s->status;
-    char json[512];
+    char json[560];
     int n = snprintf(json, sizeof(json),
-                     "{\"quality\":%u,\"brightness\":%d,\"contrast\":%d,\"saturation\":%d,"
+                     "{\"servo\":%d,"
+                     "\"quality\":%u,\"brightness\":%d,\"contrast\":%d,\"saturation\":%d,"
                      "\"awb\":%u,\"awb_gain\":%u,\"wb_mode\":%u,\"aec\":%u,\"aec2\":%u,"
                      "\"ae_level\":%d,\"aec_value\":%u,\"agc\":%u,\"agc_gain\":%u,"
                      "\"gainceiling\":%u,\"hmirror\":%u,\"vflip\":%u,\"lenc\":%u,"
                      "\"bpc\":%u,\"wpc\":%u,\"raw_gma\":%u,\"dcw\":%u}",
+                     s_servo_deg,
                      st->quality, st->brightness, st->contrast, st->saturation,
                      st->awb, st->awb_gain, st->wb_mode, st->aec, st->aec2,
                      st->ae_level, st->aec_value, st->agc, st->agc_gain,
@@ -324,7 +443,10 @@ static esp_err_t index_handler(httpd_req_t *req)
         "<p><a href=\"/capture\">/capture</a> (un frame)</p>"
         "<p>Stream MJPEG: puerto 81, ruta /stream</p>"
         "<p><a href=\"/status\">/status</a> (ajustes actuales)</p>"
-        "<p>/control?var=awb&amp;val=0 (cambiar un ajuste)</p>";
+        "<p>/control?var=awb&amp;val=0 (cambiar un ajuste)</p>"
+        "<p>Servo: <a href=\"/control?var=servo&amp;val=0\">0</a> | "
+        "<a href=\"/control?var=servo&amp;val=90\">90</a> | "
+        "<a href=\"/control?var=servo&amp;val=180\">180</a></p>";
     httpd_resp_set_type(req, "text/html");
     return httpd_resp_send(req, html, sizeof(html) - 1);
 }
@@ -393,6 +515,7 @@ void app_main(void)
         return;
     }
 
+    servo_init();   // despues de la camara: ella ya tomo el LEDC TIMER_0 / CHANNEL_0
     wifi_connect();
     start_server();
 }

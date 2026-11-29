@@ -50,7 +50,7 @@ ARM_JOINTS = [
 GRIPPER_OPEN, GRIPPER_CLOSED = 90, 30
 CAM_PRESETS = [0, 45, 90, 135, 180]
 WHEELS = ['FL', 'FR', 'RL', 'RR']           # orden de /wheel_ticks y /wheel_rpm
-V_MAX, W_MAX = 0.40, 6.0                    # escala de los relojes
+V_MAX, W_MAX = 0.40, 8.0                    # escala de los relojes y máximo de los sliders
 RPM_MAX = 250.0                             # rojo en la rueda a partir de acá
 US_MAX_CM = 100.0                           # largo máximo del cono de radar
 US_FREE_CM = 290.0                          # el firmware manda 300 cm cuando no hay nada adelante
@@ -58,6 +58,16 @@ ARM_RESEND_S = 0.5                          # reenvío periódico del brazo (bes
 CAM_W, CAM_H = 400, 300                     # tamaño del video en pantalla
 VIDEO_STALE_S = 2.0                         # sin cuadros nuevos por más que esto: SIN SEÑAL
 IMU_STALE_S = 0.5                           # sin mensajes de /imu por más que esto: SIN DATOS
+
+# encoders (mismos valores que config.h del firmware)
+WHEEL_D = 0.065                             # diámetro de rueda [m]
+ENC_PPR = 20                                # pulsos por vuelta
+M_PER_TICK = math.pi * WHEEL_D / ENC_PPR    # metros por pulso
+ENC_STALE_S = 1.0                           # sin /wheel_ticks por más que esto: SIN DATOS
+ENC_SPEED_WIN = 1.0                         # ventana para calcular la velocidad [s]
+ENC_UNEVEN_PCT = 10.0                       # diferencia izq/der a partir de la cual se avisa
+ENC_STUCK_FRAC = 0.3                        # rueda con menos de esta fracción de las otras: trabada
+ENC_PRESENT = (True, True, False, False)    # FL, FR, RL, RR: las traseras no tienen encoder
 
 # ---------------------------------------------------------------- estética
 BG = '#0b0d12'
@@ -74,6 +84,7 @@ GREEN = '#00e676'
 ORANGE = '#ff8700'
 SANS = 'DejaVu Sans'
 MONO = 'DejaVu Sans Mono'
+WHEEL_COLORS = {'FL': CYAN, 'FR': YELLOW, 'RL': GREEN, 'RR': ORANGE}
 
 
 def clamp(x, lo, hi):
@@ -217,6 +228,7 @@ class TeleopNode(Node):
         self.us = None
         self.us_hist = deque(maxlen=300)          # (t, [front, left, right]) de los últimos ~30 s
         self.imu_hist = deque(maxlen=400)         # (t, yaw [rad], giro z [rad/s], |a| [m/s2])
+        self.ticks_hist = deque(maxlen=300)       # (t, [FL, FR, RL, RR]) de los últimos ~30 s
         self.ticks = None
         self.rpm = None
         self.arm_state = None
@@ -236,9 +248,12 @@ class TeleopNode(Node):
             self.last_rx = time.time()
 
     def _on_ticks(self, msg):
+        now = time.time()
         with self.lock:
             self.ticks = list(msg.data)
-            self.last_rx = time.time()
+            if len(msg.data) >= 4:
+                self.ticks_hist.append((now, list(msg.data[:4])))
+            self.last_rx = now
 
     def _on_rpm(self, msg):
         with self.lock:
@@ -273,6 +288,10 @@ class TeleopNode(Node):
     def imu_last(self):
         with self.lock:
             return self.imu_hist[-1] if self.imu_hist else None
+
+    def ticks_history(self):
+        with self.lock:
+            return list(self.ticks_hist)
 
     def _publish_cmd(self):
         if not self.motors_enabled:
@@ -421,6 +440,170 @@ class SonarStrip:
                 if prev is not None:
                     cv.create_line(prev[0], prev[1], x, y, fill=distance_color(cm), width=2)
                 prev = (x, y)
+
+
+class EncoderStrip:
+    """
+    Encoders: por rueda ticks, distancia, velocidad y RPM; comparación izquierda/derecha;
+    aviso de rueda trabada; e historial de 10 s de la velocidad de cada rueda.
+    La velocidad sale de los ticks (más rápida que /wheel_rpm, que el firmware
+    calcula una vez por segundo). Los encoders son de un canal: no ven el sentido.
+    Las ruedas sin encoder (ENC_PRESENT) se muestran como 'sin encoder'.
+    """
+
+    H = 96            # alto del gráfico
+    SPAN = 10.0       # segundos de historial
+
+    def __init__(self, parent, on_reset):
+        self.frame = tk.Frame(parent, bg=PANEL)
+        head = tk.Frame(self.frame, bg=PANEL)
+        head.grid(row=0, column=0, columnspan=6, sticky='ew', pady=(0, 4))
+        tk.Label(head, text='ENCODERS · desde el último reset (velocidad con los ticks '
+                            'del último segundo)',
+                 bg=PANEL, fg=MUTED, font=(SANS, 8, 'bold')).pack(side='left')
+        flat_button(head, 'RESET TICKS', on_reset).pack(side='right')
+
+        for c, h in enumerate(('RUEDA', 'TICKS', 'DIST', 'VEL', 'RPM')):
+            tk.Label(self.frame, text=h, bg=PANEL, fg=MUTED, font=(SANS, 8, 'bold'),
+                     anchor='e' if c else 'w', width=7 if c else 6).grid(row=1, column=c,
+                                                                         sticky='ew')
+        self.rows = []
+        for i, name in enumerate(WHEELS):
+            r = i + 2
+            name_lbl = tk.Label(self.frame, text=f'■ {name}', bg=PANEL, fg=WHEEL_COLORS[name],
+                                font=(SANS, 9, 'bold italic'), anchor='w', width=6)
+            name_lbl.grid(row=r, column=0, sticky='w')
+            cells = []
+            for c in range(1, 5):
+                lbl = tk.Label(self.frame, text='—', bg=PANEL, fg=FG, font=(MONO, 10),
+                               anchor='e', width=7)
+                lbl.grid(row=r, column=c, sticky='ew')
+                cells.append(lbl)
+            self.rows.append((name_lbl, cells))
+
+        self.summary = tk.Label(self.frame, text='', bg=PANEL, fg=MUTED, font=(MONO, 9),
+                                anchor='w', justify='left')
+        self.summary.grid(row=6, column=0, columnspan=5, sticky='w', pady=(4, 0))
+
+        self.plot = tk.Canvas(self.frame, height=self.H, bg=BG, highlightthickness=0)
+        self.plot.grid(row=1, column=5, rowspan=6, sticky='nsew', padx=(10, 0))
+        self.frame.columnconfigure(5, weight=1)
+
+    @staticmethod
+    def _speed(pts):
+        """Velocidad de cada rueda entre pts[0] y pts[-1] [m/s] (None si no hay datos)."""
+        (t0, k0), (t1, k1) = pts[0], pts[-1]
+        dt = t1 - t0
+        if dt <= 0.05:
+            return None
+        return [(k1[i] - k0[i]) * M_PER_TICK / dt for i in range(4)]
+
+    def update(self, hist, rpm, offset):
+        now = time.time()
+        fresh = bool(hist) and now - hist[-1][0] <= ENC_STALE_S
+        rate = sum(1 for p in hist if now - p[0] <= 2.0) / 2.0
+        present = [i for i in range(4) if ENC_PRESENT[i]]
+
+        # ---- velocidad actual: ticks del último segundo
+        win = [p for p in hist if now - p[0] <= ENC_SPEED_WIN + 0.1]
+        speeds = self._speed(win) if fresh and len(win) >= 2 else None
+
+        # rueda trabada: mucho más lenta que las otras ruedas CON encoder, con el robot andando
+        stuck = [False] * 4
+        if speeds:
+            for i in present:
+                others = [speeds[j] for j in present if j != i]
+                if others:
+                    mean = sum(others) / len(others)
+                    stuck[i] = mean > 0.05 and speeds[i] < ENC_STUCK_FRAC * mean
+
+        last = hist[-1][1] if hist else None
+        for i, (name_lbl, cells) in enumerate(self.rows):
+            name = WHEELS[i]
+            if not ENC_PRESENT[i]:
+                name_lbl.config(fg=MUTED, text=f'□ {name}')
+                cells[0].config(text='sin', fg=MUTED)
+                cells[1].config(text='encoder', fg=MUTED)
+                cells[2].config(text='', fg=MUTED)
+                cells[3].config(text='', fg=MUTED)
+                continue
+            name_lbl.config(fg=RED if stuck[i] else WHEEL_COLORS[name],
+                            text=f'■ {name}' + ('!' if stuck[i] else ''))
+            if last is None or not fresh:
+                for c in cells:
+                    c.config(text='—', fg=MUTED)
+                continue
+            ticks = last[i] - offset[i]
+            cells[0].config(text=f'{ticks:d}', fg=FG)
+            cells[1].config(text=f'{ticks * M_PER_TICK:5.2f} m', fg=FG)
+            v = speeds[i] if speeds else 0.0
+            cells[2].config(text=f'{v:4.2f}', fg=RED if stuck[i] else FG)
+            r = rpm[i] if rpm and i < len(rpm) else 0.0
+            cells[3].config(text=f'{r:5.0f}', fg=FG)
+
+        # ---- resumen izquierda / derecha (solo con las ruedas que tienen encoder)
+        left_idx = [i for i in (0, 2) if ENC_PRESENT[i]]
+        right_idx = [i for i in (1, 3) if ENC_PRESENT[i]]
+        if not fresh:
+            self.summary.config(text=f'SIN DATOS ({rate:.1f} Hz): ¿llegan /wheel_ticks?', fg=RED)
+        elif speeds and left_idx and right_idx:
+            left = sum(speeds[i] for i in left_idx) / len(left_idx)
+            right = sum(speeds[i] for i in right_idx) / len(right_idx)
+            top = max(left, right)
+            txt = f'IZQ {left:4.2f} m/s · DER {right:4.2f} m/s'
+            color = FG
+            if top > 0.03:
+                diff = (left - right) / top * 100.0
+                txt += f' · diferencia {diff:+5.1f} %'
+                if abs(diff) > ENC_UNEVEN_PCT:
+                    side = 'izquierdo' if diff < 0 else 'derecho'
+                    txt += f'  <- el lado {side} tira menos'
+                    color = YELLOW
+            if any(stuck):
+                names = ', '.join(WHEELS[i] for i in present if stuck[i])
+                txt += f'\nRUEDA TRABADA O SIN SEÑAL: {names}'
+                color = RED
+            self.summary.config(text=txt + f'   ({rate:.1f} Hz)', fg=color)
+        else:
+            self.summary.config(text=f'quieto ({rate:.1f} Hz)', fg=MUTED)
+
+        self._draw_plot(hist, now)
+
+    def _draw_plot(self, hist, now):
+        c = self.plot
+        c.delete('all')
+        w = max(c.winfo_width(), 80)
+        h = max(c.winfo_height(), self.H)
+        vmax = max(V_MAX, 0.1)
+
+        def y_of(v):
+            return h - 4 - clamp(v / vmax, 0.0, 1.0) * (h - 12)
+
+        for frac in (0.5, 1.0):
+            c.create_line(0, y_of(vmax * frac), w, y_of(vmax * frac), fill=TROUGH, dash=(2, 3))
+        c.create_text(4, y_of(vmax) + 7, text=f'{vmax:.2f} m/s', anchor='w', fill=MUTED,
+                      font=(MONO, 7))
+
+        # velocidad de cada rueda con encoder a lo largo del tiempo (ventana móvil de 0.5 s)
+        pts = [p for p in hist if now - p[0] <= self.SPAN + 0.6]
+        series = [[] for _ in range(4)]
+        k = 0
+        for j in range(len(pts)):
+            t, kj = pts[j]
+            while k < j and t - pts[k][0] > 0.5:
+                k += 1
+            if k < j and now - t <= self.SPAN:
+                t0, k0 = pts[k]
+                dt = t - t0
+                if dt > 0.05:
+                    x = w * (1.0 - (now - t) / self.SPAN)
+                    for i in range(4):
+                        if ENC_PRESENT[i]:
+                            series[i].append((x, y_of((kj[i] - k0[i]) * M_PER_TICK / dt)))
+        for i, name in enumerate(WHEELS):
+            if ENC_PRESENT[i] and len(series[i]) >= 2:
+                flat = [v for p in series[i] for v in p]
+                c.create_line(*flat, fill=WHEEL_COLORS[name], width=2)
 
 
 class ImuStrip:
@@ -718,8 +901,8 @@ class App:
 
         root.title('ARMADILLO // TELEMETRY')
         root.configure(bg=BG)
-        root.geometry('1660x1000')
-        root.minsize(1400, 800)
+        root.geometry('1660x1080')
+        root.minsize(1400, 860)
         root.protocol('WM_DELETE_WINDOW', self.on_close)
 
         # orden de empaquetado: cabecera arriba, pie abajo, el cuerpo ocupa el resto
@@ -755,7 +938,7 @@ class App:
                   cursor='hand2').pack(side='right')
 
         self.lights = {}
-        for name in ('VIDEO', 'IMU', 'ARM', 'DRIVE', 'ESP32'):
+        for name in ('VIDEO', 'IMU', 'ENC', 'ARM', 'DRIVE', 'ESP32'):
             box = tk.Frame(h, bg=BG, padx=10)
             box.pack(side='right')
             c = tk.Canvas(box, width=14, height=14, bg=BG, highlightthickness=0)
@@ -878,11 +1061,8 @@ class App:
         f = panel(parent, 'CAR VIEW', YELLOW)
 
         # de abajo hacia arriba: encoders, IMU, ultrasónicos
-        strip = tk.Frame(f, bg=PANEL)
-        strip.pack(side='bottom', fill='x', pady=(6, 0))
-        tk.Label(strip, text='ENCODERS', bg=PANEL, fg=MUTED,
-                 font=(SANS, 8, 'bold')).pack(side='left', padx=(0, 10))
-        flat_button(strip, 'RESET TICKS', self.zero_ticks).pack(side='right')
+        self.enc_strip = EncoderStrip(f, self.zero_ticks)
+        self.enc_strip.frame.pack(side='bottom', fill='x', pady=(8, 0))
 
         self.imu_strip = ImuStrip(f, self.zero_yaw)
         self.imu_strip.frame.pack(side='bottom', fill='x', pady=(8, 0))
@@ -918,7 +1098,7 @@ class App:
                                   fg=RED)
 
         # ---- vista del auto (izquierda, ocupa el resto)
-        self.car = tk.Canvas(top, bg=BG, highlightthickness=0, width=360, height=360)
+        self.car = tk.Canvas(top, bg=BG, highlightthickness=0, width=360, height=300)
         self.car.pack(side='left', fill='both', expand=True)
         return f
 
@@ -1028,7 +1208,8 @@ class App:
         for i, name in enumerate(WHEELS):
             wx, wy = wpos[name]
             r = rpm[i] if rpm and i < len(rpm) else 0.0
-            t = (ticks[i] - self.tick_offset[i]) if ticks and i < len(ticks) else None
+            t = ((ticks[i] - self.tick_offset[i])
+                 if ticks and i < len(ticks) and ENC_PRESENT[i] else None)
             c.create_rectangle(wx - 13 * s, wy - 28 * s, wx + 13 * s, wy + 28 * s,
                                fill=heat(r / RPM_MAX), outline='#000', width=2)
             side = -1 if name.endswith('L') else 1
@@ -1161,12 +1342,16 @@ class App:
         last_imu = self.node.imu_last()
         imu_fresh = last_imu is not None and now - last_imu[0] <= IMU_STALE_S
         self._light('IMU', GREEN if imu_fresh else (RED if connected else TROUGH))
+        ticks_hist = self.node.ticks_history()
+        enc_fresh = bool(ticks_hist) and now - ticks_hist[-1][0] <= ENC_STALE_S
+        self._light('ENC', GREEN if enc_fresh else (RED if connected else TROUGH))
 
         self.g_v.set(self.node.v)
         self.g_w.set(self.node.w)
         self.draw_car(us, ticks, rpm)
         self.sonar.update(self.node.us_history())
         self.imu_strip.update(self.node.imu_history(), self.yaw_offset)
+        self.enc_strip.update(ticks_hist, rpm, self.tick_offset)
         self.update_video()
 
         if arm:
