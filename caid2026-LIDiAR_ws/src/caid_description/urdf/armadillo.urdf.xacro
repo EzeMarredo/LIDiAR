@@ -14,7 +14,10 @@
   <!-- Cámara -->
   <xacro:property name="cam_x" value="0.07"/>    <!-- TODO -->
   <xacro:property name="cam_z" value="0.11"/>    <!-- TODO - altura sobre base_link (IMPORTANTE) -->
-  <xacro:property name="cam_pitch" value="0.35"/><!-- TODO - inclinación, + = mira abajo (IMPORTANTE) -->
+  <!-- inclinación, + = mira abajo. Estimada el 29/11 con un cubo sobre su plataforma a
+       ~0.9 m: solo con ~0 rad su altura da 0.11 m (con 0.35 daba -0.2 m y la percepción
+       descartaba todos los cubos). Medir: cubo a distancia conocida, /perception/cube -->
+  <xacro:property name="cam_pitch" value="0.0"/>
   <!-- Brazo -->
   <xacro:property name="arm_x" value="0.02"/>    <!-- TODO - posición base del brazo -->
   <xacro:property name="l1" value="0.05"/>       <!-- TODO - base giratoria -> eje hombro -->

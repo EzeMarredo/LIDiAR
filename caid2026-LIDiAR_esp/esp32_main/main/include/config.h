@@ -23,10 +23,17 @@
 
 #define MOTOR_LEFT_INVERT   0       // 1 si los motores izquierdos giran al reves
 #define MOTOR_RIGHT_INVERT  1       // los motores derechos giran al reves
-#define MOTOR_MIN_DUTY      0       // duty minimo para que el motor arranque (0..1023)
+
+// Potencia de los motores (PWM 0..1023, 1023 = 100 %). Valores de la rama cata,
+// probados en el robot. Cualquier velocidad pedida mayor que 0 arranca desde el
+// minimo y llega al 100 % cuando se pide MAX_WHEEL_SPEED_MS o mas.
+#define MOTOR_MIN_DUTY       600    // 60 %: potencia minima para AVANZAR
+#define MOTOR_MIN_DUTY_TURN  800    // 80 %: potencia minima para GIRAR en el lugar (el 4WD arrastra)
+#define MOTOR_KICK_DUTY      1023   // 100 %: "empujon" al arrancar o cambiar de sentido
+#define MOTOR_KICK_MS        100    // duracion del empujon [ms]
 
 #define WHEEL_BASE_M        0.15f   // distancia entre ruedas izq-der (medir)
-#define MAX_WHEEL_SPEED_MS  0.40f   // velocidad lineal a duty maximo (medir)
+#define MAX_WHEEL_SPEED_MS  0.29f   // velocidad real al 100 % (medida con el encoder FR)
 
 // ---------- Encoders (uno por rueda) ----------
 // Delanteros: encoder de ranura (modulo con comparador, flancos limpios).

@@ -433,3 +433,43 @@ def test_arrow_distance_from_head_size(dist, incidence, roll, pitch, body_len):
     # de -2 % a 0.3 m y -5 % a 0.9 m (el borde rasterizado queda ~1 px afuera)
     assert abs(d_est - d_true) < 0.08 * d_true + 0.005
     assert abs(p[1] - origin[1]) < 0.03
+
+
+def _yolo_dets(kind, color, box, kpt_vis):
+    from caid_perception.yolo_detector import YoloDet
+    x1, y1, x2, y2 = box
+    kpts = np.array([[x1 + 2.0, (y1 + y2) / 2.0, kpt_vis], [x2 - 2.0, (y1 + y2) / 2.0, kpt_vis]])
+    return [YoloDet(kind, color, 0.6, x1, y1, x2, y2, kpts)]
+
+
+def test_yolo_far_arrow_is_kept_with_unknown_direction():
+    # Flecha lejana: sin forma medible (imagen vacía) y puntos clave casi invisibles.
+    # Antes se descartaba; ahora sale con sentido UNKNOWN (la misión toma el color).
+    from caid_perception.arrows import UNKNOWN
+    from caid_perception.colors import colors_from_flat, flatten
+    from caid_perception.yolo_detector import HybridParams, KptTipVote, yolo_arrows
+    colors = colors_from_flat(['red'], {'red': flatten(DEFAULT_COLORS['red'])})
+    hsv = np.zeros((480, 640, 3), np.uint8)
+    out = yolo_arrows(_yolo_dets('arrow', 'red', (300, 200, 330, 215), 0.05), hsv, colors,
+                      ArrowParams(), HybridParams(), KptTipVote())
+    assert len(out) == 1 and out[0].direction == UNKNOWN and out[0].color == 'red'
+
+
+def test_yolo_cube_without_platform_filter_and_cut_at_bottom():
+    from caid_perception.colors import colors_from_flat, flatten
+    from caid_perception.yolo_detector import HybridParams, yolo_cubes
+    colors = colors_from_flat(['red'], {'red': flatten(DEFAULT_COLORS['red'])})
+    hsv = np.zeros((480, 640, 3), np.uint8)
+    K = np.array([[750.0, 0, 320], [0, 750.0, 240], [0, 0, 1]])
+    R = np.array([[0, 0, 1], [-1, 0, 0], [0, -1, 0]], float)      # cámara horizontal
+    proj = GroundProjector(K, np.zeros(5), R, np.array([0.07, 0.0, 0.143]), max_range=4.0)
+    p = CubeParams()
+    p.cube_size, p.platform_height = 0.02, -1.0
+    # cubo en el piso (no en la plataforma): sin filtro de altura, se publica con posición
+    out = yolo_cubes(_yolo_dets('cube', 'red', (310, 300, 330, 320), 0.9), hsv, colors, p, proj,
+                     HybridParams())
+    assert len(out) == 1 and out[0].position is not None
+    # cortado por el borde de abajo (muy cerca): se publica igual, sin posición
+    out = yolo_cubes(_yolo_dets('cube', 'red', (300, 440, 340, 480), 0.9), hsv, colors, p, proj,
+                     HybridParams())
+    assert len(out) == 1 and out[0].position is None

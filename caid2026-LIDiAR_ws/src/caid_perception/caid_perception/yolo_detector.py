@@ -1,0 +1,383 @@
+"""
+Detector YOLO (YOLO11s-pose del equipo) + geometría clásica: detección HÍBRIDA.
+
+El modelo (best.pt / best.onnx) tiene 6 clases y 2 puntos clave por objeto:
+    0 azul  1 roja  2 verde              -> flechas
+    3 cubo_azul  4 cubo_rojo  5 cubo_verde -> cubos
+
+Reparto de tareas:
+    YOLO        DÓNDE está cada objeto y QUÉ es (recuadro + clase = tipo y color).
+                Es robusto a la luz y al balance de blancos, y no confunde cosas
+                del fondo del mismo color.
+    Geometría   lo que YOLO no da con precisión, calculado DENTRO del recuadro:
+                - flechas: el sentido, con analyze_arrow_contour (la misma
+                  geometría de arrows.py). Si la máscara de color no alcanza,
+                  se usan los 2 puntos clave del modelo (cola -> punta).
+                - cubos: la distancia, con la altura aparente (mediana de las
+                  columnas de la máscara, como cubes.py) y el filtro de plataforma.
+
+La salida son los MISMOS ArrowCandidate / CubeCandidate que usan los detectores
+HSV, así el tracker, la proyección y la publicación de perception_node no cambian.
+
+Backends:
+    *.onnx  onnxruntime  (recomendado: pip install onnxruntime, ~15 MB, sin PyTorch)
+    *.pt    ultralytics  (necesita PyTorch)
+
+Sin ROS: se testea suelto (ver main() al final).
+"""
+
+from dataclasses import dataclass, fields, MISSING
+import math
+from typing import List, Optional, Sequence, Tuple
+
+import cv2
+import numpy as np
+
+# clase del modelo -> (tipo, color con el nombre que usa caid_perception)
+CLASS_MAP = {
+    'azul': ('arrow', 'blue'), 'roja': ('arrow', 'red'), 'verde': ('arrow', 'green'),
+    'cubo_azul': ('cube', 'blue'), 'cubo_rojo': ('cube', 'red'), 'cubo_verde': ('cube', 'green'),
+}
+DEFAULT_NAMES = ['azul', 'roja', 'verde', 'cubo_azul', 'cubo_rojo', 'cubo_verde']
+
+
+@dataclass
+class YoloDet:
+    kind: str                     # 'arrow' | 'cube'
+    color: str                    # 'red' | 'green' | 'blue'
+    conf: float
+    x1: float
+    y1: float
+    x2: float
+    y2: float
+    kpts: np.ndarray              # (K, 3): x, y, visibilidad (0-1)
+
+    @property
+    def box(self) -> Tuple[int, int, int, int]:
+        """(u, v, w, h) enteros, como los candidatos HSV."""
+        u, v = int(round(self.x1)), int(round(self.y1))
+        return u, v, max(1, int(round(self.x2)) - u), max(1, int(round(self.y2)) - v)
+
+
+def resolve_model_path(path: str) -> str:
+    """'package://caid_perception/models/best.onnx' -> ruta real en install/."""
+    import os
+    prefix = 'package://'
+    if path.startswith(prefix):
+        from ament_index_python.packages import get_package_share_directory
+        pkg, _, rel = path[len(prefix):].partition('/')
+        return os.path.join(get_package_share_directory(pkg), rel)
+    return os.path.expanduser(path)
+
+
+# ============================================================ inferencia
+def _letterbox(img: np.ndarray, size: int):
+    """Escala manteniendo proporción y rellena a size x size (como Ultralytics)."""
+    h, w = img.shape[:2]
+    r = min(size / h, size / w)
+    nw, nh = int(round(w * r)), int(round(h * r))
+    dx, dy = (size - nw) / 2.0, (size - nh) / 2.0
+    out = cv2.resize(img, (nw, nh), interpolation=cv2.INTER_LINEAR)
+    top, left = int(round(dy - 0.1)), int(round(dx - 0.1))
+    out = cv2.copyMakeBorder(out, top, size - nh - top, left, size - nw - left,
+                             cv2.BORDER_CONSTANT, value=(114, 114, 114))
+    return out, r, left, top
+
+
+class YoloDetector:
+    """Carga el modelo y devuelve YoloDet en coordenadas de la imagen original."""
+
+    def __init__(self, model_path: str, conf: float = 0.35, iou: float = 0.5,
+                 imgsz: int = 0, names: Optional[Sequence[str]] = None, threads: int = 0):
+        self.conf, self.iou = float(conf), float(iou)
+        self.names = list(names) if names else list(DEFAULT_NAMES)
+        self.backend = 'onnx' if model_path.endswith('.onnx') else 'ultralytics'
+        if self.backend == 'onnx':
+            import onnxruntime as ort
+            so = ort.SessionOptions()
+            if threads > 0:
+                so.intra_op_num_threads = threads
+            self.sess = ort.InferenceSession(model_path, so,
+                                             providers=ort.get_available_providers())
+            inp = self.sess.get_inputs()[0]
+            self.input_name = inp.name
+            shp = inp.shape                       # [1, 3, H, W] (fijo en el export)
+            self.imgsz = int(shp[2]) if isinstance(shp[2], int) else (imgsz or 640)
+            meta = self.sess.get_modelmeta().custom_metadata_map
+            if 'names' in meta:                   # Ultralytics guarda las clases en el ONNX
+                try:
+                    d = eval(meta['names'], {'__builtins__': {}})   # dict literal {0: 'azul', ...}
+                    self.names = [d[i] for i in sorted(d)]
+                except Exception:  # noqa: B902
+                    pass
+        else:
+            from ultralytics import YOLO
+            self.model = YOLO(model_path)
+            self.imgsz = imgsz or 640
+            self.names = [self.model.names[i] for i in sorted(self.model.names)]
+        unknown = [n for n in self.names if n not in CLASS_MAP]
+        if unknown:
+            raise ValueError(f'clases del modelo sin traducción: {unknown}')
+
+    # ---------------------------------------------------------------- público
+    def detect(self, bgr: np.ndarray) -> List[YoloDet]:
+        if self.backend == 'onnx':
+            return self._detect_onnx(bgr)
+        return self._detect_ultralytics(bgr)
+
+    # ---------------------------------------------------------------- onnx
+    def _detect_onnx(self, bgr):
+        img, r, left, top = _letterbox(bgr, self.imgsz)
+        x = cv2.cvtColor(img, cv2.COLOR_BGR2RGB).transpose(2, 0, 1)[None]
+        x = x.astype(np.float32) / 255.0
+        out = self.sess.run(None, {self.input_name: x})[0][0]    # (4 + nc + 3K, N)
+        nc = len(self.names)
+        pred = out.T
+        scores = pred[:, 4:4 + nc]
+        cls = scores.argmax(1)
+        conf = scores[np.arange(len(cls)), cls]
+        keep = conf >= self.conf
+        if not keep.any():
+            return []
+        pred, cls, conf = pred[keep], cls[keep], conf[keep]
+        cx, cy, w, h = pred[:, 0], pred[:, 1], pred[:, 2], pred[:, 3]
+        boxes = np.stack([cx - w / 2, cy - h / 2, w, h], 1)
+        # NMS por clase (como Ultralytics): desplazar cajas según la clase
+        off = cls[:, None].astype(np.float32) * 4096.0
+        idx = cv2.dnn.NMSBoxes((boxes + np.c_[off, off, 0 * off, 0 * off]).tolist(),
+                               conf.tolist(), self.conf, self.iou)
+        idx = np.array(idx).reshape(-1)
+        kp = pred[:, 4 + nc:].reshape(len(pred), -1, 3)
+        H, W = bgr.shape[:2]
+        dets = []
+        for i in idx:
+            x1 = (boxes[i, 0] - left) / r
+            y1 = (boxes[i, 1] - top) / r
+            x2 = x1 + boxes[i, 2] / r
+            y2 = y1 + boxes[i, 3] / r
+            k = kp[i].copy()
+            k[:, 0] = (k[:, 0] - left) / r
+            k[:, 1] = (k[:, 1] - top) / r
+            dets.append(self._make(int(cls[i]), float(conf[i]),
+                                   np.clip(x1, 0, W), np.clip(y1, 0, H),
+                                   np.clip(x2, 0, W), np.clip(y2, 0, H), k))
+        return dets
+
+    # ---------------------------------------------------------------- ultralytics
+    def _detect_ultralytics(self, bgr):
+        res = self.model.predict(bgr, imgsz=self.imgsz, conf=self.conf, iou=self.iou,
+                                 verbose=False)[0]
+        if res.boxes is None or len(res.boxes) == 0:
+            return []
+        b = res.boxes.xyxy.cpu().numpy()
+        c = res.boxes.cls.cpu().numpy().astype(int)
+        s = res.boxes.conf.cpu().numpy()
+        if res.keypoints is not None:
+            k = res.keypoints.data.cpu().numpy()
+        else:
+            k = np.zeros((len(b), 0, 3))
+        return [self._make(int(c[i]), float(s[i]), *b[i], k[i]) for i in range(len(b))]
+
+    def _make(self, cls_id, conf, x1, y1, x2, y2, kpts):
+        kind, color = CLASS_MAP[self.names[cls_id]]
+        return YoloDet(kind, color, conf, float(x1), float(y1), float(x2), float(y2),
+                       np.asarray(kpts, np.float64))
+
+
+# ============================================================ híbrido con la geometría
+def _build(cls, **kw):
+    """
+    Crea un dataclass de caid_perception con los campos que se conocen.
+
+    Así este módulo sigue andando aunque arrows.py / cubes.py agreguen campos:
+    los que no se pasan toman su valor por defecto (o 0 si no tienen).
+    """
+    args = {}
+    for f in fields(cls):
+        if f.name in kw:
+            args[f.name] = kw[f.name]
+        elif f.default is MISSING and f.default_factory is MISSING:
+            args[f.name] = 0.0
+    return cls(**args)
+
+
+def _roi(det: YoloDet, shape, pad_frac: float):
+    H, W = shape[:2]
+    u, v, w, h = det.box
+    p = int(round(pad_frac * max(w, h)))
+    x0, y0 = max(0, u - p), max(0, v - p)
+    x1, y1 = min(W, u + w + p), min(H, v + h + p)
+    return x0, y0, x1, y1
+
+
+def _color_mask(hsv, colors, name, x0, y0, x1, y1, open_px, close_px):
+    from caid_perception.colors import clean_mask
+    cc = next((c for c in colors if c.name == name), None)
+    if cc is None:
+        return None
+    return clean_mask(cc.mask(hsv[y0:y1, x0:x1]), open_px, close_px)
+
+
+@dataclass
+class HybridParams:
+    roi_pad: float = 0.15          # margen alrededor del recuadro de YOLO (fracción)
+    min_mask_frac: float = 0.15    # máscara de color / área del recuadro para usarla
+    kpt_min_vis: float = 0.5       # visibilidad mínima de los puntos clave
+    kpt_tip_index: int = 0         # punto clave de la PUNTA (0 verificado; -1 = automático)
+    kpt_conf_factor: float = 0.8   # la flecha resuelta solo por puntos clave vale un poco menos
+
+
+class KptTipVote:
+    """Aprende qué punto clave es la punta comparando con la geometría (modo automático)."""
+
+    def __init__(self):
+        self.votes = [0, 0]
+
+    def add(self, geo_angle: float, kpts: np.ndarray):
+        for tip in (0, 1):
+            a = _kpt_angle(kpts, tip)
+            if a is None:
+                continue
+            if abs(math.remainder(a - geo_angle, 2 * math.pi)) < math.radians(45):
+                self.votes[tip] += 1
+
+    def tip(self, fixed: int) -> Optional[int]:
+        if fixed in (0, 1):
+            return fixed
+        a, b = self.votes
+        if a + b < 10:
+            return None                    # todavía no hay evidencia
+        return 0 if a > b else 1
+
+
+def _kpt_angle(kpts: np.ndarray, tip: int) -> Optional[float]:
+    if kpts.shape[0] < 2:
+        return None
+    t, c = kpts[tip], kpts[1 - tip]
+    dx, dy = t[0] - c[0], t[1] - c[1]
+    if math.hypot(dx, dy) < 3.0:
+        return None
+    return math.atan2(-dy, dx)            # v de la imagen crece hacia abajo
+
+
+def yolo_arrows(dets: List[YoloDet], hsv: np.ndarray, colors, arrow_p,
+                hp: HybridParams, vote: KptTipVote):
+    """Flechas: recuadro y color de YOLO, sentido por geometría (o por puntos clave)."""
+    from caid_perception.arrows import (analyze_arrow_contour, ArrowCandidate, ArrowShape,
+                                        direction_from_angle, UNKNOWN)
+    from caid_perception.colors import COLOR_IDS
+    out = []
+    for d in dets:
+        if d.kind != 'arrow':
+            continue
+        u, v, w, h = d.box
+        x0, y0, x1, y1 = _roi(d, hsv.shape, hp.roi_pad)
+        shape, solidity = None, 0.0
+        mask = _color_mask(hsv, colors, d.color, x0, y0, x1, y1,
+                           arrow_p.open_px, arrow_p.close_px)
+        if mask is not None and np.count_nonzero(mask) >= hp.min_mask_frac * w * h:
+            cnts, _ = cv2.findContours(mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_NONE)
+            if cnts:
+                cnt = max(cnts, key=cv2.contourArea) + np.array([x0, y0])
+                shape = analyze_arrow_contour(cnt, arrow_p)
+                if shape is not None:
+                    hull = cv2.contourArea(cv2.convexHull(cnt))
+                    solidity = cv2.contourArea(cnt) / hull if hull > 0 else 0.0
+                    vote.add(shape.angle, d.kpts)
+        conf = d.conf
+        direction = None
+        if shape is None:
+            # sin geometría (lejos, luz rara, flecha borrosa): sentido por los puntos clave
+            tip = vote.tip(hp.kpt_tip_index)
+            ang = None
+            if (tip is not None and d.kpts.shape[0] >= 2
+                    and d.kpts[:, 2].min() >= hp.kpt_min_vis):
+                ang = _kpt_angle(d.kpts, tip)
+            if ang is not None:
+                t, c = d.kpts[tip, :2], d.kpts[1 - tip, :2]
+                base = (float(c[0]), float(c[1]))
+                apex = (float(t[0]), float(t[1]))
+                conf *= hp.kpt_conf_factor
+            else:
+                # Ni forma ni puntos clave (flecha lejana, chica): YOLO igual dice que
+                # es una flecha y de qué color. Se publica con sentido UNKNOWN: la
+                # misión ya puede fijar el color y la navegación la ignora hasta que,
+                # más cerca, se vea el sentido. Antes se descartaba.
+                ang, direction = 0.0, UNKNOWN
+                apex = base = (u + w / 2.0, v + h / 2.0)
+                conf *= hp.kpt_conf_factor
+            shape = _build(ArrowShape, angle=ang, tip_fraction=0.0, length_class=0,
+                           class_conf=1.0, wing_ratio=0.0, apex_offset=0.0,
+                           apex=apex, base_mid=base)
+        if direction is None:
+            direction = direction_from_angle(shape.angle)
+        out.append(_build(ArrowCandidate, color=d.color, color_id=COLOR_IDS[d.color],
+                          direction=direction, shape=shape,
+                          u=u, v=v, w=w, h=h, solidity=float(solidity), confidence=float(conf)))
+    return out
+
+
+def yolo_cubes(dets: List[YoloDet], hsv: np.ndarray, colors, cube_p, projector,
+               hp: HybridParams):
+    """Cubos: recuadro y color de YOLO, distancia por altura aparente + filtro de plataforma."""
+    from caid_perception.colors import COLOR_IDS
+    from caid_perception.cubes import CubeCandidate
+    out = []
+    H, W = hsv.shape[:2]
+    for d in dets:
+        if d.kind != 'cube':
+            continue
+        u, v, w, h = d.box
+        position = None
+        cut_v = v <= cube_p.border_px or v + h >= H - cube_p.border_px
+        if projector is not None and not cut_v:
+            # (cortado arriba o abajo, la altura aparente no es la real: el cubo se
+            # publica igual, sin posición; antes se descartaba)
+            # altura aparente: mediana de las columnas de la máscara de color (no depende
+            # del giro del cubo); si la máscara no sirve, el alto del recuadro de YOLO
+            h_px = float(h)
+            mask = _color_mask(hsv, colors, d.color, u, v, u + w, v + h,
+                               cube_p.open_px, cube_p.close_px)
+            if mask is not None and np.count_nonzero(mask) >= hp.min_mask_frac * w * h:
+                cols = np.count_nonzero(mask, axis=0)
+                h_px = float(np.median(cols[cols > 0]))
+            v_mid = v + h / 2.0
+            position = projector.from_vertical_size(u + w / 2.0, v_mid - h_px / 2.0,
+                                                    v_mid + h_px / 2.0, cube_p.cube_size)
+            if position is not None and cube_p.platform_height >= 0.0:
+                z_exp = cube_p.platform_height + 0.5 * cube_p.cube_size
+                if abs(position[2] - z_exp) > cube_p.platform_tol:
+                    continue                  # no está a la altura de la plataforma
+        out.append(_build(CubeCandidate, color=d.color, color_id=COLOR_IDS[d.color],
+                          u=u, v=v, w=w, h=h, area=float(w * h), solidity=1.0,
+                          confidence=float(d.conf), position=position))
+    return out
+
+
+# ============================================================ prueba suelta
+def main():
+    """Prueba suelta: python3 -m caid_perception.yolo_detector modelo imagen [salida]."""
+    import sys
+    import time
+    model, img_path = sys.argv[1], sys.argv[2]
+    det = YoloDetector(model)
+    img = cv2.imread(img_path)
+    det.detect(img)                           # la primera inferencia es más lenta
+    t0 = time.time()
+    n = 10
+    for _ in range(n):
+        dets = det.detect(img)
+    print(f'{det.backend} {det.imgsz}px: {1000 * (time.time() - t0) / n:.0f} ms por imagen')
+    for d in dets:
+        print(f'{d.kind:5s} {d.color:5s} {d.conf:.2f} box=({d.x1:.0f},{d.y1:.0f},{d.x2:.0f},'
+              f'{d.y2:.0f}) kpts={np.round(d.kpts, 1).tolist()}')
+        cv2.rectangle(img, (int(d.x1), int(d.y1)), (int(d.x2), int(d.y2)), (0, 255, 255), 2)
+        for i, (x, y, s) in enumerate(d.kpts):
+            if s > 0.5:
+                cv2.circle(img, (int(x), int(y)), 4, (0, 0, 255) if i else (255, 0, 0), -1)
+    if len(sys.argv) > 3:
+        cv2.imwrite(sys.argv[3], img)
+
+
+if __name__ == '__main__':
+    main()

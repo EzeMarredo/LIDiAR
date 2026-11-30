@@ -47,6 +47,7 @@ viejo, que se equivoca si hay otra bifurcación antes).
 
 from collections import deque
 from enum import Enum
+import json
 import math
 
 from caid_interfaces.msg import (ArrowDetection, ArrowDetectionArray, CubeDetection,
@@ -57,7 +58,7 @@ import rclpy
 from rclpy.node import Node
 from rclpy.qos import qos_profile_sensor_data
 from sensor_msgs.msg import Imu
-from std_msgs.msg import Float32MultiArray, Int32MultiArray
+from std_msgs.msg import Float32MultiArray, Int32MultiArray, String
 from tf2_ros import TransformBroadcaster
 
 DXY = ((0, 1), (1, 0), (0, -1), (-1, 0))          # rumbo 0..3 -> paso en la grilla
@@ -127,6 +128,8 @@ class NavigationNode(Node):
         self.cell = float(self._p('maze.cell_length', 0.32))
         self.side_wall = float(self._p('maze.side_wall_max', 0.20))
         self.front_wall = float(self._p('maze.front_wall_max', 0.22))
+        # más lejos que esto en 2 de los 3 ultrasónicos = afuera del laberinto
+        self.outside_dist = float(self._p('maze.outside_dist', 1.6))
         self.front_stop = float(self._p('maze.front_stop', 0.07))
         self.side_target = float(self._p('maze.side_target', 0.06))
         self.learn_side = bool(self._p('maze.learn_side_target', True))
@@ -144,6 +147,12 @@ class NavigationNode(Node):
         self.move_stop_lead = float(self._p('odom.stop_lead', 0.10))
         self.speed_scale = float(self._p('odom.speed_scale', 1.0))
         self.adapt_scale = bool(self._p('odom.adapt_speed_scale', True))
+        # Modelo de los motores del firmware: cualquier velocidad pedida > 0 arranca
+        # en MOTOR_MIN_DUTY (min_frac del PWM) y llega al 100 % en motor_max_speed.
+        # Velocidad real ~ max_speed * PWM: con min_frac 0.6, pedir 0.05 o 0.15 da
+        # casi lo mismo. 0 = proporcional (firmware sin potencia mínima).
+        self.motor_min_frac = float(self._p('odom.motor_min_frac', 0.0))
+        self.motor_max_speed = float(self._p('odom.motor_max_speed', 0.29))
         self.edge_margin = float(self._p('odom.side_edge_margin', 0.02))
 
         self.v_cruise = float(self._p('speed.linear', 0.15))
@@ -173,17 +182,38 @@ class NavigationNode(Node):
 
         self.settle_time = float(self._p('decision.settle_time', 0.6))
         self.pass_through = bool(self._p('decision.pass_through', True))
+        self.link_timeout = float(self._p('link.timeout', 0.5))      # s sin datos -> pausa
+        # trabado: manda avanzar y no avanza (chocó en ángulo, una rueda trabada)
+        self.stall_time = float(self._p('stall.time', 1.5))          # s sin avanzar
+        self.stall_dist = float(self._p('stall.distance', 0.03))     # m que se acerca el frontal
+        self.stall_ticks = float(self._p('stall.ticks', 3.0))        # o pulsos de encoder
+        self.stall_backup = float(self._p('stall.backup', 0.08))     # m que retrocede
+        # pegado a un costado (lateral < side_close): el retroceso hace un arco que
+        # corre el centro del robot hacia el medio del pasillo
+        self.side_close = float(self._p('stall.side_close', 0.10))
+        self.nudge_turn = float(self._p('stall.nudge_turn', 0.6))     # rad/s del arco
+        # EXPLORED_ALL recién después de recorrer todo esta cantidad de veces
+        self.explore_passes = int(self._p('decision.explore_passes', 2))
+        self.link_imu_wait = float(self._p('link.imu_wait', 5.0))    # s esperando solo al IMU
         self.us_fresh = float(self._p('decision.us_fresh', 0.5))   # s de antigüedad máxima
         self.preference = [REL[s] for s in
                            self._p('decision.preference', ['straight', 'right', 'left'])]
 
         self.arrow_timeout = float(self._p('arrows.timeout', 4.0))
+        # flechas con posición más lejos que esto no se ubican en el mapa: la
+        # distancia por tamaño del recuadro es muy imprecisa y caían en cualquier celda
+        self.arrow_max_dist = float(self._p('arrows.max_dist', 1.5))
         self.arrow_min_conf = float(self._p('arrows.min_confidence', 0.6))
         self.arrow_min_votes = int(self._p('arrows.min_votes', 2))
         self.arrow_turn_guard = float(self._p('arrows.turn_guard', 0.15))   # s tras un giro
 
         self.grasp_x = float(self._p('approach.grasp_distance', 0.15))
         self.app_tol = float(self._p('approach.tolerance', 0.01))
+        # pasarse hasta esto de la distancia de agarre también vale (no retrocede)
+        self.app_over = float(self._p('approach.overshoot_max', 0.05))
+        # TARGET_FOUND solo con el cubo adelante, en el mismo pasillo
+        self.target_max_x = float(self._p('approach.target_max_x', 0.9))
+        self.target_max_y = float(self._p('approach.target_max_y', 0.15))
         self.app_kp = float(self._p('approach.kp', 1.0))
         self.app_vmax = float(self._p('approach.max_speed', 0.06))
         self.app_fresh = float(self._p('approach.fresh', 0.5))
@@ -198,6 +228,16 @@ class NavigationNode(Node):
         self.front = self.left = self.right = None      # metros, None = sin lectura
         self._us_t = None                               # última lectura ultrasónica
         self._waiting_us = False
+        self._link_paused = False                       # pausa por falta de datos
+        self._prog_t = None                             # último avance real (trabado)
+        self._prog_front = None
+        self._prog_offset = 0.0
+        self._prog_ticks = 0.0
+        self._explore_pass = 1
+        self._reanchors = 0                             # veces que se perdió
+        self._nudge = False                             # retroceso para destrabarse
+        self._nudge_try = 0                             # 0: para atrás, 1: para adelante
+        self._pause_detail = ''
         self.w_center = 0.0
         self._prev_e = None
         self._prev_t = 0.0
@@ -233,6 +273,8 @@ class NavigationNode(Node):
         # ---------- ROS ----------
         self.cmd_pub = self.create_publisher(Twist, '/cmd_vel', 10)
         self.status_pub = self.create_publisher(NavStatus, '/navigation/status', 10)
+        # mapa en JSON para el panel nav_monitor (caid_teleop)
+        self.map_pub = self.create_publisher(String, '/navigation/map', 10)
         self.tf_pub = TransformBroadcaster(self) if self.publish_tf else None
         # La ESP32 publica en best effort: un suscriptor RELIABLE no la recibe.
         # sensor_data (best effort) acepta publicadores best effort y reliable.
@@ -246,6 +288,7 @@ class NavigationNode(Node):
         self.create_subscription(NavCommand, '/navigation/command', self._on_cmd, 10)
         self.create_timer(1.0 / self.rate, self._loop)
         self.create_timer(0.1, self._publish_status)
+        self.create_timer(0.5, self._publish_map)
 
         self.get_logger().info(
             f'navigation_node listo (celda {self.cell} m, odometría {self.odom_mode}, '
@@ -270,17 +313,25 @@ class NavigationNode(Node):
     def _reset_map(self):
         self._reset_pose()
         self.visited = {START}
-        self.edges = set()          # pasos abiertos entre celdas vecinas
+        # La entrada siempre está abierta (por definición). Antes dependía del
+        # frontal: con el robot un poco adelantado leía 44 cm < front_wall_max,
+        # creía la entrada cerrada, daba EXPLORED_ALL sin moverse y la misión
+        # salteaba todos los colores.
+        self.edges = {edge(START, FIRST_CELL)}     # pasos abiertos entre celdas vecinas
         self.arrows = {}            # (celda, color) -> rumbo absoluto
         self.arrow_votes = {}       # (celda, color) -> votos por rumbo [N, E, S, O]
         self.arrows_used = set()    # celdas cuya flecha ya se siguió en este EXPLORE
         self.pending = {}           # color -> (t, rumbo absoluto): flechas sin posición
         self.cube_cells = {}        # color -> celda donde se vio ese cubo
+        self.blocked = set()        # pasos donde se trabó: no se vuelven a abrir con el sensor
+        self.turn_fails = {}        # (celda, rumbo) -> giros trabados hacia ahí
+        self.outside = set()        # celdas que resultaron afuera del laberinto
 
     def _start(self, phase):
         self.phase = phase
         self._phase_t0 = self._now()
         self._turn_progress = 0.0
+        self._prog_t = None
 
     def _neighbor(self, rel):
         return step(self.cell_xy, self.heading + rel)
@@ -321,8 +372,18 @@ class NavigationNode(Node):
             self.get_logger().info(f'Flecha {color} en {cell}: rumbo {abs_dir}')
 
     def _target_seen(self):
+        """
+        Cubo buscado visto, fresco y alineado: adelante en el mismo pasillo.
+
+        El acercamiento va derecho (solo x): un cubo visto en diagonal (otro
+        pasillo, por un hueco) o lejos lo llevaría contra una pared, donde se queda
+        quieto hasta el timeout de la misión y vuelve a empezar. Si no está
+        alineado se sigue explorando: _on_cube ya guardó su celda y la exploración
+        va hacia ella, y al llegar queda adelante.
+        """
         det = self.cubes.get(self.target)
-        return det is not None and self._now() - det[0] <= self.app_fresh
+        return (det is not None and self._now() - det[0] <= self.app_fresh
+                and det[1] <= self.target_max_x and abs(det[2]) <= self.target_max_y)
 
     def _imu_ok(self):
         return (self.imu_status == 2 and self.imu_t is not None
@@ -415,6 +476,17 @@ class NavigationNode(Node):
             return True
         return abs(self._yaw_now() - self.yaw_target) <= self.front_max_yaw
 
+    def _motor_speed(self, v):
+        """Velocidad que da el firmware para un comando v (sin speed_scale), con signo."""
+        a = abs(v)
+        if a < 1e-3:
+            return 0.0
+        if self.motor_min_frac <= 0.0:
+            return v
+        vm = self.motor_max_speed
+        real = self.motor_min_frac * vm + (1.0 - self.motor_min_frac) * min(a, vm)
+        return math.copysign(real, v)
+
     def _front_fix(self):
         """
         Corrige la distancia recorrida con la pared de enfrente (odometría 'fused').
@@ -431,7 +503,7 @@ class NavigationNode(Node):
                 or self._v_cmd <= 0.0 or not self._facing_corridor()):
             self._front_prev = None
             return
-        v = self._v_cmd * self.speed_scale
+        v = self._motor_speed(self._v_cmd) * self.speed_scale
         f_eff = f - v * self.us_latency           # dónde está ahora, no cuando midió
         k = max(0, round((f_eff + self.offset - self.front_stop) / self.cell))
         meas = self.front_stop + k * self.cell - f_eff
@@ -449,7 +521,7 @@ class NavigationNode(Node):
             return
         t0, f0 = self._front_prev
         if t - t0 >= 0.5:
-            ratio = (f0 - f) / (t - t0) / self._v_cmd
+            ratio = (f0 - f) / (t - t0) / self._motor_speed(self._v_cmd)
             if self.adapt_scale and 0.4 < ratio < 1.6:
                 self.speed_scale += 0.2 * (ratio - self.speed_scale)
             self._front_prev = (t, f)
@@ -470,7 +542,8 @@ class NavigationNode(Node):
         for i, d in enumerate((self.left, self.right)):
             wall = None if d is None else d < self.side_wall
             if self._side_prev[i] is True and wall is False:
-                phase = self.cell / 2.0 + self.edge_margin + self._v_cmd * self.us_latency
+                v_real = self._motor_speed(self._v_cmd) * self.speed_scale
+                phase = self.cell / 2.0 + self.edge_margin + v_real * self.us_latency
                 k = round((self.offset - phase) / self.cell)
                 meas = phase + k * self.cell
                 if abs(meas - self.offset) < 0.35 * self.cell:
@@ -516,6 +589,8 @@ class NavigationNode(Node):
             if rel is None or not color or a.confidence < self.arrow_min_conf:
                 continue
             abs_dir = (self.heading + rel) % 4
+            if a.position_valid and math.hypot(a.position.x, a.position.y) > self.arrow_max_dist:
+                continue                    # muy lejos para ubicarla (la misión sí la usa)
             if a.position_valid and a.position.x > 0.0:
                 cell = self._arrow_cell(a.position.x, a.position.y)
                 if cell != START:
@@ -575,6 +650,7 @@ class NavigationNode(Node):
             self.mode = m
             if m == NavCommand.EXPLORE:
                 self.arrows_used = set()
+                self._explore_pass = 1
             self.goal = START if m == NavCommand.RETURN else (msg.goal_x, msg.goal_y)
             # el estado pasa ya a "en curso": si quedara el terminal de la orden
             # anterior (p. ej. EXPLORED_ALL), la misión lo tomaría como respuesta a esta
@@ -611,7 +687,7 @@ class NavigationNode(Node):
         if self.odom_mode == 'ticks':
             mag = dticks * self.m_per_tick
         else:                                   # time y fused
-            mag = abs(self._v_cmd) * self.speed_scale * dt
+            mag = abs(self._motor_speed(self._v_cmd)) * self.speed_scale * dt
         return math.copysign(mag, self._v_cmd) if self._v_cmd != 0.0 else 0.0
 
     def _steer(self, dt, align=False, lateral=True):
@@ -666,7 +742,9 @@ class NavigationNode(Node):
             self._start(Phase.HOLD)
 
         tw = Twist()
-        if self.phase == Phase.MOVE:
+        if self._link_pause(dt):
+            pass                        # sin datos de la ESP32: quieto (tw = 0)
+        elif self.phase == Phase.MOVE:
             tw = self._step_move(dt, dticks)
         elif self.phase == Phase.TURN:
             tw = self._step_turn(dt, dticks)
@@ -683,8 +761,109 @@ class NavigationNode(Node):
         self.cmd_pub.publish(tw)        # siempre, incluso ceros: watchdog de la ESP32
         self._publish_tf()
 
+    def _link_pause(self, dt):
+        """
+        Frena si no llegan datos de la ESP32 (WiFi cortado, placa reiniciándose).
+
+        Sin ultrasónicos ni IMU el robot avanza y gira a ciegas: un giro "por
+        tiempo" queda torcido y el avance por tiempo cuenta celdas que no recorrió
+        (la ESP32 ya frenó sola por su watchdog). Mejor quedarse quieto y seguir
+        cuando vuelvan. Si falta solo el IMU más de link.imu_wait s, se sigue sin
+        él (centrado por ultrasónicos, giro por tiempo).
+        """
+        if self.phase not in (Phase.MOVE, Phase.TURN, Phase.APPROACH, Phase.BACKUP):
+            self._link_paused = False
+            return False
+        now = self._now()
+        us_lost = self._us_t is None or now - self._us_t > self.link_timeout
+        imu_age = None if self.imu_t is None else now - self.imu_t
+        # mismo umbral que _imu_ok (imu.timeout): si no, el giro pasa a "por tiempo"
+        # antes de que llegue la pausa
+        imu_lost = (self.turn_mode == 'imu' and imu_age is not None
+                    and self.imu_timeout < imu_age <= self.imu_timeout + self.link_imu_wait)
+        lost = us_lost or imu_lost
+        if lost:
+            self._phase_t0 += dt        # en pausa no corre el timeout del giro
+            if not self._link_paused:
+                self._link_paused = True
+                self._pause_detail = self.detail
+                que = ' y '.join(n for n, f in (('ultrasónicos', us_lost), ('IMU', imu_lost)) if f)
+                self.detail = f'sin datos de la ESP32 ({que}): pausa'
+                self.get_logger().warn(f'Sin datos de la ESP32 ({que}): freno y espero')
+        elif self._link_paused:
+            self._link_paused = False
+            self.detail = self._pause_detail
+            self.get_logger().info('Volvieron los datos de la ESP32: sigo')
+        return lost
+
     # ---------- primitivas de movimiento ----------
+    def _stalled(self, dticks):
+        """
+        Detecta si manda moverse y el robot no se mueve hace stall.time s.
+
+        La odometría es por tiempo: si el robot choca una pared en ángulo (el
+        frontal no la ve) sigue "avanzando" en la cuenta, llega a celdas que no
+        recorrió y vuelve a mandar adelante contra la pared. El avance real se mide
+        con el frontal (si ve una pared a menos de odom.front_max) o, si no, con
+        los encoders. Sin ninguno de los dos no se puede saber y se confía.
+        """
+        now = self._now()
+        f = self.front
+        f_ok = f is not None and f < self.front_odom_max
+        d = (self._v_cmd > 0.0) - (self._v_cmd < 0.0)   # +1 adelante, -1 atrás
+        if self._prog_t is None or d == 0:
+            moved = True
+        elif f_ok and self._prog_front is not None:
+            # adelante el frontal tiene que bajar; para atrás, subir
+            moved = d * (self._prog_front - f) > self.stall_dist
+        elif f_ok:
+            moved = True                        # recién empieza a ver la pared
+        elif self.ticks is not None:
+            self._prog_ticks += abs(dticks)
+            moved = self._prog_ticks >= self.stall_ticks
+        else:
+            moved = True
+        if moved:
+            self._prog_t, self._prog_offset, self._prog_ticks = now, self.offset, 0.0
+            self._prog_front = f if f_ok else None
+            return False
+        return now - self._prog_t > self.stall_time
+
+    def _recover(self, why):
+        """Trabado avanzando: anota el paso como cerrado, retrocede y vuelve a decidir."""
+        if self._prog_offset >= self.cell / 2.0:
+            # el último avance real ya lo había metido en la celda siguiente
+            prev = self.cell_xy
+            self.cell_xy = step(prev, self.heading)
+            self.edges.add(edge(prev, self.cell_xy))
+            self.visited.add(self.cell_xy)
+        ahead = step(self.cell_xy, self.heading)
+        e = edge(self.cell_xy, ahead)
+        self.edges.discard(e)
+        self.blocked.add(e)
+        self.detail = f'trabado ({why}): retrocedo y busco otro camino'
+        self.get_logger().warn(f'celda {self.cell_xy}: {self.detail}')
+        return self._start_nudge()
+
+    def _start_nudge(self):
+        """Destrabe: retrocede stall.backup (si no puede, avanza) y vuelve a decidir."""
+        self._nudge, self._nudge_try = True, 0
+        self.offset = self.stall_backup         # BACKUP lleva el avance a 0: retrocede esto
+        self._start(Phase.BACKUP)
+        return Twist()
+
+    def _near_side(self):
+        """+1 si está pegado a la pared izquierda, -1 a la derecha, 0 si no."""
+        l, r = self.left, self.right
+        if l is not None and l < self.side_close and (r is None or l <= r):
+            return 1
+        if r is not None and r < self.side_close:
+            return -1
+        return 0
+
     def _step_move(self, dt, dticks):
+        if self._stalled(dticks):
+            return self._recover(f'no avanza hace {self.stall_time:.1f} s')
         self.offset += self._dist_step(dt, dticks)
         f = self.front
         if f is not None and f <= self.front_stop:
@@ -694,7 +873,7 @@ class NavigationNode(Node):
         # SETTLE el avance vuelve a 0). Sin esto queda ~2 cm pasado en cada parada;
         # después de girar, ese error es lateral y en una celda sin paredes al
         # costado no hay con qué corregirlo antes del próximo giro en el lugar.
-        lead = abs(self._v_cmd) * self.speed_scale * self.move_stop_lead
+        lead = abs(self._motor_speed(self._v_cmd)) * self.speed_scale * self.move_stop_lead
         if self.offset + lead >= self.cell:
             tw = self._arrive(by_wall=False)
             if tw is not None:
@@ -723,6 +902,10 @@ class NavigationNode(Node):
             ahead = step(self.cell_xy, self.heading)
             if edge(self.cell_xy, ahead) in self.edges:
                 self.edges.discard(edge(self.cell_xy, ahead))
+                # y no se vuelve a abrir con el sensor: si el robot quedó corrido en
+                # la celda, el lateral "ve abierto" ese mismo paso, gira, choca de
+                # nuevo y daba vueltas en el lugar para siempre
+                self.blocked.add(edge(self.cell_xy, ahead))
                 self.get_logger().warn(
                     f'Pared entre {self.cell_xy} y {ahead}: la saco del mapa')
 
@@ -790,7 +973,13 @@ class NavigationNode(Node):
             # (inercia de motores y chasis). Se compara el objetivo con dónde va a
             # quedar, no con dónde está.
             err = self._turn_goal - (self._yaw_now() + self.yaw_rate * self.stop_lead)
-            done = abs(err) <= self.turn_tol
+            # Pasado del objetivo: termina, no invierte. El firmware lleva cualquier
+            # giro a >= 80 % de potencia y da un empujón al 100 % al cambiar de
+            # sentido: corregir hacia atrás va y viene (ruido, giro torcido hasta el
+            # timeout). Lo que sobró lo corrige suave el control de rumbo del avance
+            # (yaw_target queda en _turn_goal).
+            overshoot = err * w < 0.0
+            done = abs(err) <= self.turn_tol or overshoot
             w = max(-self.w_turn, min(self.w_turn, self.turn_kp * err))
             if abs(w) < self.w_turn_min:
                 w = math.copysign(self.w_turn_min, err)
@@ -798,9 +987,37 @@ class NavigationNode(Node):
             self._turn_progress += dticks if self.turn_mode == 'ticks' else dt
             done = self._turn_progress >= self._turn_total()
 
+        timed_out = False
         if not done and self._now() - self._phase_t0 > 3.0 * self.time_90 * n:
             self.get_logger().warn('Giro terminado por timeout')
-            done = True
+            done = timed_out = True
+
+        if done and timed_out and self._turn_by_imu and self.yaw_target is not None:
+            # Se trabó (una esquina contra la pared): darlo por hecho dejaba el mapa
+            # rotado. Se toma el rumbo real, redondeado a 90°, se retrocede un poco y
+            # se vuelve a decidir desde ahí.
+            wanted = (self.heading + self._turn_rel) % 4
+            k = int(round((self._yaw_now() - self.yaw_target) / (math.pi / 2.0)))
+            k = max(-2, min(2, k))
+            rel = {0: 0, 1: -1, -1: 1, 2: 2, -2: 2}[k]
+            key = (self.cell_xy, wanted)
+            self.turn_fails[key] = self.turn_fails.get(key, 0) + 1
+            if self.turn_fails[key] >= 2:
+                # dos veces sin poder girar hacia ahí desde esta celda: ese camino
+                # queda cerrado (la segunda pasada lo vuelve a intentar)
+                e = edge(self.cell_xy, step(self.cell_xy, wanted))
+                self.edges.discard(e)
+                self.blocked.add(e)
+                self.get_logger().warn(
+                    f'celda {self.cell_xy}: no puedo girar hacia el rumbo {wanted}: '
+                    f'busco otro camino')
+            self.heading = (self.heading + rel) % 4
+            self.yaw_target += k * math.pi / 2.0
+            self._turn_end_t = self._now()
+            self.pending.clear()
+            self.detail = f'giro trabado (giró {REL_NAME[rel]}): retrocedo y decido de nuevo'
+            self.get_logger().warn(f'celda {self.cell_xy}: {self.detail}')
+            return self._start_nudge()
 
         if done:
             self._turn_end_t = self._now()
@@ -820,16 +1037,40 @@ class NavigationNode(Node):
         return tw
 
     def _step_backup(self, dt, dticks):
+        if self._stalled(dticks):
+            if self._nudge and self._nudge_try == 0:
+                # no puede ir para atrás (algo detrás, una rueda contra la pared):
+                # prueba para adelante
+                self._nudge_try = 1
+                self.offset = -self.stall_backup
+                self._prog_t = None
+                self.detail = 'no puedo ir para atrás: pruebo para adelante'
+                self.get_logger().warn(f'celda {self.cell_xy}: {self.detail}')
+                return Twist()
+            self.get_logger().warn(f'celda {self.cell_xy}: tampoco me puedo mover: '
+                                   f'decido desde acá')
+            self._nudge = False
+            self.offset = 0.0
+            self._start(Phase.SETTLE)
+            return Twist()
         before = self.offset
         self.offset += self._dist_step(dt, dticks)
         crossed = before != 0.0 and (before > 0.0) != (self.offset > 0.0)
         if abs(self.offset) <= self.app_tol or crossed:
             self.offset = 0.0
+            self._nudge = False
             self._start(Phase.SETTLE)
             return Twist()
         tw = Twist()
         tw.linear.x = -self.v_backup if self.offset > 0.0 else self.v_backup
         tw.angular.z = self._steer(dt, lateral=False)   # marcha atrás: solo mantener el rumbo
+        side = self._near_side() if self._nudge else 0
+        if side:
+            # Pegado a un costado: girar en el lugar choca la esquina. Para atrás con la
+            # trompa hacia la pared (o para adelante con la trompa hacia afuera) el
+            # centro se corre hacia el medio; después el control de rumbo endereza.
+            back = tw.linear.x < 0.0
+            tw.angular.z = self.nudge_turn * (side if back else -side)
         return tw
 
     def _step_approach(self, dt, dticks):
@@ -849,21 +1090,32 @@ class NavigationNode(Node):
 
         self.offset += self._dist_step(dt, dticks)
         e = det[1] - self.grasp_x
-        if abs(e) <= self.app_tol:
-            self.mode = NavCommand.HOLD
-            self.status = NavStatus.APPROACH_DONE
-            self.detail = f'cubo {self.target} a distancia de agarre'
-            self.get_logger().info(self.detail)
-            self._start(Phase.HOLD)
-            return Twist()
+        # Pasado un poco (e < 0) también vale: el brazo llega. Corregir hacia atrás
+        # con el firmware (>= 60 % de potencia y empujón al 100 % al cambiar de
+        # sentido) va y viene sin llegar nunca a 1 cm.
+        if -self.app_over <= e <= self.app_tol:
+            return self._approach_end(True, f'cubo {self.target} a distancia de agarre')
 
         v = max(-self.app_vmax, min(self.app_vmax, self.app_kp * e))
         if v > 0.0 and self.front is not None and self.front <= self.front_stop:
-            v = 0.0
+            # algo adelante (la plataforma, una pared) y no puede avanzar más:
+            # si el cubo quedó a tiro se agarra; si no, falla ya (antes esperaba
+            # quieto hasta el timeout de la misión, 30 s)
+            if e <= 2.0 * self.app_over:
+                return self._approach_end(True, f'cubo {self.target} a tiro (frenado adelante)')
+            return self._approach_end(False, f'no llego al cubo {self.target}: algo adelante')
         tw = Twist()
         tw.linear.x = v
         tw.angular.z = self._steer(dt)  # la base del brazo compensa el corrimiento lateral
         return tw
+
+    def _approach_end(self, ok, detail):
+        self.mode = NavCommand.HOLD
+        self.status = NavStatus.APPROACH_DONE if ok else NavStatus.APPROACH_FAILED
+        self.detail = detail
+        (self.get_logger().info if ok else self.get_logger().warn)(detail)
+        self._start(Phase.HOLD)
+        return Twist()
 
     # ---------- decisión ----------
     def _sense_cell(self):
@@ -876,10 +1128,32 @@ class NavigationNode(Node):
         if self.left is not None and self.left > self.side_wall:
             opened.append(-1)
 
+        at_start = self.cell_xy == START
+        # En el INICIO solo cuenta la entrada: afuera todo se ve abierto. Pero si el
+        # frontal ve una pared cerca, el robot no está afuera frente a la entrada sino
+        # adentro de la primera celda (así arrancó en la pista): la entrada de adelante
+        # no existe y se miran los costados, salvo los que dan a espacio abierto
+        # (más de outside_dist: eso sí es afuera). Antes cerraba la entrada, se quedaba
+        # sin salidas, se reubicaba y se iba del laberinto por un costado.
+        inside_start = (at_start and self.heading == 0 and self.front is not None
+                        and self.front <= self.front_wall)
+        if inside_start:
+            self.edges.discard(edge(START, FIRST_CELL))
+            # atrás no hay sensor: arrancó adentro de una celda y el camino puede
+            # seguir por detrás (si es afuera, _looks_outside lo hace volver)
+            behind = edge(START, step(START, 2))
+            if behind not in self.blocked:
+                self.edges.add(behind)
         for rel in opened:
             n = self._neighbor(rel)
-            if self.cell_xy == START and n != FIRST_CELL:
+            if at_start and not inside_start and n != FIRST_CELL:
                 continue                    # afuera del laberinto todo se ve abierto
+            if inside_start:
+                d = self.right if rel == 1 else self.left
+                if d is None or d > self.outside_dist:
+                    continue                # da al espacio abierto de afuera
+            if edge(self.cell_xy, n) in self.blocked:
+                continue                    # ahí se trabó: el eco "abierto" era falso
             self.edges.add(edge(self.cell_xy, n))
 
         # flechas sin posición: se asignan a la próxima bifurcación o pared de frente
@@ -931,10 +1205,55 @@ class NavigationNode(Node):
             self.detail = f'hacia la zona sin explorar {route[-1]}'
             return self._rel_to(route[1])
 
+        if not any(cell in e for e in self.edges):
+            return self._reanchor()
+
+        if self._explore_pass < self.explore_passes:
+            # Antes de rendirse, otra vuelta: una lectura falsa (pared que no está,
+            # o un paso que pareció cerrado) deja partes del laberinto afuera del
+            # mapa. Se olvida qué celdas se visitaron (los pasos conocidos quedan) y
+            # se vuelve a pasar por todas, mirando de nuevo con los sensores.
+            self._explore_pass += 1
+            self.visited = {START, cell} | self.outside     # lo de afuera no se repite
+            self.blocked = {e for e in self.blocked
+                            if e[0] in self.outside or e[1] in self.outside}
+            self.arrows_used = set()
+            self.get_logger().warn(
+                f'recorrí todo sin encontrar el cubo {self.target or "(ninguno)"}: '
+                f'otra pasada ({self._explore_pass}/{self.explore_passes})')
+            return self._decide_explore()
+
         self.mode = NavCommand.HOLD
         self.status = NavStatus.EXPLORED_ALL
         self.detail = f'recorrí todo sin encontrar el cubo {self.target}'
         return None
+
+    def _reanchor(self):
+        """
+        Perdido: el mapa dice que la celda actual no tiene ninguna salida.
+
+        Pasa si el robot no está donde cree (p. ej. cree estar en el INICIO, donde
+        solo cuenta la entrada, y en realidad tiene una pared adelante): antes daba
+        EXPLORED_ALL sin moverse y, con la misión insistiendo, se quedaba ahí para
+        siempre. Se olvida el mapa, se toma esta celda como nueva (con coordenadas
+        lejos de las viejas: deja de ser el INICIO y se miran los costados), se da
+        por abierto el paso de atrás (por ahí llegó) y se sigue explorando.
+        Volver al inicio ya no es posible con este mapa (NO_ROUTE).
+        """
+        self._reanchors += 1
+        new = (0, 1000 * self._reanchors)
+        back = step(new, self.heading + 2)
+        self.cell_xy, self.offset = new, 0.0
+        self.visited = {START, new}
+        self.edges = {edge(new, back)}
+        self.blocked, self.turn_fails, self.outside = set(), {}, set()
+        self.arrows, self.arrow_votes, self.arrows_used = {}, {}, set()
+        self.pending, self.cube_cells = {}, {}
+        self._explore_pass = 1
+        self.get_logger().warn('perdido: la celda no tiene salidas en el mapa; la tomo como '
+                               'nueva, miro alrededor y sigo explorando desde acá')
+        self._sense_cell()
+        return self._decide_explore()
 
     def _decide_goto(self):
         cell, goal = self.cell_xy, self.goal
@@ -966,8 +1285,38 @@ class NavigationNode(Node):
             self._start(Phase.SETTLE)
             return
         self._waiting_us = False
+        if (self.mode in (NavCommand.EXPLORE, NavCommand.RETURN, NavCommand.GOTO)
+                and self.cell_xy != START and self._looks_outside()):
+            self._leave_outside()
+            return
         opened = self._sense_cell()
         self._execute(self._choose(), opened)
+
+    def _looks_outside(self):
+        """
+        Los dos laterales sin pared en outside_dist: afuera del laberinto.
+
+        Al salir por la entrada, a los dos costados queda el espacio abierto. Adentro
+        eso pide un cruce con pasillos largos hacia los dos lados (en el 8x8 de
+        prueba, con "2 de 3" incluyendo el frontal, había falsos positivos).
+        """
+        return all(d is not None and d > self.outside_dist for d in (self.left, self.right))
+
+    def _leave_outside(self):
+        """Salió del laberinto: esta celda queda marcada como afuera y vuelve por donde vino."""
+        cell = self.cell_xy
+        back = step(cell, self.heading + 2)
+        self.outside.add(cell)
+        self.visited.add(cell)
+        for h in range(4):
+            n = step(cell, h)
+            if n != back:
+                self.edges.discard(edge(cell, n))
+                self.blocked.add(edge(cell, n))
+        self.edges.add(edge(cell, back))
+        self.detail = 'afuera del laberinto: vuelvo'
+        self.get_logger().warn(f'celda {cell}: {self.detail}')
+        self._execute(2, [])
 
     def _choose(self):
         return self._decide_explore() if self.mode == NavCommand.EXPLORE else self._decide_goto()
@@ -1020,6 +1369,22 @@ class NavigationNode(Node):
         tf.transform.rotation.z = math.sin(yaw / 2.0)
         tf.transform.rotation.w = math.cos(yaw / 2.0)
         self.tf_pub.sendTransform(tf)
+
+    def _publish_map(self):
+        if self.map_pub.get_subscription_count() == 0:
+            return
+        x, y, yaw = self._pose()
+        data = {
+            'cell': list(self.cell_xy), 'heading': self.heading, 'cell_size': self.cell,
+            'pose': [x, y, yaw], 'phase': self.phase.name, 'mode': int(self.mode),
+            'target': self.target, 'pass': self._explore_pass,
+            'visited': [list(c) for c in self.visited],
+            'edges': [[list(a), list(b)] for a, b in self.edges],
+            'blocked': [[list(a), list(b)] for a, b in self.blocked],
+            'arrows': [[list(c), col, d] for (c, col), d in self.arrows.items()],
+            'cubes': {col: list(c) for col, c in self.cube_cells.items()},
+        }
+        self.map_pub.publish(String(data=json.dumps(data)))
 
     def _publish_status(self):
         s = NavStatus()

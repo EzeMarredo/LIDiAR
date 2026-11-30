@@ -25,6 +25,7 @@ setup(
     entry_points={
         'console_scripts': [
             'teleop_gui = caid_teleop.teleop_gui:main',
+            'nav_monitor = caid_teleop.nav_monitor:main',
         ],
     },
 )

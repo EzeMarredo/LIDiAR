@@ -52,7 +52,11 @@ perception_node:
     cube.max_aspect: 2.0
     cube.cube_size: 0.02
     cube.metric_tol: 0.6
-    cube.platform_height: 0.10       # columnas de 10 cm (reglamento final); -1 = sin filtro
+    # -1 = sin filtro de altura: con YOLO, si dice cubo es un cubo. El filtro (cubo
+    # a 0.10 m, columnas del reglamento) era para los falsos positivos del detector
+    # por color, y con la cámara mal medida descartaba todos los cubos.
+    cube.platform_height: -1.0
+    cube.platform_tol: 0.05
     arrow.min_area_px: 120
     arrow.min_solidity: 0.40         # flecha "lejos" (L = 100): ideal 0.48
     arrow.max_solidity: 0.92
@@ -75,6 +79,18 @@ perception_node:
     tracker.gate_px: 60.0
     deposit.enabled: true
     deposit.min_area_px: 4000
+    detector: yolo                    # yolo (YOLO + geometría) | hsv (solo color)
+    max_image_age: 0.3                # s: imágenes más viejas se saltean (evita el lag)
+    yolo.model: package://caid_perception/models/best.onnx
+    yolo.conf: 0.35
+    yolo.iou: 0.5
+    yolo.threads: 0                   # 0 = todos los núcleos
+    yolo.hybrid.roi_pad: 0.15
+    yolo.hybrid.min_mask_frac: 0.15
+    yolo.hybrid.kpt_min_vis: 0.3      # puntos clave de flechas lejanas: visibilidad baja (era 0.5)
+    max_range: 4.0                    # m: alcance de las posiciones de cubos y flechas (era 2.5 fijo)
+    yolo.hybrid.kpt_tip_index: 0      # punto clave de la punta (0 verificado)
+    yolo.hybrid.kpt_conf_factor: 0.8
 
 
 nav_decision_node:
@@ -106,8 +122,8 @@ camera_node:
     # (26/11). Los fijos de la Fundación eran estos (con otra luz dan la imagen azul):
     #   names:  [vflip, hmirror, awb, wb_r, wb_g, wb_b, aec, aec_value, agc, agc_gain, saturation]
     #   values: [1, 0, 1, 1345, 1040, 2484, 0, 650, 0, 11, 0]
-    sensor.names: [vflip, hmirror]
-    sensor.values: [1, 0]
+    sensor.names:  [vflip, hmirror, awb, awb_gain, wb_mode, saturation]
+    sensor.values: [1, 0, 1, 1, 2, 1]
 
 mission_node:
   ros__parameters:
@@ -119,8 +135,17 @@ mission_node:
     opp_max_range: 0.8               # m
     opp_window: 0.5                  # s: se confirma con opp_min_hits detecciones
     opp_min_hits: 4                  #    dentro de esta ventana
-    arrow_min_confidence: 0.6
-    cube_min_confidence: 0.5
+    # La confianza de una flecha confirmada es (cuadros de acuerdo / 5) x la de YOLO:
+    # con 3 de 5 y YOLO 0.45 da 0.27. Con 0.6 (y después 0.3) se descartaban casi todas.
+    # El filtro contra falsos positivos es el de percepción (3 de 5 cuadros) y los
+    # votos de navegación; este umbral solo saca lo muy dudoso.
+    arrow_min_confidence: 0.1
+    cube_min_confidence: 0.35
+    # true: con el color fijado por la primera flecha no se rinde (recorrió todo,
+    # timeout, perdió el cubo, no pudo agarrarlo): vuelve a explorar ese color.
+    # Sin flecha vista todavía, sigue explorando hasta ver una. Lo cortan
+    # time_limit o STOP.
+    persist: true
     time_limit: 0.0                  # s; cargar el de la ronda (0 = sin límite)
     # Canastos en la zona de inicio: punto [x, y, z] (m, con decimales) en
     # base_link, con el robot parado donde queda al volver (AT_START). Medirlos
@@ -151,6 +176,9 @@ navigation_node:
       front_stop: 0.20               # lo que lee el frontal con el robot centrado frente a una pared: MEDIR
       side_target: 0.20              # lectura lateral con el robot centrado (se reajusta sola con dos paredes)
       learn_side_target: true
+      # los dos laterales más lejos que esto (m) = afuera del laberinto: vuelve.
+      # Debe ser más que el pasillo lateral más largo que se vea desde un cruce.
+      outside_dist: 1.6
     odom:
       front_max: 1.30                # pasillo de 60 cm: el cono toca las paredes laterales recién a ~2 m
       us_latency: 0.10               # retardo de los ultrasónicos (mediana de 3 + WiFi)
@@ -159,6 +187,12 @@ navigation_node:
       stop_lead: 0.10                # s que sigue avanzando por inercia al frenar (medir: ver README_navegacion_imu.md)
       speed_scale: 1.0               # velocidad real / pedida: MEDIR (ver README_navegacion_imu.md)
       adapt_speed_scale: true        # la reajusta sola al acercarse a una pared
+      # Motores del firmware (rama cata): todo comando > 0 arranca en MOTOR_MIN_DUTY 600/1023
+      # y llega al 100 % (MAX_WHEEL_SPEED_MS 0.29 m/s). Sin esto la navegación cree que
+      # va a 0.15 cuando va a ~0.23 (y a 0.05 cuando va a ~0.19): se pasa de las celdas.
+      # Si se cambian MOTOR_MIN_DUTY o MAX_WHEEL_SPEED_MS en config.h, cambiar acá.
+      motor_min_frac: 0.587          # 600 / 1023
+      motor_max_speed: 0.29
       side_edge_margin: 0.02         # al abrirse una pared lateral el robot está a cell/2 + esto del centro anterior
     robot: {wheel_diameter: 0.065, encoder_ppr: 20}
     speed: {linear: 0.15, turn: 1.2, backup: 0.08}
@@ -182,17 +216,40 @@ navigation_node:
       time_90: 1.3
     imu: {timeout: 0.3, latency: 0.04}
     # settle_time >= 0.5: el firmware reestima el sesgo del giróscopo con el robot quieto
-    decision: {settle_time: 0.6, preference: [straight, right, left], pass_through: true}
+    # Sin datos de la ESP32 (WiFi cortado) más de link.timeout s: frena y espera.
+    # Si solo falta el IMU más de imu_wait s, sigue sin él (giro por tiempo).
+    link: {timeout: 0.5, imu_wait: 5.0}
+    # Trabado: manda avanzar y no avanza (chocó en ángulo y el frontal no ve la pared).
+    # Se mide con el frontal (si ve pared a menos de odom.front_max) o con los encoders.
+    # Al trabarse: marca ese paso como cerrado, retrocede 'backup' m y decide otro camino.
+    # side_close: lateral menor a esto = pegado a la pared; el destrabe retrocede en
+    # arco (nudge_turn rad/s) para correrse hacia el medio antes de volver a girar.
+    # Si no puede ir para atrás, prueba para adelante. Si un giro se traba 2 veces
+    # en la misma celda, ese camino queda cerrado y busca otro.
+    stall: {time: 1.5, distance: 0.03, ticks: 3.0, backup: 0.08, side_close: 0.10,
+            nudge_turn: 0.6}
+    # explore_passes: antes de rendirse (EXPLORED_ALL) recorre todo de nuevo, mirando
+    # otra vez con los sensores (una lectura falsa puede dejar partes afuera del mapa)
+    decision: {settle_time: 0.6, preference: [straight, right, left], pass_through: true,
+               explore_passes: 2}
     # Flechas: cada detección con posición vota un rumbo para su celda; se usa el
     # más votado con al menos min_votes. Las imágenes tomadas hasta turn_guard s
     # después de terminar un giro se descartan (llegan con la orientación vieja).
-    arrows: {timeout: 4.0, min_confidence: 0.6, min_votes: 2, turn_guard: 0.15}
+    # timeout: cuánto se guarda una flecha SIN posición hasta el próximo cruce (era 4 s:
+    # una vista de lejos vencía antes de llegar). min_confidence: ver mission_node.
+    # max_dist: flechas más lejos que esto (m) no se ubican en el mapa: medidas por el
+    # tamaño del recuadro caían en cualquier celda (la misión igual toma su color).
+    arrows: {timeout: 12.0, min_confidence: 0.1, min_votes: 2, turn_guard: 0.15,
+             max_dist: 1.5}
     approach:
       grasp_distance: 0.15           # x del cubo en base_link para que el brazo llegue
-      tolerance: 0.01
+      tolerance: 0.03                # 1 cm era imposible con >= 60 % de potencia mínima
+      overshoot_max: 0.05            # pasarse hasta 5 cm también vale (el brazo llega): no retrocede
+      target_max_x: 0.9              # 'veo el cubo' solo si está adelante, a menos de esto...
+      target_max_y: 0.15             # ...y alineado (si no, sigue explorando hacia su celda)
       kp: 1.0
       max_speed: 0.06
       fresh: 0.5                     # una detección más vieja que esto no se usa
       lost_timeout: 2.0
-      min_confidence: 0.5
+      min_confidence: 0.35           # igual que cube_min_confidence de mission_node (YOLO)
     tf: {publish: true, map_frame: map, base_frame: base_footprint}

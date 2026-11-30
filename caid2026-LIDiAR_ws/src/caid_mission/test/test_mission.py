@@ -364,3 +364,38 @@ def test_skipped_color_seen_later_is_still_picked_up():
     eff = m.on_cube('blue', 4.1, 0.3)
     assert eff and eff[0].mode == NAV_APPROACH and eff[0].color == 'blue'
     assert 'blue' in m.remaining and 'blue' not in m.skipped
+
+
+def test_persist_keeps_arrow_color_until_cube():
+    # persist: con el color fijado por la primera flecha, "recorrí todo", el timeout
+    # de exploración y perder el cubo vuelven a explorar ese color (no lo saltea).
+    m = Mission(MissionParams(persist=True, explore_timeout=10.0))
+    m.on_start(0.0)
+    m.on_arrow('green', 0.5)
+    assert m.color == 'green'
+    m.on_nav_status(EXPLORING, 1.0, 'green')
+    eff = m.on_nav_status(EXPLORED_ALL, 2.0, 'green')
+    assert eff and eff[0].mode == NAV_EXPLORE and eff[0].color == 'green'
+    assert m.color == 'green' and not m.skipped
+    m.on_arrow('red', 2.5)                           # otra flecha: no cambia el objetivo
+    assert m.color == 'green'
+    eff = m.tick(20.0)                               # timeout de EXPLORE
+    assert eff and eff[0].mode == NAV_EXPLORE and eff[0].color == 'green'
+    m.on_nav_status(EXPLORING, 21.0, 'green')
+    m.on_nav_status(TARGET_FOUND, 22.0, 'green')
+    m.on_nav_status(APPROACHING, 23.0, 'green')
+    for k in range(4):                               # lo pierde una y otra vez
+        eff = m.on_nav_status(APPROACH_FAILED, 24.0 + 3 * k, 'green')
+        assert eff and eff[0].mode == NAV_EXPLORE and eff[0].color == 'green'
+        m.on_nav_status(EXPLORING, 25.0 + 3 * k, 'green')
+        m.on_nav_status(TARGET_FOUND, 25.5 + 3 * k, 'green')
+        m.on_nav_status(APPROACHING, 26.0 + 3 * k, 'green')
+    assert m.color == 'green' and not m.skipped and m.state not in (DONE, ERROR)
+
+
+def test_persist_without_arrow_keeps_exploring():
+    m = Mission(MissionParams(persist=True))
+    m.on_start(0.0)
+    m.on_nav_status(EXPLORING, 1.0)
+    eff = m.on_nav_status(EXPLORED_ALL, 2.0)
+    assert eff and eff[0].mode == NAV_EXPLORE and m.state != DONE and not m.skipped

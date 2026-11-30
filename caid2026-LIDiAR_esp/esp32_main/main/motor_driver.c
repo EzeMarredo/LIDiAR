@@ -1,14 +1,31 @@
+#include <math.h>
 #include "motor_driver.h"
 #include "config.h"
 #include "driver/ledc.h"
 #include "driver/gpio.h"
 #include "esp_err.h"
 #include "esp_log.h"
+#include "esp_timer.h"
 
 #define MOTOR_MODE     LEDC_HIGH_SPEED_MODE
 #define MOTOR_TIMER    LEDC_TIMER_0
-#define MOTOR_FREQ_HZ  500
-#define MOTOR_DEBUG    0     // 1: imprime velocidades en cada cmd_vel (pruebas)
+#define MOTOR_FREQ_HZ  500   // PWM bajo: mas fuerza en los motorreductores con el L9110S
+#define MOTOR_DEBUG    0     // 1: imprime velocidades y potencia en cada cmd_vel (pruebas)
+
+// Valores por defecto si no estan en config.h
+#ifndef MOTOR_MIN_DUTY_TURN
+#define MOTOR_MIN_DUTY_TURN  MOTOR_MIN_DUTY
+#endif
+#ifndef MOTOR_KICK_DUTY
+#define MOTOR_KICK_DUTY      MAX_DUTY
+#endif
+#ifndef MOTOR_KICK_MS
+#define MOTOR_KICK_MS        60
+#endif
+
+// Se considera "giro" (y se usa MOTOR_MIN_DUTY_TURN) cuando la parte de giro de cada
+// lado es mayor que esta fraccion del avance: giro en el lugar o curva muy cerrada.
+#define TURN_RATIO     0.5f
 
 static const char *TAG = "motor";
 
@@ -24,6 +41,14 @@ static const motor_t s_motors[M_COUNT] = {
     [M_RL] = { LEDC_CHANNEL_2, MOTOR_RL_PWM, MOTOR_RL_DIR },
     [M_RR] = { LEDC_CHANNEL_3, MOTOR_RR_PWM, MOTOR_RR_DIR },
 };
+
+// Estado de cada rueda para el "empujon" de arranque
+typedef struct {
+    int8_t  dir;            // -1 atras, 0 quieta, +1 adelante (ultimo comando)
+    int64_t kick_until_us;  // hasta cuando se aplica el empujon
+} wheel_state_t;
+
+static wheel_state_t s_state[M_COUNT];
 
 static void motor_hw_init(const motor_t *m)
 {
@@ -52,8 +77,13 @@ void motors_init(void)
     timer.clk_cfg         = LEDC_AUTO_CLK;
     ESP_ERROR_CHECK(ledc_timer_config(&timer));
 
-    for (int i = 0; i < M_COUNT; i++) motor_hw_init(&s_motors[i]);
-    ESP_LOGI(TAG, "4 motores inicializados");
+    for (int i = 0; i < M_COUNT; i++) {
+        motor_hw_init(&s_motors[i]);
+        s_state[i].dir = 0;
+        s_state[i].kick_until_us = 0;
+    }
+    ESP_LOGI(TAG, "4 motores inicializados (min avance %d, min giro %d, empujon %d por %d ms)",
+             MOTOR_MIN_DUTY, MOTOR_MIN_DUTY_TURN, MOTOR_KICK_DUTY, MOTOR_KICK_MS);
 }
 
 void motor_set(motor_id_t id, uint32_t duty, motor_dir_t dir)
@@ -74,42 +104,71 @@ void motor_set(motor_id_t id, uint32_t duty, motor_dir_t dir)
     ledc_update_duty(MOTOR_MODE, m->channel);
 }
 
-static void set_wheel(motor_id_t id, float speed_ms)
+// speed_ms: velocidad pedida a la rueda; min_duty: potencia minima para que arranque
+static uint32_t set_wheel(motor_id_t id, float speed_ms, uint32_t min_duty)
 {
-    float r = speed_ms / MAX_WHEEL_SPEED_MS;
-    if (r < 0.0f) r = -r;
+    float r = fabsf(speed_ms) / MAX_WHEEL_SPEED_MS;
     if (r > 1.0f) r = 1.0f;
 
+    int8_t dir = 0;
+    if (r > 0.001f) dir = speed_ms >= 0.0f ? 1 : -1;
+
     uint32_t duty = 0;
-    if (r > 0.001f) {
-        // escala la velocidad pedida al rango [MOTOR_MIN_DUTY, MAX_DUTY]
-        duty = MOTOR_MIN_DUTY + (uint32_t)(r * (MAX_DUTY - MOTOR_MIN_DUTY));
+    if (dir != 0) {
+        // escala la velocidad pedida al rango [min_duty, MAX_DUTY]: sin zona muerta
+        duty = min_duty + (uint32_t)(r * (MAX_DUTY - min_duty));
+
+        // empujon: al arrancar desde quieta o al cambiar de sentido, casi toda la
+        // potencia durante MOTOR_KICK_MS para vencer el rozamiento estatico
+        int64_t now = esp_timer_get_time();
+        if (s_state[id].dir != dir) {
+            s_state[id].kick_until_us = now + (int64_t)MOTOR_KICK_MS * 1000;
+        }
+        if (now < s_state[id].kick_until_us && duty < MOTOR_KICK_DUTY) {
+            duty = MOTOR_KICK_DUTY;
+        }
     }
-    motor_set(id, duty, speed_ms >= 0.0f ? MOTOR_FWD : MOTOR_BWD);
+    s_state[id].dir = dir;
+    motor_set(id, duty, dir >= 0 ? MOTOR_FWD : MOTOR_BWD);
+    return duty;
 }
 
 void motors_set_twist(float v, float w)
 {
     // traccion diferencial: las dos ruedas de cada lado reciben la misma velocidad
-    float vl = v - w * WHEEL_BASE_M / 2.0f;
-    float vr = v + w * WHEEL_BASE_M / 2.0f;
+    float turn = w * WHEEL_BASE_M / 2.0f;
+    float vl = v - turn;
+    float vr = v + turn;
+
+    // girando en el lugar (o curva muy cerrada): el 4WD arrastra las ruedas de
+    // costado y necesita mas potencia minima que para avanzar
+    bool turning = fabsf(w) > 1e-3f && fabsf(turn) > TURN_RATIO * fabsf(v);
+    uint32_t min_duty = turning ? MOTOR_MIN_DUTY_TURN : MOTOR_MIN_DUTY;
+
 #if MOTOR_LEFT_INVERT
     vl = -vl;                               // lado izquierdo montado al reves
 #endif
 #if MOTOR_RIGHT_INVERT
     vr = -vr;                               // lado derecho montado al reves
 #endif
-    set_wheel(M_FL, vl);
-    set_wheel(M_RL, vl);
-    set_wheel(M_FR, vr);
-    set_wheel(M_RR, vr);
+    uint32_t dl = set_wheel(M_FL, vl, min_duty);
+    set_wheel(M_RL, vl, min_duty);
+    uint32_t dr = set_wheel(M_FR, vr, min_duty);
+    set_wheel(M_RR, vr, min_duty);
 
 #if MOTOR_DEBUG
-    ESP_LOGI(TAG, "v=%.2f w=%.2f -> izq=%.2f m/s  der=%.2f m/s", v, w, vl, vr);
+    ESP_LOGI(TAG, "v=%.2f w=%.2f %s -> izq=%.2f m/s (duty %lu)  der=%.2f m/s (duty %lu)",
+             v, w, turning ? "[giro]" : "", vl, (unsigned long)dl, vr, (unsigned long)dr);
+#else
+    (void)dl;
+    (void)dr;
 #endif
 }
 
 void motors_stop(void)
 {
-    for (int i = 0; i < M_COUNT; i++) motor_set((motor_id_t)i, 0, MOTOR_FWD);
+    for (int i = 0; i < M_COUNT; i++) {
+        motor_set((motor_id_t)i, 0, MOTOR_FWD);
+        s_state[i].dir = 0;
+    }
 }
