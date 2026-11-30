@@ -196,6 +196,10 @@ class NavigationNode(Node):
         self.explore_passes = int(self._p('decision.explore_passes', 2))
         self.link_imu_wait = float(self._p('link.imu_wait', 5.0))    # s esperando solo al IMU
         self.us_fresh = float(self._p('decision.us_fresh', 0.5))   # s de antigüedad máxima
+        # reactive: en cada cruce decide con lo que ve (cubo > flecha > regla de la
+        # mano), sin depender del mapa. map: exploración por mapa de celdas (anterior).
+        self.reactive = str(self._p('decision.strategy', 'map')) == 'reactive'
+        self.hand = str(self._p('decision.hand', 'right'))            # right | left
         self.preference = [REL[s] for s in
                            self._p('decision.preference', ['straight', 'right', 'left'])]
 
@@ -235,6 +239,11 @@ class NavigationNode(Node):
         self._prog_ticks = 0.0
         self._explore_pass = 1
         self._reanchors = 0                             # veces que se perdió
+        self.hand_now = self.hand                       # mano en uso (cambia en una isla)
+        self.loop_seen = set()                          # (celda, rumbo) decididos sin flecha
+        self.react_arrows = {}                          # color -> (t, rumbo absoluto)
+        self._last_opened = []
+        self._inside_start = False
         self._nudge = False                             # retroceso para destrabarse
         self._nudge_try = 0                             # 0: para atrás, 1: para adelante
         self._pause_detail = ''
@@ -324,6 +333,9 @@ class NavigationNode(Node):
         self.pending = {}           # color -> (t, rumbo absoluto): flechas sin posición
         self.cube_cells = {}        # color -> celda donde se vio ese cubo
         self.blocked = set()        # pasos donde se trabó: no se vuelven a abrir con el sensor
+        self.react_arrows = {}
+        self.loop_seen = set()
+        self.hand_now = getattr(self, 'hand', 'right')
         self.turn_fails = {}        # (celda, rumbo) -> giros trabados hacia ahí
         self.outside = set()        # celdas que resultaron afuera del laberinto
 
@@ -589,6 +601,12 @@ class NavigationNode(Node):
             if rel is None or not color or a.confidence < self.arrow_min_conf:
                 continue
             abs_dir = (self.heading + rel) % 4
+            if self.reactive:
+                # se guarda la última vista de cada color: vale para el próximo cruce
+                if (not a.position_valid
+                        or math.hypot(a.position.x, a.position.y) <= self.arrow_max_dist):
+                    self.react_arrows[color] = (self._now(), abs_dir)
+                continue
             if a.position_valid and math.hypot(a.position.x, a.position.y) > self.arrow_max_dist:
                 continue                    # muy lejos para ubicarla (la misión sí la usa)
             if a.position_valid and a.position.x > 0.0:
@@ -1144,6 +1162,8 @@ class NavigationNode(Node):
             behind = edge(START, step(START, 2))
             if behind not in self.blocked:
                 self.edges.add(behind)
+        self._inside_start = inside_start
+        self._last_opened = []
         for rel in opened:
             n = self._neighbor(rel)
             if at_start and not inside_start and n != FIRST_CELL:
@@ -1155,6 +1175,7 @@ class NavigationNode(Node):
             if edge(self.cell_xy, n) in self.blocked:
                 continue                    # ahí se trabó: el eco "abierto" era falso
             self.edges.add(edge(self.cell_xy, n))
+            self._last_opened.append(rel)
 
         # flechas sin posición: se asignan a la próxima bifurcación o pared de frente
         # (en START no: afuera "todo se ve abierto" y la flecha vista desde la zona de
@@ -1319,7 +1340,73 @@ class NavigationNode(Node):
         self._execute(2, [])
 
     def _choose(self):
-        return self._decide_explore() if self.mode == NavCommand.EXPLORE else self._decide_goto()
+        if self.mode == NavCommand.EXPLORE:
+            return self._decide_reactive() if self.reactive else self._decide_explore()
+        return self._decide_goto()
+
+    def _decide_reactive(self):
+        """
+        Decisión reactiva en un cruce, por prioridad, con lo que ven los sensores ahora.
+
+            1. el cubo buscado a la vista, de costado: doblar hacia él (si está
+               adelante, TARGET_FOUND ya frenó el avance)
+            2. la última flecha del color buscado (vista a menos de arrows.max_dist,
+               hace menos de arrows.timeout): doblar hacia donde apunta
+            3. regla de la mano (derecha por defecto): el primer paso abierto
+               empezando por ese lado; sin ninguno, media vuelta
+
+        No depende de saber en qué celda está: un error de distancia ya no lo pierde.
+        Isla: con la regla de la mano, si la pared de ese lado es una isla, da vueltas
+        alrededor para siempre. Si vuelve a decidir en la misma celda con el mismo
+        rumbo sin haber seguido una flecha en el medio, está dando vueltas: cambia de
+        mano. (La celda sale de la odometría: si está corrida, a lo sumo cambia de
+        mano de más, que no lo traba.)
+        """
+        self.status = NavStatus.EXPLORING
+        opened = list(self._last_opened)
+        junction = len(opened) >= 2 or 0 not in opened
+        now = self._now()
+
+        det = self.cubes.get(self.target)
+        if det is not None and now - det[0] <= 1.0 and det[1] < 1.2:
+            side = -1 if det[2] > 0.2 else (1 if det[2] < -0.2 else 0)   # y > 0: izquierda
+            if side and side in opened:
+                self.loop_seen.clear()
+                self.detail = f'hacia el cubo {self.target}'
+                return side
+
+        a = self.react_arrows.get(self.target)
+        if a is not None and now - a[0] > self.arrow_timeout:
+            self.react_arrows.pop(self.target, None)
+            a = None
+        if a is not None and junction:
+            rel = {0: 0, 1: 1, 2: 2, 3: -1}[(a[1] - self.heading) % 4]
+            if rel in opened or rel == 2:
+                self.react_arrows.pop(self.target, None)
+                self.loop_seen.clear()
+                self.detail = f'flecha {self.target}'
+                return rel
+            self.get_logger().warn(f'la flecha {self.target} apunta a una pared: la ignoro')
+            self.react_arrows.pop(self.target, None)
+
+        key = (self.cell_xy, self.heading)
+        if junction and key in self.loop_seen:
+            self.hand_now = 'left' if self.hand_now == 'right' else 'right'
+            self.loop_seen.clear()
+            self.get_logger().warn(
+                f'vuelvo a {self.cell_xy} con el mismo rumbo sin flechas: estoy dando '
+                f'vueltas (isla); cambio a la mano '
+                f'{"derecha" if self.hand_now == "right" else "izquierda"}')
+        if junction:
+            self.loop_seen.add(key)
+        return self._hand_choice(opened)
+
+    def _hand_choice(self, opened):
+        order = [1, 0, -1] if self.hand_now == 'right' else [-1, 0, 1]
+        rel = next((r for r in order if r in opened), 2)
+        mano = 'derecha' if self.hand_now == 'right' else 'izquierda'
+        self.detail = f'mano {mano}' if rel != 2 else 'sin salida: media vuelta'
+        return rel
 
     def _execute(self, rel, opened):
         if rel is None:

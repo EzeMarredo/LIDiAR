@@ -89,6 +89,12 @@ class MissionParams:
     # pudo agarrarlo: vuelve a explorar en vez de saltear el color y terminar. Solo
     # time_limit (si está configurado) o /mission/stop lo cortan.
     persist: bool = False
+    # Cambio de color: la primera flecha fija el objetivo; solo se cambia a otro color
+    # si sus flechas le sacan switch_margin de ventaja (0 = nunca cambia). Una flecha
+    # cuenta una vez por avistaje: el mismo color visto de nuevo antes de arrow_gap s
+    # es la misma flecha (llega a ~10 mensajes por segundo).
+    switch_margin: int = 2
+    arrow_gap: float = 3.0
     # watchdogs por estado (s); 0 = sin límite
     explore_timeout: float = 240.0
     approach_timeout: float = 30.0
@@ -124,6 +130,8 @@ class Mission:
         self.skipped: List[str] = []
         self.resume: Optional[str] = None  # color fijado a retomar tras un cubo en el camino
         self.arrows_seen: List[str] = []   # colores de flechas confirmadas, por orden de aparición
+        self.arrow_counts: Dict[str, int] = {}     # avistajes de flechas por color
+        self.arrow_last: Dict[str, float] = {}
         self.cube_hits: Dict[str, List[float]] = {}   # detecciones cercanas recientes
         self.deposit_attempts = 0
         self.delivered: List[str] = []
@@ -191,9 +199,23 @@ class Mission:
         """Flecha confirmada (filtro temporal de percepción) de ese color."""
         if color not in self.arrows_seen:
             self.arrows_seen.append(color)
+        if t - self.arrow_last.get(color, -1e9) > self.p.arrow_gap:
+            self.arrow_counts[color] = self.arrow_counts.get(color, 0) + 1
+        self.arrow_last[color] = t
         if self.state == EXPLORE and not self.color and color in self.remaining:
             self.color = color
             self._set(EXPLORE, t, f'sigo las flechas {color} (primera vista)')
+            return [self._nav(NAV_EXPLORE, t, color)]
+        n_new = self.arrow_counts.get(color, 0)
+        n_cur = self.arrow_counts.get(self.color, 0)
+        if (self.state == EXPLORE and self.color and color != self.color
+                and color in self.remaining and not self.carrying and self.resume is None
+                and self.p.switch_margin > 0 and n_new >= n_cur + self.p.switch_margin):
+            self._note(t, f'vi {n_new} flechas {color} contra {n_cur} {self.color}: '
+                          f'cambio a {color}')
+            self.color = color
+            self.explore_attempts = 1
+            self._set(EXPLORE, t, f'sigo las flechas {color} (más vistas)')
             return [self._nav(NAV_EXPLORE, t, color)]
         return []
 

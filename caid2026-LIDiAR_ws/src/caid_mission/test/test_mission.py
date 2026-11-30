@@ -399,3 +399,20 @@ def test_persist_without_arrow_keeps_exploring():
     m.on_nav_status(EXPLORING, 1.0)
     eff = m.on_nav_status(EXPLORED_ALL, 2.0)
     assert eff and eff[0].mode == NAV_EXPLORE and m.state != DONE and not m.skipped
+
+
+def test_arrow_color_switches_only_with_clear_majority():
+    # Primera flecha roja fija el rojo. Empate 1 a 1 con azul: se queda en rojo.
+    # Recién con 2 azules más que rojas cambia. Cuadros seguidos de la misma flecha
+    # (menos de arrow_gap s) cuentan una sola vez.
+    m = Mission(MissionParams(persist=True))
+    m.on_start(0.0)
+    m.on_arrow('red', 1.0)
+    assert m.color == 'red'
+    for k in range(10):
+        m.on_arrow('blue', 5.0 + 0.1 * k)            # la misma flecha azul, 10 cuadros
+    assert m.color == 'red'
+    m.on_arrow('blue', 10.0)                         # segunda azul: 2 a 1, no alcanza
+    assert m.color == 'red'
+    eff = m.on_arrow('blue', 15.0)                   # tercera azul: 3 a 1
+    assert m.color == 'blue' and eff and eff[0].mode == NAV_EXPLORE and eff[0].color == 'blue'

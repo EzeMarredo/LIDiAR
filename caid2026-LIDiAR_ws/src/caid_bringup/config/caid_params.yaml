@@ -146,6 +146,10 @@ mission_node:
     # Sin flecha vista todavía, sigue explorando hasta ver una. Lo cortan
     # time_limit o STOP.
     persist: true
+    # la primera flecha fija el color; cambia solo si otro color le saca switch_margin
+    # flechas de ventaja (avistajes separados por más de arrow_gap s). 0 = nunca cambia.
+    switch_margin: 2
+    arrow_gap: 3.0
     time_limit: 0.0                  # s; cargar el de la ronda (0 = sin límite)
     # Canastos en la zona de inicio: punto [x, y, z] (m, con decimales) en
     # base_link, con el robot parado donde queda al volver (AT_START). Medirlos
@@ -230,7 +234,13 @@ navigation_node:
             nudge_turn: 0.6}
     # explore_passes: antes de rendirse (EXPLORED_ALL) recorre todo de nuevo, mirando
     # otra vez con los sensores (una lectura falsa puede dejar partes afuera del mapa)
-    decision: {settle_time: 0.6, preference: [straight, right, left], pass_through: true,
+    # strategy reactive: en cada cruce decide con lo que ve, por prioridad: cubo a la
+    # vista > flecha del color buscado > regla de la mano (hand). Si vuelve a pasar por
+    # el mismo cruce con el mismo rumbo sin flechas (isla), cambia de mano. No depende
+    # del mapa de celdas para explorar (map: el modo anterior, por mapa).
+    # Volver al inicio (RETURN) sigue usando el mapa.
+    decision: {strategy: reactive, hand: right,
+               settle_time: 0.6, preference: [straight, right, left], pass_through: true,
                explore_passes: 2}
     # Flechas: cada detección con posición vota un rumbo para su celda; se usa el
     # más votado con al menos min_votes. Las imágenes tomadas hasta turn_guard s
