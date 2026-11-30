@@ -171,6 +171,60 @@ def test_maze_8x8(seed, robot_kw, speed_scale):
                            robot_kw=robot_kw, t_max=1200.0))
 
 
+def test_front_spike_in_corridor_does_not_turn_back():
+    """
+    Un pico falso del frontal (0.15 s a 0.05 m) en medio de un pasillo libre.
+
+    Antes frenaba "por pared", bloqueaba el paso de adelante para siempre y, sin
+    otra salida, daba media vuelta en la segunda celda. Tiene que seguir derecho.
+    """
+    if not rclpy.ok():
+        rclpy.init()
+    corridor = [((0, i), (0, i + 1)) for i in range(5)]
+    robot = Robot(Maze(corridor, cell=CONFIG['cell']), seed=1)
+    node = NavigationNode()
+    clock = [0.0]
+    node._now = lambda: clock[0]
+    node._phase_t0 = node._last_loop_t = 0.0
+    node.cmd_pub = _Capture()
+    node.status_pub = _Capture()
+    node.tf_pub = None
+    for k, v in {**CONFIG, 'reactive': True}.items():
+        setattr(node, k, v)
+    spike = [None]
+    turned = False
+    next_loop = 0.0
+    while clock[0] < 1.5 + 12.0:
+        if clock[0] >= 1.5 and node.mode == NavCommand.HOLD and spike[0] is None:
+            node._on_cmd(NavCommand(mode=NavCommand.EXPLORE, target_color='red',
+                                    reset_map=True))
+        robot.step(0.005)
+        clock[0] = robot.t
+        us, im = robot.poll()
+        if (spike[0] is None and node.cell_xy == (0, 1) and node.phase == Phase.MOVE
+                and node.offset > 0.1):
+            spike[0] = clock[0]
+        if us is not None:
+            if spike[0] is not None and clock[0] < spike[0] + 0.15:
+                us = [0.05] + list(us[1:])
+            node._on_us(Float32MultiArray(data=us))
+        if im is not None:
+            node._on_imu(imu_msg(*im))
+        if clock[0] >= next_loop:
+            next_loop += 1.0 / node.rate
+            node._loop()
+            tw = node.cmd_pub.last
+            robot.cmd = (tw.linear.x, tw.angular.z) if tw is not None else (0.0, 0.0)
+        turned = turned or node.phase == Phase.TURN
+        assert not robot.collided
+    edge_ahead = ((0, 1), (0, 2))
+    node.destroy_node()
+    assert spike[0] is not None
+    assert not turned
+    assert edge_ahead not in node.blocked
+    assert robot.cell()[1] >= 3
+
+
 if __name__ == '__main__':
     for name, passages in (('laberinto', DEFAULT_MAZE), ('pasillos largos', LONG_CORRIDORS),
                            ('8x8', MAZE_8X8)):

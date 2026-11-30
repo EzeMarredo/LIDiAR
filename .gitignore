@@ -31,3 +31,5 @@ datasets/
 caid2026-LIDiAR_esp/esp32_cam/main/wifi_secrets.h
 hsv_calib.yaml
 caid2026-LIDiAR_esp/esp32_cam/main/wifi_secrets.h
+
+caid2026-LIDiAR_ws/src/micro_ros_ws/
