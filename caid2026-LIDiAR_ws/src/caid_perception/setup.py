@@ -1,3 +1,5 @@
+from glob import glob
+
 from setuptools import find_packages, setup
 
 package_name = 'caid_perception'
@@ -10,6 +12,9 @@ setup(
         ('share/ament_index/resource_index/packages',
             ['resource/' + package_name]),
         ('share/' + package_name, ['package.xml']),
+        # modelo YOLO (best.onnx): perception_node lo busca en
+        # package://caid_perception/models/best.onnx
+        ('share/' + package_name + '/models', glob('models/*.onnx')),
     ],
     install_requires=['setuptools'],
     zip_safe=True,

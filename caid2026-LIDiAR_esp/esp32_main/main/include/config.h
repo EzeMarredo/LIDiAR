@@ -24,9 +24,9 @@
 #define MOTOR_LEFT_INVERT   0       // 1 si los motores izquierdos giran al reves
 #define MOTOR_RIGHT_INVERT  1       // los motores derechos giran al reves
 
-// Potencia de los motores (PWM 0..1023, 1023 = 100 %).
-// Cualquier velocidad pedida mayor que 0 arranca desde el minimo y llega al 100 %
-// cuando se pide MAX_WHEEL_SPEED_MS o mas.
+// Potencia de los motores (PWM 0..1023, 1023 = 100 %). Valores de la rama cata,
+// probados en el robot. Cualquier velocidad pedida mayor que 0 arranca desde el
+// minimo y llega al 100 % cuando se pide MAX_WHEEL_SPEED_MS o mas.
 #define MOTOR_MIN_DUTY       600    // 60 %: potencia minima para AVANZAR
 #define MOTOR_MIN_DUTY_TURN  800    // 80 %: potencia minima para GIRAR en el lugar (el 4WD arrastra)
 #define MOTOR_KICK_DUTY      1023   // 100 %: "empujon" al arrancar o cambiar de sentido
@@ -35,16 +35,14 @@
 #define WHEEL_BASE_M        0.15f   // distancia entre ruedas izq-der (medir)
 #define MAX_WHEEL_SPEED_MS  0.29f   // velocidad real al 100 % (medida con el encoder FR)
 
-// ---------- Encoders ----------
-// Solo las ruedas DELANTERAS tienen encoder (disco ranurado + sensor de ranura).
-// Las traseras no tienen sensor: los PC817 de la placa (U3, U4) quedan sin usar.
-// /wheel_ticks sigue publicando 4 valores [FL, FR, RL, RR], con las traseras en 0.
+// ---------- Encoders (uno por rueda) ----------
+// Delanteros: encoder de ranura (modulo con comparador, flancos limpios).
+// Traseros:   la señal pasa por un optoacoplador PC817 (U3, U4): flancos mas lentos.
 #define ENC_FL_PIN          GPIO_NUM_5    // encoderRDI
 #define ENC_FR_PIN          GPIO_NUM_2    // encoderRDD  (pin de arranque: si falla el flash, girar la rueda)
-#define ENC_RL_PIN          GPIO_NUM_13   // encoderRTI  (sin sensor)
-#define ENC_RR_PIN          GPIO_NUM_14   // encoderRTD  (sin sensor)
-#define ENC_REAR_PRESENT    0       // 1 si algun dia se montan encoders en las traseras
-#define ENC_PPR             20      // ranuras del disco
+#define ENC_RL_PIN          GPIO_NUM_13   // encoderRTI  (via optoacoplador)
+#define ENC_RR_PIN          GPIO_NUM_14   // encoderRTD  (via optoacoplador)
+#define ENC_PPR             20      // ranuras del disco (verificar en las traseras)
 #define ENC_MIN_PULSE_US    2000    // ignora pulsos mas juntos que esto (rebote)
 #define ENC_PERIOD_MS       1000    // solo para /wheel_rpm; navegacion usa /wheel_ticks
 
@@ -72,16 +70,16 @@
 #define CMD_TIMEOUT_MS      300
 #define FRONT_STOP_CM       5.0f    // laberinto de 32 cm: el robot llega a ~7 cm de la pared
 
+
 // ---------- IMU (MPU6050 / GY-521) por I2C ----------
 // SDA en GPIO15 y SCL en GPIO0. Son pines de arranque que tienen que estar en ALTO
 // al prender (GPIO0 bajo = modo descarga): los pull-ups del GY-521 los dejan en alto.
-// No se usan GPIO1/GPIO3 porque van a la ESP32-CAM (TXcomm/RXcomm) y a la consola.
-// La orientacion de montaje se detecta sola al arrancar (gravedad): robot QUIETO.
+// No se usan GPIO1/GPIO3 porque el chip USB-serie maneja GPIO3 y la consola usa ambos.
 #define IMU_SDA_PIN        GPIO_NUM_15
 #define IMU_SCL_PIN        GPIO_NUM_0
 #define IMU_I2C_ADDR       0x68          // AD0 a GND (0x69 si AD0 a 3.3 V)
 #define IMU_I2C_HZ         100000
-#define IMU_YAW_SIGN       1.0f          // -1.0f solo si el yaw da al reves en la prueba de 90°
+#define IMU_YAW_SIGN       1.0f          // -1.0f si la IMU esta montada boca abajo
 #define IMU_DEADBAND_DPS   0.3f          // giro menor a esto = quieto (reduce la deriva)
 #define IMU_CALIB_SAMPLES  200           // ~1 s de promedio al arrancar (robot quieto)
 #define IMU_FRAME_ID       "base_link"

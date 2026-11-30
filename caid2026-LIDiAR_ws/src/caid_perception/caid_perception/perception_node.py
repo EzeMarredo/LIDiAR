@@ -6,6 +6,10 @@ Entradas
     /camera/camera_info    sensor_msgs/CameraInfo  (calibración Zhang)
     TF  ground_frame <- frame óptico de la cámara  (lo publica robot_state_publisher)
 
+Entrada alternativa (por defecto): /camera/image_raw/compressed (el JPEG, ~40 KB).
+    La imagen sin comprimir (~900 KB) en best effort se pierde entera si se pierde un
+    solo fragmento: con la comprimida llegan todos los cuadros.
+
 Salidas
     /perception/cube       CubeDetection        UN mensaje por cubo visto, el más cercano
                                                 al final (contrato con navigation_node);
@@ -15,12 +19,20 @@ Salidas
     /perception/deposit    DepositDetection     el depósito más grande visible
     /perception/debug_image sensor_msgs/Image   dibujo para RViz / rqt_image_view
 
+Detector (parámetro 'detector'):
+    hsv   cubos y flechas por color + geometría (módulos cubes, arrows)
+    yolo  HÍBRIDO: YOLO encuentra y clasifica (recuadro, tipo y color); la geometría
+          calcula dentro del recuadro el sentido de la flecha y la distancia al cubo
+          (módulo yolo_detector). Si el modelo no carga, sigue con hsv.
+    Los depósitos siempre van por color (el modelo no tiene esa clase).
+
 Toda la lógica está en módulos sin ROS (colors, cubes, arrows, tracking,
-ground_projection, deposits) que se testean con pytest. Este archivo solo
-traduce mensajes y parámetros.
+ground_projection, deposits, yolo_detector) que se testean con pytest. Este archivo
+solo traduce mensajes y parámetros.
 """
 
 import sys
+import time
 from typing import List, Optional
 
 from caid_interfaces.msg import (ArrowDetection, ArrowDetectionArray, CubeDetection,
@@ -31,6 +43,8 @@ from caid_perception.cubes import CubeCandidate, CubeParams, detect_cubes
 from caid_perception.deposits import DepositParams, detect_deposits
 from caid_perception.ground_projection import GroundProjector, quat_to_rot
 from caid_perception.tracking import ArrowTracker, TrackerParams
+from caid_perception.yolo_detector import (HybridParams, KptTipVote, resolve_model_path,
+                                           yolo_arrows, yolo_cubes, YoloDetector)
 import cv2
 from cv_bridge import CvBridge
 import numpy as np
@@ -39,7 +53,7 @@ from rclpy.executors import ExternalShutdownException
 from rclpy.node import Node
 from rclpy.qos import qos_profile_sensor_data
 from rclpy.time import Time
-from sensor_msgs.msg import CameraInfo, Image
+from sensor_msgs.msg import CameraInfo, CompressedImage, Image
 from std_msgs.msg import Header
 import tf2_ros
 
@@ -96,12 +110,41 @@ class PerceptionNode(Node):
         self.tracker = ArrowTracker(self._fill(TrackerParams(), 'tracker'))
         self.deposit_enabled = bool(self.declare_parameter('deposit.enabled', True).value)
 
+        # ---------------- detector: hsv (por color) | yolo (YOLO + geometría) ----------------
+        self.detector = str(self.declare_parameter('detector', 'hsv').value)
+        self.max_age = float(self.declare_parameter('max_image_age', 0.3).value)
+        self.hybrid_p = self._fill(HybridParams(), 'yolo.hybrid')
+        self.kpt_vote = KptTipVote()
+        self.yolo = None
+        if self.detector == 'yolo':
+            path = resolve_model_path(str(self.declare_parameter(
+                'yolo.model', 'package://caid_perception/models/best.onnx').value))
+            try:
+                self.yolo = YoloDetector(
+                    path, conf=float(self.declare_parameter('yolo.conf', 0.35).value),
+                    iou=float(self.declare_parameter('yolo.iou', 0.5).value),
+                    threads=int(self.declare_parameter('yolo.threads', 0).value))
+                self.get_logger().info(f'detector YOLO híbrido: {path} ({self.yolo.imgsz} px)')
+            except Exception as e:  # noqa: B902
+                self.get_logger().error(f'no se pudo cargar YOLO ({e}): sigo con HSV')
+        else:
+            self.get_logger().info('detector HSV (por color)')
+        # estadísticas para el log periódico
+        self._n_frames = 0
+        self._n_stale = 0
+        self._yolo_ms = 0.0
+        self.create_timer(5.0, self._report)
+
+        # alcance de las posiciones (cubos y flechas); antes fijo en 2.5 m
+        self.max_range = float(self.declare_parameter('max_range', 4.0).value)
         self.ground_frame = self.declare_parameter('ground_frame', 'base_footprint').value
         self.output_frame = self.declare_parameter('output_frame', 'base_link').value
         self.publish_debug = bool(self.declare_parameter('publish_debug', True).value)
         self.blur_px = int(self.declare_parameter('blur_px', 3).value)
 
         t_img = self.declare_parameter('topics.image', '/camera/image_raw').value
+        # true: se recibe el JPEG (topics.image + '/compressed') y se descomprime acá
+        self.use_compressed = bool(self.declare_parameter('topics.compressed', True).value)
         t_info = self.declare_parameter('topics.camera_info', '/camera/camera_info').value
 
         # ---------------- ROS I/O ----------------
@@ -112,7 +155,13 @@ class PerceptionNode(Node):
         self.D: Optional[np.ndarray] = None
         self._warned_tf = False
 
-        self.create_subscription(Image, t_img, self.on_image, qos_profile_sensor_data)
+        if self.use_compressed:
+            self.create_subscription(CompressedImage, t_img + '/compressed',
+                                     self.on_compressed, qos_profile_sensor_data)
+            self.get_logger().info(f'imagen: {t_img}/compressed (JPEG)')
+        else:
+            self.create_subscription(Image, t_img, self.on_image, qos_profile_sensor_data)
+            self.get_logger().info(f'imagen: {t_img} (sin comprimir)')
         self.create_subscription(CameraInfo, t_info, self.on_info, qos_profile_sensor_data)
 
         self.pub_cube = self.create_publisher(CubeDetection, '/perception/cube', 10)
@@ -127,6 +176,21 @@ class PerceptionNode(Node):
         for name, val in vars(obj).items():
             setattr(obj, name, type(val)(self.declare_parameter(f'{prefix}.{name}', val).value))
         return obj
+
+    def _report(self):
+        if self._n_frames == 0 and self._n_stale == 0:
+            return
+        msg = f'{self._n_frames / 5.0:.1f} cuadros/s procesados'
+        if self.yolo is not None and self._n_frames:
+            msg += f' | YOLO {self._yolo_ms / self._n_frames:.0f} ms/cuadro'
+            votes = self.kpt_vote.votes
+            if sum(votes):
+                msg += f' | puntos clave: punta=0 {votes[0]} vs punta=1 {votes[1]}'
+        if self._n_stale:
+            msg += f' | {self._n_stale} salteados por viejos (> {self.max_age:.2f} s)'
+        self.get_logger().info(msg)
+        self._n_frames = self._n_stale = 0
+        self._yolo_ms = 0.0
 
     # ---------------- callbacks ----------------
     def on_info(self, msg: CameraInfo):
@@ -149,7 +213,7 @@ class PerceptionNode(Node):
         q = tf.transform.rotation
         t = tf.transform.translation
         return GroundProjector(self.K, self.D, quat_to_rot(q.x, q.y, q.z, q.w),
-                               np.array([t.x, t.y, t.z]))
+                               np.array([t.x, t.y, t.z]), max_range=self.max_range)
 
     def _to_output(self, p_ground: np.ndarray):
         """Pasa un punto del frame del piso al frame de salida (base_link)."""
@@ -162,17 +226,48 @@ class PerceptionNode(Node):
         q, t = tf.transform.rotation, tf.transform.translation
         return quat_to_rot(q.x, q.y, q.z, q.w) @ p_ground + np.array([t.x, t.y, t.z])
 
+    def _too_old(self, header) -> bool:
+        """Imagen vieja (la PC se atrasó): se saltea para no acumular lag."""
+        if self.max_age <= 0.0:
+            return False
+        age = (self.get_clock().now() - Time.from_msg(header.stamp)).nanoseconds * 1e-9
+        if age > self.max_age:
+            self._n_stale += 1
+            return True
+        return False
+
+    def on_compressed(self, msg: CompressedImage):
+        if self._too_old(msg.header):
+            return
+        bgr = cv2.imdecode(np.frombuffer(msg.data, np.uint8), cv2.IMREAD_COLOR)
+        if bgr is None:
+            return                               # JPEG cortado
+        self._process(msg.header, bgr)
+
     def on_image(self, msg: Image):
-        bgr = self.bridge.imgmsg_to_cv2(msg, 'bgr8')
+        if self._too_old(msg.header):
+            return
+        self._process(msg.header, self.bridge.imgmsg_to_cv2(msg, 'bgr8'))
+
+    def _process(self, header, bgr):
+        self._n_frames += 1
         if self.blur_px > 1:
             # el JPEG de la OV2640 tiene bloques 8x8: un blur chico estabiliza el HSV
             bgr = cv2.GaussianBlur(bgr, (self.blur_px | 1, self.blur_px | 1), 0)
         hsv = cv2.cvtColor(bgr, cv2.COLOR_BGR2HSV)
-        proj = self._projector(msg.header.frame_id)
+        proj = self._projector(header.frame_id)
 
-        arrows_raw = detect_arrows(hsv, self.colors, self.arrow_p)
+        if self.yolo is not None:
+            t0 = time.perf_counter()
+            dets = self.yolo.detect(bgr)
+            self._yolo_ms += 1000.0 * (time.perf_counter() - t0)
+            arrows_raw = yolo_arrows(dets, hsv, self.colors, self.arrow_p,
+                                     self.hybrid_p, self.kpt_vote)
+            cubes = yolo_cubes(dets, hsv, self.colors, self.cube_p, proj, self.hybrid_p)
+        else:
+            arrows_raw = detect_arrows(hsv, self.colors, self.arrow_p)
+            cubes = detect_cubes(hsv, self.colors, self.cube_p, proj)
         confirmed = self.tracker.update(arrows_raw)
-        cubes = detect_cubes(hsv, self.colors, self.cube_p, proj)
         # un blob que es flecha no puede ser cubo
         cubes = [c for c in cubes
                  if all(_iou((c.u, c.v, c.w, c.h), (a.u, a.v, a.w, a.h)) < 0.3
@@ -181,11 +276,12 @@ class PerceptionNode(Node):
         if self.deposit_enabled:
             deposits = detect_deposits(hsv, self.colors, self.dep_p, proj)
 
-        self._publish_cubes(msg, cubes)
-        self._publish_arrows(msg, confirmed)
-        self._publish_deposit(msg, deposits)
+        h, w = bgr.shape[:2]
+        self._publish_cubes(header, cubes)
+        self._publish_arrows(header, w, h, confirmed, proj)
+        self._publish_deposit(header, deposits)
         if self.publish_debug and self.pub_dbg.get_subscription_count() > 0:
-            self._publish_debug(msg, bgr, cubes, confirmed, arrows_raw)
+            self._publish_debug(header, bgr, cubes, confirmed, arrows_raw)
 
     # ---------------- publicación ----------------
     def _cube_msg(self, header, c: Optional[CubeCandidate]) -> CubeDetection:
@@ -205,21 +301,55 @@ class PerceptionNode(Node):
                 m.position.x, m.position.y, m.position.z = (float(v) for v in p)
         return m
 
-    def _publish_cubes(self, img_msg, cubes: List[CubeCandidate]):
+    def _publish_cubes(self, header, cubes: List[CubeCandidate]):
         arr = CubeDetectionArray()
-        arr.header = _hdr(img_msg.header, self.output_frame)
-        arr.cubes = [self._cube_msg(img_msg.header, c) for c in cubes]
+        arr.header = _hdr(header, self.output_frame)
+        arr.cubes = [self._cube_msg(header, c) for c in cubes]
         self.pub_cubes.publish(arr)
         if not cubes:
-            self.pub_cube.publish(self._cube_msg(img_msg.header, None))
+            self.pub_cube.publish(self._cube_msg(header, None))
         # del más lejano al más cercano: el último mensaje del cuadro es el cubo más
         # cercano (manipulation guarda solo el último para verificar el agarre)
         for c in sorted(cubes, key=_cube_range, reverse=True):
-            self.pub_cube.publish(self._cube_msg(img_msg.header, c))
+            self.pub_cube.publish(self._cube_msg(header, c))
 
-    def _publish_arrows(self, img_msg, confirmed):
+    def _arrow_position(self, cand, proj):
+        """Punto de la flecha en el frame de salida, medido por el tamaño de la punta."""
+        shape = cand.shape
+        if proj is None:
+            return None
+        if not getattr(shape, 'head_ok', False):
+            return self._arrow_position_box(cand, proj)
+        p, keep = self.arrow_p, 1.0 - shape.head_frac
+        pg = proj.from_arrow_head(shape.head_apex, shape.head_left, shape.head_right,
+                                  width=keep * p.head_width_mm / 1000.0,
+                                  length=keep * p.head_len_mm / 1000.0)
+        return None if pg is None else self._to_output(pg)
+
+    def _arrow_position_box(self, c, proj):
+        """
+        Posición de una flecha sin punta medida (lejana, resuelta por YOLO), por su recuadro.
+
+        El lado corto del recuadro es el ancho de la punta (head_width_mm), apunte la
+        flecha para donde apunte: horizontal, el alto; vertical, el ancho. Menos
+        preciso que la punta, pero alcanza para saber en qué celda está (la
+        navegación tolera media celda) y antes estas flechas no tenían posición.
+        """
+        size = self.arrow_p.head_width_mm / 1000.0
+        uc, vc = c.u + c.w / 2.0, c.v + c.h / 2.0
+        if c.h <= c.w:
+            pg = proj.from_vertical_size(uc, float(c.v), float(c.v + c.h), size)
+        else:
+            z = proj.K[0, 0] * size / max(1.0, float(c.w))   # profundidad sobre el eje óptico
+            ray = np.linalg.solve(proj.K, np.array([uc, vc, 1.0]))
+            pg = proj.R_gc @ (ray * z) + proj.t_gc
+            if np.hypot(pg[0] - proj.t_gc[0], pg[1] - proj.t_gc[1]) > proj.max_range:
+                pg = None
+        return None if pg is None else self._to_output(pg)
+
+    def _publish_arrows(self, header, W, H, confirmed, proj=None):
         arr = ArrowDetectionArray()
-        arr.header = _hdr(img_msg.header, self.output_frame)
+        arr.header = _hdr(header, self.output_frame)
         for ca in confirmed:
             c = ca.candidate
             a = ArrowDetection()
@@ -229,14 +359,19 @@ class PerceptionNode(Node):
             a.segments = ca.length_class
             a.tip_fraction = float(c.shape.tip_fraction)
             a.u, a.v, a.width, a.height = int(c.u), int(c.v), int(c.w), int(c.h)
-            a.position_valid = False            # la flecha está en la pared, no en el piso
+            # en la pared, no en el piso: la distancia sale del tamaño de la punta
+            cut = c.u <= 2 or c.v <= 2 or c.u + c.w >= W - 2 or c.v + c.h >= H - 2
+            pos = None if cut else self._arrow_position(c, proj)
+            a.position_valid = pos is not None
+            if pos is not None:
+                a.position.x, a.position.y, a.position.z = (float(v) for v in pos)
             a.confidence = float(ca.confidence)
             arr.arrows.append(a)
         self.pub_arrows.publish(arr)
 
-    def _publish_deposit(self, img_msg, deposits):
+    def _publish_deposit(self, header, deposits):
         m = DepositDetection()
-        m.header = _hdr(img_msg.header, self.output_frame)
+        m.header = _hdr(header, self.output_frame)
         m.found = bool(deposits)
         if deposits:
             d = deposits[0]
@@ -250,7 +385,7 @@ class PerceptionNode(Node):
                     m.position.x, m.position.y, m.position.z = (float(v) for v in p)
         self.pub_dep.publish(m)
 
-    def _publish_debug(self, img_msg, bgr, cubes, confirmed, arrows_raw):
+    def _publish_debug(self, header, bgr, cubes, confirmed, arrows_raw):
         img = bgr.copy()
         for a in arrows_raw:                     # crudas: finas
             col = DRAW.get(a.color, (200, 200, 200))
@@ -271,8 +406,10 @@ class PerceptionNode(Node):
             if c.position is not None:
                 txt += f' ({c.position[0]:.2f},{c.position[1]:.2f})'
             cv2.putText(img, txt, (c.u, c.v + c.h + 14), cv2.FONT_HERSHEY_SIMPLEX, 0.4, col, 1)
+        tag = f'YOLO {self.yolo.imgsz}px' if self.yolo is not None else 'HSV'
+        cv2.putText(img, tag, (6, 16), cv2.FONT_HERSHEY_SIMPLEX, 0.5, (255, 255, 255), 1)
         out = self.bridge.cv2_to_imgmsg(img, 'bgr8')
-        out.header = _hdr(img_msg.header, img_msg.header.frame_id)
+        out.header = _hdr(header, header.frame_id)
         self.pub_dbg.publish(out)
 
 

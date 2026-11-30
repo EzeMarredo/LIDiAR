@@ -84,6 +84,11 @@ class MissionParams:
     max_explore_attempts: int = 2      # EXPLORE de un color tras APPROACH_FAILED
     max_grasp_attempts: int = 2        # APPROACH + PICK por cubo
     retry_skipped: bool = True         # al final, una vuelta más por los colores salteados
+    # persist: no rendirse con el color fijado (o, sin color todavía, seguir buscando
+    # una flecha). Recorrió todo, se acabó el tiempo de EXPLORE, perdió el cubo o no
+    # pudo agarrarlo: vuelve a explorar en vez de saltear el color y terminar. Solo
+    # time_limit (si está configurado) o /mission/stop lo cortan.
+    persist: bool = False
     # watchdogs por estado (s); 0 = sin límite
     explore_timeout: float = 240.0
     approach_timeout: float = 30.0
@@ -204,6 +209,8 @@ class Mission:
                 self.grasp_attempts = 0
                 return self._approach(t)
             if nav_state == EXPLORED_ALL:
+                if self.p.persist:
+                    return self._keep_looking(t, 'recorrí todo')
                 self._note(t, f'recorrí todo sin ver el cubo {self.color or "(ninguno)"}: '
                               f'lo salteo')
                 self._skip()
@@ -345,7 +352,17 @@ class Mission:
                                f'(intento {self.grasp_attempts})')
         return [self._nav(NAV_APPROACH, t, self.color)]
 
+    def _keep_looking(self, t: float, why: str) -> List[Effect]:
+        """persist: otra vuelta de exploración con el mismo objetivo (no se saltea)."""
+        self.explore_attempts += 1
+        self.grasp_attempts = 0
+        self._note(t, f'{why} sin el cubo {self.color or "(sin color: busco una flecha)"}: '
+                      f'sigo buscando (vuelta {self.explore_attempts})')
+        return self._explore(t, new_trip=False)
+
     def _approach_failed(self, t: float) -> List[Effect]:
+        if self.p.persist:
+            return self._keep_looking(t, 'perdí el cubo')
         if self.explore_attempts < self.p.max_explore_attempts:
             self.explore_attempts += 1
             self._note(t, f'perdí el cubo {self.color}: lo vuelvo a buscar')
@@ -357,6 +374,8 @@ class Mission:
     def _grasp_failed(self, t: float) -> List[Effect]:
         if self.grasp_attempts < self.p.max_grasp_attempts:
             return self._approach(t)
+        if self.p.persist:
+            return self._keep_looking(t, 'no pude agarrarlo')
         self._note(t, f'no pude agarrar el cubo {self.color}: lo salteo')
         self._skip()
         return self._back_and_next(t)
@@ -369,6 +388,8 @@ class Mission:
         name = STATE_NAMES[s]
         self._note(t, f'timeout en {name}')
         if s == EXPLORE:
+            if self.p.persist:
+                return self._keep_looking(t, 'timeout de exploración')
             self._skip()
             return self._next_color(t, at_start=False)
         if s == APPROACH:

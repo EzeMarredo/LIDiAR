@@ -186,12 +186,28 @@ def test_platform_height_rejects_same_color_elsewhere():
     assert len(kept) == 1 and abs(kept[0].position[1] - 0.05) < 0.01
 
 
+def test_platform_filter_drops_specks_without_distance():
+    """Una mancha de 5 px (un cubo a ~3 m, fuera de alcance) no se publica como cubo."""
+    R_gc, t_gc = camera_pose_from_urdf(0.07, 0.10, 0.0)
+    proj = GroundProjector(K3660, np.zeros(5), R_gc, t_gc)
+    img = np.full((480, 640, 3), 140, np.uint8)
+    cv2.rectangle(img, (300, 230), (305, 235), BGR['green'], -1)
+    hsv = cv2.cvtColor(img, cv2.COLOR_BGR2HSV)
+    loose = detect_cubes(hsv, COLORS, CubeParams(min_area_px=9), proj)
+    assert len(loose) == 1 and loose[0].position is None     # sin filtro: se ve, sin posición
+    assert detect_cubes(hsv, COLORS, CubeParams(min_area_px=9, platform_height=0.10), proj) == []
+
+
 def test_cube_cut_by_image_border_is_reported_without_position():
     R_gc, t_gc = camera_pose_from_urdf(0.07, 0.10, 0.0)
     proj = GroundProjector(K3660, np.zeros(5), R_gc, t_gc)
     img = np.full((480, 640, 3), 140, np.uint8)
     render_cube_3d(img, R_gc, t_gc, K3660, (0.25, 0.074, 0.10))        # ~25 % afuera a la izq.
     cubes = detect_cubes(cv2.cvtColor(img, cv2.COLOR_BGR2HSV), COLORS, CubeParams(), proj)
+    assert len(cubes) == 1 and cubes[0].position is None
+    # con el filtro de plataforma, el cortado se sigue publicando (lo usa manipulation)
+    cubes = detect_cubes(cv2.cvtColor(img, cv2.COLOR_BGR2HSV), COLORS,
+                         CubeParams(platform_height=0.09), proj)
     assert len(cubes) == 1 and cubes[0].position is None
 
 
@@ -357,3 +373,103 @@ def test_tracker_ignores_single_glitch():
     tr = ArrowTracker(TrackerParams(window=5, min_hits=3))
     outs = [tr.update(_frame(f)) for f in (True, False, False, True, False)]
     assert all(o == [] for o in outs)
+
+
+# ------------------------------------------------------- distancia a la flecha
+def render_arrow_on_wall(img, R_gc, t_gc, Kc, origin, wall_yaw_deg, roll_deg, body_len,
+                         color=(30, 30, 200)):
+    """
+    Flecha oficial pegada en una pared vertical, proyectada con perspectiva exacta.
+
+    origin: punto de la pared (frame del piso) donde queda el baricentro de la punta.
+    wall_yaw_deg: 0 = pared de frente a la cámara; >0 = vista oblicua (incidencia).
+    roll_deg: giro de la flecha en la pared (0 = apunta arriba, 90 = a la izquierda
+    vista de frente, -90 = a la derecha). Devuelve el baricentro (= origin).
+    """
+    P = arrow_polygon_mm(body_len) / 1000.0
+    P[:, 1] -= (body_len + TIP_MM / 3.0) / 1000.0        # baricentro de la punta en (0, 0)
+    r = math.radians(roll_deg)
+    rot = np.array([[math.cos(r), -math.sin(r)], [math.sin(r), math.cos(r)]])
+    P = P @ rot.T
+    th = math.radians(wall_yaw_deg)
+    h = np.array([-math.sin(th), math.cos(th), 0.0])     # horizontal sobre la pared (izquierda)
+    z = np.array([0.0, 0.0, 1.0])
+    pts = np.asarray(origin) + np.outer(-P[:, 0], h) + np.outer(P[:, 1], z)
+    pc = (R_gc.T @ (pts - t_gc).T).T
+    uv = (Kc @ pc.T).T
+    uv = uv[:, :2] / uv[:, 2:3]
+    cv2.fillPoly(img, [np.round(uv).astype(np.int32)], color)
+    return np.asarray(origin)
+
+
+@pytest.mark.parametrize('dist', [0.25, 0.5, 0.8])
+@pytest.mark.parametrize('incidence', [0, 25, 40])
+@pytest.mark.parametrize('roll', [90, -90, 0, 30])
+@pytest.mark.parametrize('pitch', [0.05, 0.35])
+@pytest.mark.parametrize('body_len', [30, 100])
+def test_arrow_distance_from_head_size(dist, incidence, roll, pitch, body_len):
+    # Solo medidas verticales: no las achica ver la pared oblicua, ni importa la
+    # inclinación de la cámara, ni el largo del cuerpo (que es lo que varía).
+    R_gc, t_gc = camera_pose_from_urdf(0.07, 0.11, pitch, base_height=0.033)
+    proj = GroundProjector(K3660, np.zeros(5), R_gc, t_gc)
+    y_off = 0.3 * dist * math.tan(math.radians(incidence) / 2)
+    origin = np.array([t_gc[0] + dist, y_off, 0.08])
+    img = np.full((480, 640, 3), 140, np.uint8)
+    render_arrow_on_wall(img, R_gc, t_gc, K3660, origin, incidence, roll, body_len)
+    ys, xs = np.nonzero(img[:, :, 2] == 200)
+    if ys.max() >= 478 or ys.min() <= 1 or xs.min() <= 1 or xs.max() >= 638:
+        return                                    # cortada por el borde: no aplica
+    found = detect_arrows(cv2.cvtColor(img, cv2.COLOR_BGR2HSV), COLORS, ArrowParams())
+    assert len(found) == 1
+    s = found[0].shape
+    assert s.head_ok
+    keep = 1.0 - s.head_frac
+    p = proj.from_arrow_head(s.head_apex, s.head_left, s.head_right,
+                             width=0.070 * keep, length=0.050 * keep)
+    assert p is not None
+    d_true = math.hypot(origin[0] - t_gc[0], origin[1] - t_gc[1])
+    d_est = math.hypot(p[0] - t_gc[0], p[1] - t_gc[1])
+    # navegación tolera hasta media celda (20 cm); en la simulación el error es
+    # de -2 % a 0.3 m y -5 % a 0.9 m (el borde rasterizado queda ~1 px afuera)
+    assert abs(d_est - d_true) < 0.08 * d_true + 0.005
+    assert abs(p[1] - origin[1]) < 0.03
+
+
+def _yolo_dets(kind, color, box, kpt_vis):
+    from caid_perception.yolo_detector import YoloDet
+    x1, y1, x2, y2 = box
+    kpts = np.array([[x1 + 2.0, (y1 + y2) / 2.0, kpt_vis], [x2 - 2.0, (y1 + y2) / 2.0, kpt_vis]])
+    return [YoloDet(kind, color, 0.6, x1, y1, x2, y2, kpts)]
+
+
+def test_yolo_far_arrow_is_kept_with_unknown_direction():
+    # Flecha lejana: sin forma medible (imagen vacía) y puntos clave casi invisibles.
+    # Antes se descartaba; ahora sale con sentido UNKNOWN (la misión toma el color).
+    from caid_perception.arrows import UNKNOWN
+    from caid_perception.colors import colors_from_flat, flatten
+    from caid_perception.yolo_detector import HybridParams, KptTipVote, yolo_arrows
+    colors = colors_from_flat(['red'], {'red': flatten(DEFAULT_COLORS['red'])})
+    hsv = np.zeros((480, 640, 3), np.uint8)
+    out = yolo_arrows(_yolo_dets('arrow', 'red', (300, 200, 330, 215), 0.05), hsv, colors,
+                      ArrowParams(), HybridParams(), KptTipVote())
+    assert len(out) == 1 and out[0].direction == UNKNOWN and out[0].color == 'red'
+
+
+def test_yolo_cube_without_platform_filter_and_cut_at_bottom():
+    from caid_perception.colors import colors_from_flat, flatten
+    from caid_perception.yolo_detector import HybridParams, yolo_cubes
+    colors = colors_from_flat(['red'], {'red': flatten(DEFAULT_COLORS['red'])})
+    hsv = np.zeros((480, 640, 3), np.uint8)
+    K = np.array([[750.0, 0, 320], [0, 750.0, 240], [0, 0, 1]])
+    R = np.array([[0, 0, 1], [-1, 0, 0], [0, -1, 0]], float)      # cámara horizontal
+    proj = GroundProjector(K, np.zeros(5), R, np.array([0.07, 0.0, 0.143]), max_range=4.0)
+    p = CubeParams()
+    p.cube_size, p.platform_height = 0.02, -1.0
+    # cubo en el piso (no en la plataforma): sin filtro de altura, se publica con posición
+    out = yolo_cubes(_yolo_dets('cube', 'red', (310, 300, 330, 320), 0.9), hsv, colors, p, proj,
+                     HybridParams())
+    assert len(out) == 1 and out[0].position is not None
+    # cortado por el borde de abajo (muy cerca): se publica igual, sin posición
+    out = yolo_cubes(_yolo_dets('cube', 'red', (300, 440, 340, 480), 0.9), hsv, colors, p, proj,
+                     HybridParams())
+    assert len(out) == 1 and out[0].position is None
