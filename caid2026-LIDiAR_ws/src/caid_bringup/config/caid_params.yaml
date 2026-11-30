@@ -180,6 +180,11 @@ navigation_node:
       front_stop: 0.20               # lo que lee el frontal con el robot centrado frente a una pared: MEDIR
       side_target: 0.20              # lectura lateral con el robot centrado (se reajusta sola con dos paredes)
       learn_side_target: true
+      # Frontal creíble recién tras front_confirm lecturas seguidas que no saltan más de
+      # front_jump m: un pico suelto (crosstalk de los HC-SR04 con TRIG compartido, eco
+      # del piso) frenaba "por pared", bloqueaba el paso y el robot daba media vuelta.
+      front_jump: 0.10
+      front_confirm: 2
       # los dos laterales más lejos que esto (m) = afuera del laberinto: vuelve.
       # Debe ser más que el pasillo lateral más largo que se vea desde un cruce.
       outside_dist: 1.6

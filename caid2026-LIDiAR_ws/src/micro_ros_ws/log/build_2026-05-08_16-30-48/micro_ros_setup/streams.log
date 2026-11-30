@@ -1,0 +1,190 @@
+[0.024s] Invoking command in '/home/eze/Desktop/Clases_ROS/micro_ros_ws/build/micro_ros_setup': CMAKE_PREFIX_PATH=/home/eze/Desktop/Clases_ROS/ros2_ws_clases/install/paquete_py:/opt/ros/jazzy:${CMAKE_PREFIX_PATH} DEBUGINFOD_URLS=https://debuginfod.ubuntu.com /usr/bin/cmake /home/eze/Desktop/Clases_ROS/micro_ros_ws/src/micro_ros_setup -DCMAKE_INSTALL_PREFIX=/home/eze/Desktop/Clases_ROS/micro_ros_ws/install/micro_ros_setup
+[0.042s] [0mCMake Deprecation Warning at CMakeLists.txt:1 (cmake_minimum_required):
+[0.042s]   Compatibility with CMake < 3.10 will be removed from a future version of
+[0.042s]   CMake.
+[0.042s] 
+[0.042s]   Update the VERSION argument <min> value.  Or, use the <min>...<max> syntax
+[0.043s]   to tell CMake that the project requires at least <min> but has been updated
+[0.043s]   to work with policies introduced by <max> or earlier.
+[0.043s] 
+[0.043s] [0m
+[0.152s] -- The C compiler identification is GNU 13.3.0
+[0.308s] -- The CXX compiler identification is GNU 13.3.0
+[0.327s] -- Detecting C compiler ABI info
+[0.471s] -- Detecting C compiler ABI info - done
+[0.501s] -- Check for working C compiler: /usr/bin/cc - skipped
+[0.502s] -- Detecting C compile features
+[0.503s] -- Detecting C compile features - done
+[0.536s] -- Detecting CXX compiler ABI info
+[0.707s] -- Detecting CXX compiler ABI info - done
+[0.741s] -- Check for working CXX compiler: /usr/bin/c++ - skipped
+[0.741s] -- Detecting CXX compile features
+[0.743s] -- Detecting CXX compile features - done
+[0.763s] -- Found ament_cmake: 2.5.6 (/opt/ros/jazzy/share/ament_cmake/cmake)
+[1.252s] -- Found Python3: /usr/bin/python3 (found version "3.12.3") found components: Interpreter
+[1.494s] -- Found ament_lint_auto: 0.17.5 (/opt/ros/jazzy/share/ament_lint_auto/cmake)
+[1.727s] -- Configuring done (1.7s)
+[1.737s] -- Generating done (0.0s)
+[1.741s] -- Build files have been written to: /home/eze/Desktop/Clases_ROS/micro_ros_ws/build/micro_ros_setup
+[1.755s] Invoked command in '/home/eze/Desktop/Clases_ROS/micro_ros_ws/build/micro_ros_setup' returned '0': CMAKE_PREFIX_PATH=/home/eze/Desktop/Clases_ROS/ros2_ws_clases/install/paquete_py:/opt/ros/jazzy:${CMAKE_PREFIX_PATH} DEBUGINFOD_URLS=https://debuginfod.ubuntu.com /usr/bin/cmake /home/eze/Desktop/Clases_ROS/micro_ros_ws/src/micro_ros_setup -DCMAKE_INSTALL_PREFIX=/home/eze/Desktop/Clases_ROS/micro_ros_ws/install/micro_ros_setup
+[1.757s] Invoking command in '/home/eze/Desktop/Clases_ROS/micro_ros_ws/build/micro_ros_setup': CMAKE_PREFIX_PATH=/home/eze/Desktop/Clases_ROS/ros2_ws_clases/install/paquete_py:/opt/ros/jazzy:${CMAKE_PREFIX_PATH} DEBUGINFOD_URLS=https://debuginfod.ubuntu.com /usr/bin/cmake --build /home/eze/Desktop/Clases_ROS/micro_ros_ws/build/micro_ros_setup -- -j16 -l16
+[1.805s] Invoked command in '/home/eze/Desktop/Clases_ROS/micro_ros_ws/build/micro_ros_setup' returned '0': CMAKE_PREFIX_PATH=/home/eze/Desktop/Clases_ROS/ros2_ws_clases/install/paquete_py:/opt/ros/jazzy:${CMAKE_PREFIX_PATH} DEBUGINFOD_URLS=https://debuginfod.ubuntu.com /usr/bin/cmake --build /home/eze/Desktop/Clases_ROS/micro_ros_ws/build/micro_ros_setup -- -j16 -l16
+[1.818s] Invoking command in '/home/eze/Desktop/Clases_ROS/micro_ros_ws/build/micro_ros_setup': CMAKE_PREFIX_PATH=/home/eze/Desktop/Clases_ROS/ros2_ws_clases/install/paquete_py:/opt/ros/jazzy:${CMAKE_PREFIX_PATH} DEBUGINFOD_URLS=https://debuginfod.ubuntu.com /usr/bin/cmake --install /home/eze/Desktop/Clases_ROS/micro_ros_ws/build/micro_ros_setup
+[1.830s] -- Install configuration: ""
+[1.830s] -- Installing: /home/eze/Desktop/Clases_ROS/micro_ros_ws/install/micro_ros_setup/share/ament_index/resource_index/package_run_dependencies/micro_ros_setup
+[1.831s] -- Installing: /home/eze/Desktop/Clases_ROS/micro_ros_ws/install/micro_ros_setup/share/ament_index/resource_index/parent_prefix_path/micro_ros_setup
+[1.832s] -- Installing: /home/eze/Desktop/Clases_ROS/micro_ros_ws/install/micro_ros_setup/share/micro_ros_setup/environment/ament_prefix_path.sh
+[1.832s] -- Installing: /home/eze/Desktop/Clases_ROS/micro_ros_ws/install/micro_ros_setup/share/micro_ros_setup/environment/ament_prefix_path.dsv
+[1.832s] -- Installing: /home/eze/Desktop/Clases_ROS/micro_ros_ws/install/micro_ros_setup/share/micro_ros_setup/environment/path.sh
+[1.833s] -- Installing: /home/eze/Desktop/Clases_ROS/micro_ros_ws/install/micro_ros_setup/share/micro_ros_setup/environment/path.dsv
+[1.833s] -- Installing: /home/eze/Desktop/Clases_ROS/micro_ros_ws/install/micro_ros_setup/share/micro_ros_setup/local_setup.bash
+[1.833s] -- Installing: /home/eze/Desktop/Clases_ROS/micro_ros_ws/install/micro_ros_setup/share/micro_ros_setup/local_setup.sh
+[1.834s] -- Installing: /home/eze/Desktop/Clases_ROS/micro_ros_ws/install/micro_ros_setup/share/micro_ros_setup/local_setup.zsh
+[1.834s] -- Installing: /home/eze/Desktop/Clases_ROS/micro_ros_ws/install/micro_ros_setup/share/micro_ros_setup/local_setup.dsv
+[1.834s] -- Installing: /home/eze/Desktop/Clases_ROS/micro_ros_ws/install/micro_ros_setup/share/micro_ros_setup/package.dsv
+[1.835s] -- Installing: /home/eze/Desktop/Clases_ROS/micro_ros_ws/install/micro_ros_setup/share/ament_index/resource_index/packages/micro_ros_setup
+[1.835s] -- Installing: /home/eze/Desktop/Clases_ROS/micro_ros_ws/install/micro_ros_setup/share/micro_ros_setup/cmake/micro_ros_setupConfig.cmake
+[1.836s] -- Installing: /home/eze/Desktop/Clases_ROS/micro_ros_ws/install/micro_ros_setup/share/micro_ros_setup/cmake/micro_ros_setupConfig-version.cmake
+[1.836s] -- Installing: /home/eze/Desktop/Clases_ROS/micro_ros_ws/install/micro_ros_setup/share/micro_ros_setup/package.xml
+[1.837s] -- Installing: /home/eze/Desktop/Clases_ROS/micro_ros_ws/install/micro_ros_setup/./config
+[1.837s] -- Installing: /home/eze/Desktop/Clases_ROS/micro_ros_ws/install/micro_ros_setup/./config/android
+[1.837s] -- Installing: /home/eze/Desktop/Clases_ROS/micro_ros_ws/install/micro_ros_setup/./config/android/generic
+[1.837s] -- Installing: /home/eze/Desktop/Clases_ROS/micro_ros_ws/install/micro_ros_setup/./config/android/generic/build.sh
+[1.838s] -- Installing: /home/eze/Desktop/Clases_ROS/micro_ros_ws/install/micro_ros_setup/./config/android/generic/create.sh
+[1.838s] -- Installing: /home/eze/Desktop/Clases_ROS/micro_ros_ws/install/micro_ros_setup/./config/android/generic/client-colcon.meta
+[1.839s] -- Installing: /home/eze/Desktop/Clases_ROS/micro_ros_ws/install/micro_ros_setup/./config/android/generic/package.xml
+[1.839s] -- Installing: /home/eze/Desktop/Clases_ROS/micro_ros_ws/install/micro_ros_setup/./config/android/generic/flash.sh
+[1.839s] -- Installing: /home/eze/Desktop/Clases_ROS/micro_ros_ws/install/micro_ros_setup/./config/android/generic/client_uros_packages.repos
+[1.840s] -- Installing: /home/eze/Desktop/Clases_ROS/micro_ros_ws/install/micro_ros_setup/./config/android/dev_uros_packages.repos
+[1.840s] -- Installing: /home/eze/Desktop/Clases_ROS/micro_ros_ws/install/micro_ros_setup/./config/android/dev_ros2_packages.txt
+[1.841s] -- Installing: /home/eze/Desktop/Clases_ROS/micro_ros_ws/install/micro_ros_setup/./config/utils.sh
+[1.841s] -- Installing: /home/eze/Desktop/Clases_ROS/micro_ros_ws/install/micro_ros_setup/./config/agent_ros2_packages.txt
+[1.841s] -- Installing: /home/eze/Desktop/Clases_ROS/micro_ros_ws/install/micro_ros_setup/./config/raspbian
+[1.842s] -- Installing: /home/eze/Desktop/Clases_ROS/micro_ros_ws/install/micro_ros_setup/./config/raspbian/generic
+[1.842s] -- Installing: /home/eze/Desktop/Clases_ROS/micro_ros_ws/install/micro_ros_setup/./config/raspbian/generic/build.sh
+[1.842s] -- Installing: /home/eze/Desktop/Clases_ROS/micro_ros_ws/install/micro_ros_setup/./config/raspbian/generic/create.sh
+[1.843s] -- Installing: /home/eze/Desktop/Clases_ROS/micro_ros_ws/install/micro_ros_setup/./config/raspbian/generic/client-colcon.meta
+[1.843s] -- Installing: /home/eze/Desktop/Clases_ROS/micro_ros_ws/install/micro_ros_setup/./config/raspbian/generic/flash.sh
+[1.843s] -- Installing: /home/eze/Desktop/Clases_ROS/micro_ros_ws/install/micro_ros_setup/./config/raspbian/generic/configure.sh
+[1.844s] -- Installing: /home/eze/Desktop/Clases_ROS/micro_ros_ws/install/micro_ros_setup/./config/raspbian/generic/client_uros_packages.repos
+[1.844s] -- Installing: /home/eze/Desktop/Clases_ROS/micro_ros_ws/install/micro_ros_setup/./config/raspbian/generic/supported_platforms
+[1.844s] -- Installing: /home/eze/Desktop/Clases_ROS/micro_ros_ws/install/micro_ros_setup/./config/raspbian/dev_uros_packages.repos
+[1.845s] -- Installing: /home/eze/Desktop/Clases_ROS/micro_ros_ws/install/micro_ros_setup/./config/raspbian/dev_ros2_packages.txt
+[1.845s] -- Installing: /home/eze/Desktop/Clases_ROS/micro_ros_ws/install/micro_ros_setup/./config/freertos
+[1.845s] -- Installing: /home/eze/Desktop/Clases_ROS/micro_ros_ws/install/micro_ros_setup/./config/freertos/nucleo_f446re
+[1.846s] -- Installing: /home/eze/Desktop/Clases_ROS/micro_ros_ws/install/micro_ros_setup/./config/freertos/nucleo_f446re/build.sh
+[1.846s] -- Installing: /home/eze/Desktop/Clases_ROS/micro_ros_ws/install/micro_ros_setup/./config/freertos/nucleo_f446re/create.sh
+[1.846s] -- Installing: /home/eze/Desktop/Clases_ROS/micro_ros_ws/install/micro_ros_setup/./config/freertos/nucleo_f446re/client-colcon.meta
+[1.846s] -- Installing: /home/eze/Desktop/Clases_ROS/micro_ros_ws/install/micro_ros_setup/./config/freertos/nucleo_f446re/package.xml
+[1.847s] -- Installing: /home/eze/Desktop/Clases_ROS/micro_ros_ws/install/micro_ros_setup/./config/freertos/nucleo_f446re/flash.sh
+[1.847s] -- Installing: /home/eze/Desktop/Clases_ROS/micro_ros_ws/install/micro_ros_setup/./config/freertos/nucleo_f446re/board.repos
+[1.847s] -- Installing: /home/eze/Desktop/Clases_ROS/micro_ros_ws/install/micro_ros_setup/./config/freertos/nucleo_f446re/configure.sh
+[1.848s] -- Installing: /home/eze/Desktop/Clases_ROS/micro_ros_ws/install/micro_ros_setup/./config/freertos/nucleo_f446re/client_uros_packages.repos
+[1.848s] -- Installing: /home/eze/Desktop/Clases_ROS/micro_ros_ws/install/micro_ros_setup/./config/freertos/dev_uros_packages.repos
+[1.848s] -- Installing: /home/eze/Desktop/Clases_ROS/micro_ros_ws/install/micro_ros_setup/./config/freertos/crazyflie21
+[1.848s] -- Installing: /home/eze/Desktop/Clases_ROS/micro_ros_ws/install/micro_ros_setup/./config/freertos/crazyflie21/build.sh
+[1.849s] -- Installing: /home/eze/Desktop/Clases_ROS/micro_ros_ws/install/micro_ros_setup/./config/freertos/crazyflie21/create.sh
+[1.849s] -- Installing: /home/eze/Desktop/Clases_ROS/micro_ros_ws/install/micro_ros_setup/./config/freertos/crazyflie21/client-colcon.meta
+[1.849s] -- Installing: /home/eze/Desktop/Clases_ROS/micro_ros_ws/install/micro_ros_setup/./config/freertos/crazyflie21/package.xml
+[1.849s] -- Installing: /home/eze/Desktop/Clases_ROS/micro_ros_ws/install/micro_ros_setup/./config/freertos/crazyflie21/flash.sh
+[1.850s] -- Installing: /home/eze/Desktop/Clases_ROS/micro_ros_ws/install/micro_ros_setup/./config/freertos/crazyflie21/board.repos
+[1.850s] -- Installing: /home/eze/Desktop/Clases_ROS/micro_ros_ws/install/micro_ros_setup/./config/freertos/crazyflie21/configure.sh
+[1.850s] -- Installing: /home/eze/Desktop/Clases_ROS/micro_ros_ws/install/micro_ros_setup/./config/freertos/crazyflie21/client_uros_packages.repos
+[1.850s] -- Installing: /home/eze/Desktop/Clases_ROS/micro_ros_ws/install/micro_ros_setup/./config/freertos/esp32
+[1.851s] -- Installing: /home/eze/Desktop/Clases_ROS/micro_ros_ws/install/micro_ros_setup/./config/freertos/esp32/build.sh
+[1.851s] -- Installing: /home/eze/Desktop/Clases_ROS/micro_ros_ws/install/micro_ros_setup/./config/freertos/esp32/create.sh
+[1.851s] -- Installing: /home/eze/Desktop/Clases_ROS/micro_ros_ws/install/micro_ros_setup/./config/freertos/esp32/client-colcon.meta
+[1.852s] -- Installing: /home/eze/Desktop/Clases_ROS/micro_ros_ws/install/micro_ros_setup/./config/freertos/esp32/package.xml
+[1.852s] -- Installing: /home/eze/Desktop/Clases_ROS/micro_ros_ws/install/micro_ros_setup/./config/freertos/esp32/flash.sh
+[1.852s] -- Installing: /home/eze/Desktop/Clases_ROS/micro_ros_ws/install/micro_ros_setup/./config/freertos/esp32/board.repos
+[1.852s] -- Installing: /home/eze/Desktop/Clases_ROS/micro_ros_ws/install/micro_ros_setup/./config/freertos/esp32/README.md
+[1.853s] -- Installing: /home/eze/Desktop/Clases_ROS/micro_ros_ws/install/micro_ros_setup/./config/freertos/esp32/configure.sh
+[1.853s] -- Installing: /home/eze/Desktop/Clases_ROS/micro_ros_ws/install/micro_ros_setup/./config/freertos/esp32/client_uros_packages.repos
+[1.853s] -- Installing: /home/eze/Desktop/Clases_ROS/micro_ros_ws/install/micro_ros_setup/./config/freertos/nucleo_f446ze
+[1.853s] -- Installing: /home/eze/Desktop/Clases_ROS/micro_ros_ws/install/micro_ros_setup/./config/freertos/nucleo_f446ze/build.sh
+[1.854s] -- Installing: /home/eze/Desktop/Clases_ROS/micro_ros_ws/install/micro_ros_setup/./config/freertos/nucleo_f446ze/create.sh
+[1.854s] -- Installing: /home/eze/Desktop/Clases_ROS/micro_ros_ws/install/micro_ros_setup/./config/freertos/nucleo_f446ze/client-colcon.meta
+[1.854s] -- Installing: /home/eze/Desktop/Clases_ROS/micro_ros_ws/install/micro_ros_setup/./config/freertos/nucleo_f446ze/package.xml
+[1.855s] -- Installing: /home/eze/Desktop/Clases_ROS/micro_ros_ws/install/micro_ros_setup/./config/freertos/nucleo_f446ze/flash.sh
+[1.855s] -- Installing: /home/eze/Desktop/Clases_ROS/micro_ros_ws/install/micro_ros_setup/./config/freertos/nucleo_f446ze/board.repos
+[1.855s] -- Installing: /home/eze/Desktop/Clases_ROS/micro_ros_ws/install/micro_ros_setup/./config/freertos/nucleo_f446ze/configure.sh
+[1.855s] -- Installing: /home/eze/Desktop/Clases_ROS/micro_ros_ws/install/micro_ros_setup/./config/freertos/nucleo_f446ze/client_uros_packages.repos
+[1.856s] -- Installing: /home/eze/Desktop/Clases_ROS/micro_ros_ws/install/micro_ros_setup/./config/freertos/dev_ros2_packages.txt
+[1.856s] -- Installing: /home/eze/Desktop/Clases_ROS/micro_ros_ws/install/micro_ros_setup/./config/freertos/list_apps.sh
+[1.856s] -- Installing: /home/eze/Desktop/Clases_ROS/micro_ros_ws/install/micro_ros_setup/./config/freertos/nucleo_f746zg
+[1.856s] -- Installing: /home/eze/Desktop/Clases_ROS/micro_ros_ws/install/micro_ros_setup/./config/freertos/nucleo_f746zg/build.sh
+[1.857s] -- Installing: /home/eze/Desktop/Clases_ROS/micro_ros_ws/install/micro_ros_setup/./config/freertos/nucleo_f746zg/create.sh
+[1.857s] -- Installing: /home/eze/Desktop/Clases_ROS/micro_ros_ws/install/micro_ros_setup/./config/freertos/nucleo_f746zg/client-colcon.meta
+[1.857s] -- Installing: /home/eze/Desktop/Clases_ROS/micro_ros_ws/install/micro_ros_setup/./config/freertos/nucleo_f746zg/package.xml
+[1.858s] -- Installing: /home/eze/Desktop/Clases_ROS/micro_ros_ws/install/micro_ros_setup/./config/freertos/nucleo_f746zg/flash.sh
+[1.858s] -- Installing: /home/eze/Desktop/Clases_ROS/micro_ros_ws/install/micro_ros_setup/./config/freertos/nucleo_f746zg/board.repos
+[1.858s] -- Installing: /home/eze/Desktop/Clases_ROS/micro_ros_ws/install/micro_ros_setup/./config/freertos/nucleo_f746zg/configure.sh
+[1.858s] -- Installing: /home/eze/Desktop/Clases_ROS/micro_ros_ws/install/micro_ros_setup/./config/freertos/nucleo_f746zg/client_uros_packages.repos
+[1.859s] -- Installing: /home/eze/Desktop/Clases_ROS/micro_ros_ws/install/micro_ros_setup/./config/freertos/nucleo_f767zi
+[1.859s] -- Installing: /home/eze/Desktop/Clases_ROS/micro_ros_ws/install/micro_ros_setup/./config/freertos/nucleo_f767zi/build.sh
+[1.859s] -- Installing: /home/eze/Desktop/Clases_ROS/micro_ros_ws/install/micro_ros_setup/./config/freertos/nucleo_f767zi/create.sh
+[1.859s] -- Installing: /home/eze/Desktop/Clases_ROS/micro_ros_ws/install/micro_ros_setup/./config/freertos/nucleo_f767zi/client-colcon.meta
+[1.860s] -- Installing: /home/eze/Desktop/Clases_ROS/micro_ros_ws/install/micro_ros_setup/./config/freertos/nucleo_f767zi/package.xml
+[1.860s] -- Installing: /home/eze/Desktop/Clases_ROS/micro_ros_ws/install/micro_ros_setup/./config/freertos/nucleo_f767zi/flash.sh
+[1.860s] -- Installing: /home/eze/Desktop/Clases_ROS/micro_ros_ws/install/micro_ros_setup/./config/freertos/nucleo_f767zi/board.repos
+[1.861s] -- Installing: /home/eze/Desktop/Clases_ROS/micro_ros_ws/install/micro_ros_setup/./config/freertos/nucleo_f767zi/configure.sh
+[1.861s] -- Installing: /home/eze/Desktop/Clases_ROS/micro_ros_ws/install/micro_ros_setup/./config/freertos/nucleo_f767zi/client_uros_packages.repos
+[1.861s] -- Installing: /home/eze/Desktop/Clases_ROS/micro_ros_ws/install/micro_ros_setup/./config/freertos/olimex-stm32-e407
+[1.861s] -- Installing: /home/eze/Desktop/Clases_ROS/micro_ros_ws/install/micro_ros_setup/./config/freertos/olimex-stm32-e407/build.sh
+[1.862s] -- Installing: /home/eze/Desktop/Clases_ROS/micro_ros_ws/install/micro_ros_setup/./config/freertos/olimex-stm32-e407/create.sh
+[1.862s] -- Installing: /home/eze/Desktop/Clases_ROS/micro_ros_ws/install/micro_ros_setup/./config/freertos/olimex-stm32-e407/client-colcon.meta
+[1.862s] -- Installing: /home/eze/Desktop/Clases_ROS/micro_ros_ws/install/micro_ros_setup/./config/freertos/olimex-stm32-e407/package.xml
+[1.862s] -- Installing: /home/eze/Desktop/Clases_ROS/micro_ros_ws/install/micro_ros_setup/./config/freertos/olimex-stm32-e407/flash.sh
+[1.863s] -- Installing: /home/eze/Desktop/Clases_ROS/micro_ros_ws/install/micro_ros_setup/./config/freertos/olimex-stm32-e407/board.repos
+[1.863s] -- Installing: /home/eze/Desktop/Clases_ROS/micro_ros_ws/install/micro_ros_setup/./config/freertos/olimex-stm32-e407/configure.sh
+[1.863s] -- Installing: /home/eze/Desktop/Clases_ROS/micro_ros_ws/install/micro_ros_setup/./config/freertos/olimex-stm32-e407/client_uros_packages.repos
+[1.863s] -- Installing: /home/eze/Desktop/Clases_ROS/micro_ros_ws/install/micro_ros_setup/./config/agent_uros_packages.repos
+[1.864s] -- Installing: /home/eze/Desktop/Clases_ROS/micro_ros_ws/install/micro_ros_setup/./config/client_ros2_packages.txt
+[1.864s] -- Installing: /home/eze/Desktop/Clases_ROS/micro_ros_ws/install/micro_ros_setup/./config/generate_lib
+[1.864s] -- Installing: /home/eze/Desktop/Clases_ROS/micro_ros_ws/install/micro_ros_setup/./config/generate_lib/generic
+[1.864s] -- Installing: /home/eze/Desktop/Clases_ROS/micro_ros_ws/install/micro_ros_setup/./config/generate_lib/generic/build.sh
+[1.865s] -- Installing: /home/eze/Desktop/Clases_ROS/micro_ros_ws/install/micro_ros_setup/./config/generate_lib/generic/create.sh
+[1.865s] -- Installing: /home/eze/Desktop/Clases_ROS/micro_ros_ws/install/micro_ros_setup/./config/generate_lib/generic/client-colcon.meta
+[1.865s] -- Installing: /home/eze/Desktop/Clases_ROS/micro_ros_ws/install/micro_ros_setup/./config/generate_lib/generic/package.xml
+[1.866s] -- Installing: /home/eze/Desktop/Clases_ROS/micro_ros_ws/install/micro_ros_setup/./config/generate_lib/generic/demo_toolchain.cmake
+[1.866s] -- Installing: /home/eze/Desktop/Clases_ROS/micro_ros_ws/install/micro_ros_setup/./config/generate_lib/generic/flash.sh
+[1.866s] -- Installing: /home/eze/Desktop/Clases_ROS/micro_ros_ws/install/micro_ros_setup/./config/generate_lib/generic/client_uros_packages.repos
+[1.866s] -- Installing: /home/eze/Desktop/Clases_ROS/micro_ros_ws/install/micro_ros_setup/./config/generate_lib/dev_uros_packages.repos
+[1.867s] -- Installing: /home/eze/Desktop/Clases_ROS/micro_ros_ws/install/micro_ros_setup/./config/generate_lib/dev_ros2_packages.txt
+[1.867s] -- Installing: /home/eze/Desktop/Clases_ROS/micro_ros_ws/install/micro_ros_setup/./config/host
+[1.867s] -- Installing: /home/eze/Desktop/Clases_ROS/micro_ros_ws/install/micro_ros_setup/./config/host/generic
+[1.867s] -- Installing: /home/eze/Desktop/Clases_ROS/micro_ros_ws/install/micro_ros_setup/./config/host/generic/build.sh
+[1.868s] -- Installing: /home/eze/Desktop/Clases_ROS/micro_ros_ws/install/micro_ros_setup/./config/host/generic/client_host_packages.repos
+[1.868s] -- Installing: /home/eze/Desktop/Clases_ROS/micro_ros_ws/install/micro_ros_setup/./config/host/generic/create.sh
+[1.868s] -- Installing: /home/eze/Desktop/Clases_ROS/micro_ros_ws/install/micro_ros_setup/./config/host/generic/package.xml
+[1.869s] -- Installing: /home/eze/Desktop/Clases_ROS/micro_ros_ws/install/micro_ros_setup/./config/host/generic/client-host-colcon.meta
+[1.869s] -- Installing: /home/eze/Desktop/Clases_ROS/micro_ros_ws/install/micro_ros_setup/./config/host/generic/flash.sh
+[1.869s] -- Installing: /home/eze/Desktop/Clases_ROS/micro_ros_ws/install/micro_ros_setup/./config/host/dev_uros_packages.repos
+[1.870s] -- Installing: /home/eze/Desktop/Clases_ROS/micro_ros_ws/install/micro_ros_setup/./config/host/client_ros2_packages.txt
+[1.870s] -- Installing: /home/eze/Desktop/Clases_ROS/micro_ros_ws/install/micro_ros_setup/./config/host/dev_ros2_packages.txt
+[1.870s] -- Installing: /home/eze/Desktop/Clases_ROS/micro_ros_ws/install/micro_ros_setup/./config/client_uros_packages.repos
+[1.870s] -- Installing: /home/eze/Desktop/Clases_ROS/micro_ros_ws/install/micro_ros_setup/./config/zephyr
+[1.871s] -- Installing: /home/eze/Desktop/Clases_ROS/micro_ros_ws/install/micro_ros_setup/./config/zephyr/generic
+[1.871s] -- Installing: /home/eze/Desktop/Clases_ROS/micro_ros_ws/install/micro_ros_setup/./config/zephyr/generic/build.sh
+[1.871s] -- Installing: /home/eze/Desktop/Clases_ROS/micro_ros_ws/install/micro_ros_setup/./config/zephyr/generic/create.sh
+[1.871s] -- Installing: /home/eze/Desktop/Clases_ROS/micro_ros_ws/install/micro_ros_setup/./config/zephyr/generic/client-colcon.meta
+[1.872s] -- Installing: /home/eze/Desktop/Clases_ROS/micro_ros_ws/install/micro_ros_setup/./config/zephyr/generic/package.xml
+[1.872s] -- Installing: /home/eze/Desktop/Clases_ROS/micro_ros_ws/install/micro_ros_setup/./config/zephyr/generic/flash.sh
+[1.872s] -- Installing: /home/eze/Desktop/Clases_ROS/micro_ros_ws/install/micro_ros_setup/./config/zephyr/generic/board.repos
+[1.873s] -- Installing: /home/eze/Desktop/Clases_ROS/micro_ros_ws/install/micro_ros_setup/./config/zephyr/generic/configure.sh
+[1.873s] -- Installing: /home/eze/Desktop/Clases_ROS/micro_ros_ws/install/micro_ros_setup/./config/zephyr/generic/client_uros_packages.repos
+[1.873s] -- Installing: /home/eze/Desktop/Clases_ROS/micro_ros_ws/install/micro_ros_setup/./config/zephyr/generic/supported_platforms
+[1.873s] -- Installing: /home/eze/Desktop/Clases_ROS/micro_ros_ws/install/micro_ros_setup/./config/zephyr/dev_uros_packages.repos
+[1.874s] -- Installing: /home/eze/Desktop/Clases_ROS/micro_ros_ws/install/micro_ros_setup/./config/zephyr/dev_ros2_packages.txt
+[1.874s] -- Installing: /home/eze/Desktop/Clases_ROS/micro_ros_ws/install/micro_ros_setup/./config/zephyr/list_apps.sh
+[1.875s] -- Installing: /home/eze/Desktop/Clases_ROS/micro_ros_ws/install/micro_ros_setup/lib/micro_ros_setup/create_ws.sh
+[1.875s] -- Installing: /home/eze/Desktop/Clases_ROS/micro_ros_ws/install/micro_ros_setup/lib/micro_ros_setup/create_agent_ws.sh
+[1.875s] -- Installing: /home/eze/Desktop/Clases_ROS/micro_ros_ws/install/micro_ros_setup/lib/micro_ros_setup/create_firmware_ws.sh
+[1.875s] -- Installing: /home/eze/Desktop/Clases_ROS/micro_ros_ws/install/micro_ros_setup/lib/micro_ros_setup/configure_firmware.sh
+[1.876s] -- Installing: /home/eze/Desktop/Clases_ROS/micro_ros_ws/install/micro_ros_setup/lib/micro_ros_setup/flash_firmware.sh
+[1.876s] -- Installing: /home/eze/Desktop/Clases_ROS/micro_ros_ws/install/micro_ros_setup/lib/micro_ros_setup/build_firmware.sh
+[1.876s] -- Installing: /home/eze/Desktop/Clases_ROS/micro_ros_ws/install/micro_ros_setup/lib/micro_ros_setup/build_agent.sh
+[1.877s] -- Installing: /home/eze/Desktop/Clases_ROS/micro_ros_ws/install/micro_ros_setup/lib/micro_ros_setup/yaml_filter.py
+[1.877s] -- Installing: /home/eze/Desktop/Clases_ROS/micro_ros_ws/install/micro_ros_setup/lib/micro_ros_setup/clean_env.sh
+[1.877s] -- Installing: /home/eze/Desktop/Clases_ROS/micro_ros_ws/install/micro_ros_setup/lib/micro_ros_setup/component
+[1.881s] Invoked command in '/home/eze/Desktop/Clases_ROS/micro_ros_ws/build/micro_ros_setup' returned '0': CMAKE_PREFIX_PATH=/home/eze/Desktop/Clases_ROS/ros2_ws_clases/install/paquete_py:/opt/ros/jazzy:${CMAKE_PREFIX_PATH} DEBUGINFOD_URLS=https://debuginfod.ubuntu.com /usr/bin/cmake --install /home/eze/Desktop/Clases_ROS/micro_ros_ws/build/micro_ros_setup

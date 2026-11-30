@@ -131,6 +131,13 @@ class NavigationNode(Node):
         # más lejos que esto en 2 de los 3 ultrasónicos = afuera del laberinto
         self.outside_dist = float(self._p('maze.outside_dist', 1.6))
         self.front_stop = float(self._p('maze.front_stop', 0.07))
+        # Lecturas falsas del frontal (crosstalk entre los HC-SR04 que comparten TRIG,
+        # eco del piso, el brazo adelante): una caída brusca en un pasillo libre no
+        # puede ser real (el robot avanza ~2 cm entre lecturas). El frontal recién
+        # vale para frenar o corregir el avance después de front_confirm lecturas
+        # seguidas que no saltan más de front_jump m entre sí.
+        self.front_jump = float(self._p('maze.front_jump', 0.10))
+        self.front_confirm = int(self._p('maze.front_confirm', 2))
         self.side_target = float(self._p('maze.side_target', 0.06))
         self.learn_side = bool(self._p('maze.learn_side_target', True))
 
@@ -230,6 +237,8 @@ class NavigationNode(Node):
 
         # ---------- estado ----------
         self.front = self.left = self.right = None      # metros, None = sin lectura
+        self._front_raw_prev = None                     # lectura frontal anterior
+        self._front_steady = 0                          # lecturas seguidas sin saltos
         self._us_t = None                               # última lectura ultrasónica
         self._waiting_us = False
         self._link_paused = False                       # pausa por falta de datos
@@ -431,6 +440,12 @@ class NavigationNode(Node):
             return
         self.front, self.left, self.right = [d if d >= 0.0 else None for d in msg.data[:3]]
         self._us_t = self._now()
+        f, prev = self.front, self._front_raw_prev
+        if f is not None and prev is not None and abs(f - prev) <= self.front_jump:
+            self._front_steady += 1
+        else:
+            self._front_steady = 0
+        self._front_raw_prev = f
         self._learn_side_target()
         self._update_centering()
         if self.odom_mode == 'fused':
@@ -474,6 +489,16 @@ class NavigationNode(Node):
             if 0.02 < c < self.side_wall:
                 self.side_target += 0.1 * (c - self.side_target)
 
+    def _front_trusted(self):
+        """
+        Lectura frontal creíble: no es un pico suelto.
+
+        Antes, una sola lectura falsa <= front_stop en medio de un pasillo libre
+        hacía 'llegar por pared': el paso de adelante quedaba en blocked para
+        siempre y, sin otra salida, el robot daba media vuelta.
+        """
+        return self._front_steady >= self.front_confirm
+
     def _facing_corridor(self):
         """
         ¿El robot mira derecho por el pasillo? (para confiar en el frontal).
@@ -512,7 +537,8 @@ class NavigationNode(Node):
         """
         f, t = self.front, self._now()
         if (self.phase != Phase.MOVE or f is None or f > self.front_odom_max
-                or self._v_cmd <= 0.0 or not self._facing_corridor()):
+                or self._v_cmd <= 0.0 or not self._facing_corridor()
+                or not self._front_trusted()):
             self._front_prev = None
             return
         v = self._motor_speed(self._v_cmd) * self.speed_scale
@@ -884,7 +910,7 @@ class NavigationNode(Node):
             return self._recover(f'no avanza hace {self.stall_time:.1f} s')
         self.offset += self._dist_step(dt, dticks)
         f = self.front
-        if f is not None and f <= self.front_stop:
+        if f is not None and f <= self.front_stop and self._front_trusted():
             return self._arrive(by_wall=True)
         # Llega al centro un poco antes de que el avance marque una celda: al frenar
         # el robot sigue ~v·stop_lead por inercia y ese tramo no se integra (en
@@ -1414,8 +1440,12 @@ class NavigationNode(Node):
             self._start(Phase.HOLD)
             return
 
+        # opened es lo que ven los sensores; _last_opened, lo que se usó para decidir
+        # (sin los pasos bloqueados ni los de afuera). Si difieren se muestran los dos:
+        # "abiertos [0]: media vuelta" sin más parecía un giro sin razón.
+        usable = '' if list(opened) == self._last_opened else f' (usables {self._last_opened})'
         self.get_logger().info(
-            f'celda {self.cell_xy} rumbo {self.heading} abiertos {opened}: '
+            f'celda {self.cell_xy} rumbo {self.heading} abiertos {opened}{usable}: '
             f'{REL_NAME[rel]} ({self.detail})')
         if rel == 0:
             self.offset = 0.0

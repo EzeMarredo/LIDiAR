@@ -1,0 +1,8 @@
+{
+	"InstallScripts" : 
+	[
+		"/home/eze/Desktop/Clases_ROS/micro_ros_ws/build/micro_ros_agent/agent/src/xrceagent-build/spdlog/src/spdlog-build/cmake_install.cmake",
+		"/home/eze/Desktop/Clases_ROS/micro_ros_ws/build/micro_ros_agent/agent/src/xrceagent-build/spdlog/src/spdlog-build/example/cmake_install.cmake"
+	],
+	"Parallel" : false
+}

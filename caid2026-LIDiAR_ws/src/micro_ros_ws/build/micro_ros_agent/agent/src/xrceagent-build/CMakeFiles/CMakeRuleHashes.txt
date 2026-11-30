@@ -1,0 +1,12 @@
+# Hashes of file build rules.
+2595b815ea4cf80cbe5009ca26b34ea8 CMakeFiles/spdlog-complete
+b6ba05056a5b64f870b8bc9776f6d303 spdlog/src/spdlog-stamp/spdlog-build
+7c13bde54fbb5a343a3e9ecb617fd37e spdlog/src/spdlog-stamp/spdlog-configure
+0350648ba3376d23f96e99b90c51a1cf spdlog/src/spdlog-stamp/spdlog-download
+f4c203c6977af9b276d1e077eb206bfb spdlog/src/spdlog-stamp/spdlog-install
+304f9b5772a908e3c9a76f116545a14e spdlog/src/spdlog-stamp/spdlog-mkdir
+7d56e5886a5d2e6e15dea6c6f51cc615 spdlog/src/spdlog-stamp/spdlog-patch
+737c7942e05cfbd917511b2c26ba6f63 uagent-prefix/src/uagent-stamp/uagent-download
+7cd8850d63a8e4e3d0dd06e76b7378a4 uagent-prefix/src/uagent-stamp/uagent-mkdir
+5b0ebc6a1b2c9b5a181032ec56834fde uagent-prefix/src/uagent-stamp/uagent-patch
+e3689e0d6bb2a128d8617e8683e03db8 uagent-prefix/src/uagent-stamp/uagent-update

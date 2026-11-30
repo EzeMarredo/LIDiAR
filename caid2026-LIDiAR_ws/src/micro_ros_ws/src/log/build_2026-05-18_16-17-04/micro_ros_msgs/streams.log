@@ -1,0 +1,319 @@
+[0.023s] Invoking command in '/home/eze/Desktop/Clases_ROS/micro_ros_ws/src/build/micro_ros_msgs': CMAKE_PREFIX_PATH=/home/eze/Desktop/Clases_ROS/ros2_ws_clases/install/paquete_py:/opt/ros/jazzy:${CMAKE_PREFIX_PATH} DEBUGINFOD_URLS=https://debuginfod.ubuntu.com /usr/bin/cmake /home/eze/Desktop/Clases_ROS/micro_ros_ws/src/uros/micro_ros_msgs -DCMAKE_INSTALL_PREFIX=/home/eze/Desktop/Clases_ROS/micro_ros_ws/src/install/micro_ros_msgs
+[0.039s] [0mCMake Deprecation Warning at CMakeLists.txt:1 (cmake_minimum_required):
+[0.039s]   Compatibility with CMake < 3.10 will be removed from a future version of
+[0.039s]   CMake.
+[0.039s] 
+[0.039s]   Update the VERSION argument <min> value.  Or, use the <min>...<max> syntax
+[0.040s]   to tell CMake that the project requires at least <min> but has been updated
+[0.040s]   to work with policies introduced by <max> or earlier.
+[0.040s] 
+[0.040s] [0m
+[0.149s] -- The C compiler identification is GNU 13.3.0
+[0.269s] -- The CXX compiler identification is GNU 13.3.0
+[0.282s] -- Detecting C compiler ABI info
+[0.355s] -- Detecting C compiler ABI info - done
+[0.366s] -- Check for working C compiler: /usr/bin/cc - skipped
+[0.367s] -- Detecting C compile features
+[0.368s] -- Detecting C compile features - done
+[0.383s] -- Detecting CXX compiler ABI info
+[0.464s] -- Detecting CXX compiler ABI info - done
+[0.475s] -- Check for working CXX compiler: /usr/bin/c++ - skipped
+[0.475s] -- Detecting CXX compile features
+[0.475s] -- Detecting CXX compile features - done
+[0.488s] -- Found ament_cmake: 2.5.6 (/opt/ros/jazzy/share/ament_cmake/cmake)
+[0.676s] -- Found Python3: /usr/bin/python3 (found version "3.12.3") found components: Interpreter
+[0.793s] -- Found rosidl_default_generators: 1.6.0 (/opt/ros/jazzy/share/rosidl_default_generators/cmake)
+[0.799s] -- Using all available rosidl_typesupport_c: rosidl_typesupport_fastrtps_c;rosidl_typesupport_introspection_c
+[0.848s] -- Using all available rosidl_typesupport_cpp: rosidl_typesupport_fastrtps_cpp;rosidl_typesupport_introspection_cpp
+[0.889s] -- Found rosidl_adapter: 4.6.7 (/opt/ros/jazzy/share/rosidl_adapter/cmake)
+[0.894s] -- Found ament_lint_auto: 0.17.5 (/opt/ros/jazzy/share/ament_lint_auto/cmake)
+[1.401s] -- Found ament_cmake_ros: 0.12.0 (/opt/ros/jazzy/share/ament_cmake_ros/cmake)
+[1.759s] -- Using all available rosidl_typesupport_c: rosidl_typesupport_fastrtps_c;rosidl_typesupport_introspection_c
+[2.229s] -- Using all available rosidl_typesupport_cpp: rosidl_typesupport_fastrtps_cpp;rosidl_typesupport_introspection_cpp
+[2.235s] -- Found python_cmake_module: 0.11.1 (/opt/ros/jazzy/share/python_cmake_module/cmake)
+[2.353s] -- Found PythonExtra: /usr/bin/python3
+[2.782s] -- Found Python3: /usr/bin/python3 (found version "3.12.3") found components: Interpreter Development NumPy Development.Module Development.Embed
+[2.836s] -- Found Python3: /usr/bin/python3 (found version "3.12.3") found components: Interpreter
+[2.840s] -- Added test 'copyright' to check source files copyright and LICENSE
+[2.852s] -- Added test 'lint_cmake' to check CMake code style
+[2.856s] -- Added test 'xmllint' to check XML markup files
+[2.863s] -- Configuring done (2.8s)
+[2.896s] -- Generating done (0.0s)
+[2.908s] -- Build files have been written to: /home/eze/Desktop/Clases_ROS/micro_ros_ws/src/build/micro_ros_msgs
+[2.918s] Invoked command in '/home/eze/Desktop/Clases_ROS/micro_ros_ws/src/build/micro_ros_msgs' returned '0': CMAKE_PREFIX_PATH=/home/eze/Desktop/Clases_ROS/ros2_ws_clases/install/paquete_py:/opt/ros/jazzy:${CMAKE_PREFIX_PATH} DEBUGINFOD_URLS=https://debuginfod.ubuntu.com /usr/bin/cmake /home/eze/Desktop/Clases_ROS/micro_ros_ws/src/uros/micro_ros_msgs -DCMAKE_INSTALL_PREFIX=/home/eze/Desktop/Clases_ROS/micro_ros_ws/src/install/micro_ros_msgs
+[2.919s] Invoking command in '/home/eze/Desktop/Clases_ROS/micro_ros_ws/src/build/micro_ros_msgs': CMAKE_PREFIX_PATH=/home/eze/Desktop/Clases_ROS/ros2_ws_clases/install/paquete_py:/opt/ros/jazzy:${CMAKE_PREFIX_PATH} DEBUGINFOD_URLS=https://debuginfod.ubuntu.com /usr/bin/cmake --build /home/eze/Desktop/Clases_ROS/micro_ros_ws/src/build/micro_ros_msgs -- -j16 -l16
+[2.948s] [  1%] [1m[34mGenerating type hashes for ROS interfaces[0m
+[2.948s] [  3%] [1m[34mGenerating Rust code for ROS interfaces[0m
+[2.951s] [  3%] Built target ament_cmake_python_copy_micro_ros_msgs
+[3.127s] running egg_info
+[3.128s] creating micro_ros_msgs.egg-info
+[3.141s] writing micro_ros_msgs.egg-info/PKG-INFO
+[3.141s] writing dependency_links to micro_ros_msgs.egg-info/dependency_links.txt
+[3.141s] writing top-level names to micro_ros_msgs.egg-info/top_level.txt
+[3.142s] writing manifest file 'micro_ros_msgs.egg-info/SOURCES.txt'
+[3.167s] [  3%] Built target micro_ros_msgs__rs
+[3.167s] [  3%] Built target micro_ros_msgs__rosidl_generator_type_description
+[3.173s] [  5%] [1m[34mGenerating C code for ROS interfaces[0m
+[3.180s] [  7%] [1m[34mGenerating C++ code for ROS interfaces[0m
+[3.186s] reading manifest file 'micro_ros_msgs.egg-info/SOURCES.txt'
+[3.186s] writing manifest file 'micro_ros_msgs.egg-info/SOURCES.txt'
+[3.223s] [  7%] Built target ament_cmake_python_build_micro_ros_msgs_egg
+[3.422s] [  7%] Built target micro_ros_msgs__cpp
+[3.457s] [ 16%] [32mBuilding C object CMakeFiles/micro_ros_msgs__rosidl_generator_c.dir/rosidl_generator_c/micro_ros_msgs/msg/detail/graph__description.c.o[0m
+[3.458s] [ 16%] [32mBuilding C object CMakeFiles/micro_ros_msgs__rosidl_generator_c.dir/rosidl_generator_c/micro_ros_msgs/msg/detail/node__description.c.o[0m
+[3.458s] [ 16%] [32mBuilding C object CMakeFiles/micro_ros_msgs__rosidl_generator_c.dir/rosidl_generator_c/micro_ros_msgs/msg/detail/graph__type_support.c.o[0m
+[3.458s] [ 16%] [32mBuilding C object CMakeFiles/micro_ros_msgs__rosidl_generator_c.dir/rosidl_generator_c/micro_ros_msgs/msg/detail/node__type_support.c.o[0m
+[3.458s] [ 16%] [32mBuilding C object CMakeFiles/micro_ros_msgs__rosidl_generator_c.dir/rosidl_generator_c/micro_ros_msgs/msg/detail/graph__functions.c.o[0m
+[3.458s] [ 20%] [32mBuilding C object CMakeFiles/micro_ros_msgs__rosidl_generator_c.dir/rosidl_generator_c/micro_ros_msgs/msg/detail/entity__description.c.o[0m
+[3.458s] [ 20%] [32mBuilding C object CMakeFiles/micro_ros_msgs__rosidl_generator_c.dir/rosidl_generator_c/micro_ros_msgs/msg/detail/node__functions.c.o[0m
+[3.458s] [ 21%] [32mBuilding C object CMakeFiles/micro_ros_msgs__rosidl_generator_c.dir/rosidl_generator_c/micro_ros_msgs/msg/detail/entity__functions.c.o[0m
+[3.458s] [ 23%] [32mBuilding C object CMakeFiles/micro_ros_msgs__rosidl_generator_c.dir/rosidl_generator_c/micro_ros_msgs/msg/detail/entity__type_support.c.o[0m
+[3.509s] [ 25%] [1m[32mLinking C shared library libmicro_ros_msgs__rosidl_generator_c.so[0m
+[3.541s] [ 25%] Built target micro_ros_msgs__rosidl_generator_c
+[3.546s] [ 29%] [1m[34mGenerating C type support dispatch for ROS interfaces[0m
+[3.546s] [ 29%] [1m[34mGenerating C++ type support dispatch for ROS interfaces[0m
+[3.546s] [ 32%] [1m[34mGenerating C introspection for ROS interfaces[0m
+[3.547s] [ 34%] [1m[34mGenerating C++ introspection for ROS interfaces[0m
+[3.547s] [ 34%] [1m[34mGenerating C++ type support for eProsima Fast-RTPS[0m
+[3.548s] [ 36%] [1m[34mGenerating C type support for eProsima Fast-RTPS[0m
+[3.768s] [ 38%] [32mBuilding CXX object CMakeFiles/micro_ros_msgs__rosidl_typesupport_c.dir/rosidl_typesupport_c/micro_ros_msgs/msg/graph__type_support.cpp.o[0m
+[3.768s] [ 40%] [32mBuilding CXX object CMakeFiles/micro_ros_msgs__rosidl_typesupport_c.dir/rosidl_typesupport_c/micro_ros_msgs/msg/node__type_support.cpp.o[0m
+[3.769s] [ 41%] [32mBuilding CXX object CMakeFiles/micro_ros_msgs__rosidl_typesupport_c.dir/rosidl_typesupport_c/micro_ros_msgs/msg/entity__type_support.cpp.o[0m
+[3.778s] [ 47%] [32mBuilding CXX object CMakeFiles/micro_ros_msgs__rosidl_typesupport_cpp.dir/rosidl_typesupport_cpp/micro_ros_msgs/msg/entity__type_support.cpp.o[0m
+[3.778s] [ 47%] [32mBuilding CXX object CMakeFiles/micro_ros_msgs__rosidl_typesupport_cpp.dir/rosidl_typesupport_cpp/micro_ros_msgs/msg/graph__type_support.cpp.o[0m
+[3.778s] [ 47%] [32mBuilding CXX object CMakeFiles/micro_ros_msgs__rosidl_typesupport_cpp.dir/rosidl_typesupport_cpp/micro_ros_msgs/msg/node__type_support.cpp.o[0m
+[3.825s] [ 49%] [1m[32mLinking CXX shared library libmicro_ros_msgs__rosidl_typesupport_c.so[0m
+[3.841s] [ 54%] [32mBuilding C object CMakeFiles/micro_ros_msgs__rosidl_typesupport_introspection_c.dir/rosidl_typesupport_introspection_c/micro_ros_msgs/msg/detail/entity__type_support.c.o[0m
+[3.842s] [ 54%] [32mBuilding C object CMakeFiles/micro_ros_msgs__rosidl_typesupport_introspection_c.dir/rosidl_typesupport_introspection_c/micro_ros_msgs/msg/detail/node__type_support.c.o[0m
+[3.842s] [ 54%] [32mBuilding C object CMakeFiles/micro_ros_msgs__rosidl_typesupport_introspection_c.dir/rosidl_typesupport_introspection_c/micro_ros_msgs/msg/detail/graph__type_support.c.o[0m
+[3.858s] [ 60%] [32mBuilding CXX object CMakeFiles/micro_ros_msgs__rosidl_typesupport_introspection_cpp.dir/rosidl_typesupport_introspection_cpp/micro_ros_msgs/msg/detail/node__type_support.cpp.o[0m
+[3.858s] [ 60%] [32mBuilding CXX object CMakeFiles/micro_ros_msgs__rosidl_typesupport_introspection_cpp.dir/rosidl_typesupport_introspection_cpp/micro_ros_msgs/msg/detail/entity__type_support.cpp.o[0m
+[3.858s] [ 60%] [32mBuilding CXX object CMakeFiles/micro_ros_msgs__rosidl_typesupport_introspection_cpp.dir/rosidl_typesupport_introspection_cpp/micro_ros_msgs/msg/detail/graph__type_support.cpp.o[0m
+[3.877s] [ 60%] Built target micro_ros_msgs__rosidl_typesupport_c
+[3.893s] [ 61%] [1m[32mLinking C shared library libmicro_ros_msgs__rosidl_typesupport_introspection_c.so[0m
+[3.893s] [ 63%] [32mBuilding CXX object CMakeFiles/micro_ros_msgs__rosidl_typesupport_fastrtps_cpp.dir/rosidl_typesupport_fastrtps_cpp/micro_ros_msgs/msg/detail/dds_fastrtps/node__type_support.cpp.o[0m
+[3.893s] [ 67%] [32mBuilding CXX object CMakeFiles/micro_ros_msgs__rosidl_typesupport_fastrtps_cpp.dir/rosidl_typesupport_fastrtps_cpp/micro_ros_msgs/msg/detail/dds_fastrtps/entity__type_support.cpp.o[0m
+[3.893s] [ 67%] [32mBuilding CXX object CMakeFiles/micro_ros_msgs__rosidl_typesupport_fastrtps_cpp.dir/rosidl_typesupport_fastrtps_cpp/micro_ros_msgs/msg/detail/dds_fastrtps/graph__type_support.cpp.o[0m
+[3.904s] [ 70%] [32mBuilding CXX object CMakeFiles/micro_ros_msgs__rosidl_typesupport_fastrtps_c.dir/rosidl_typesupport_fastrtps_c/micro_ros_msgs/msg/detail/graph__type_support_c.cpp.o[0m
+[3.905s] [ 70%] [32mBuilding CXX object CMakeFiles/micro_ros_msgs__rosidl_typesupport_fastrtps_c.dir/rosidl_typesupport_fastrtps_c/micro_ros_msgs/msg/detail/entity__type_support_c.cpp.o[0m
+[3.906s] [ 72%] [32mBuilding CXX object CMakeFiles/micro_ros_msgs__rosidl_typesupport_fastrtps_c.dir/rosidl_typesupport_fastrtps_c/micro_ros_msgs/msg/detail/node__type_support_c.cpp.o[0m
+[3.939s] [ 72%] Built target micro_ros_msgs__rosidl_typesupport_introspection_c
+[4.293s] [ 74%] [1m[32mLinking CXX shared library libmicro_ros_msgs__rosidl_typesupport_cpp.so[0m
+[4.382s] [ 74%] Built target micro_ros_msgs__rosidl_typesupport_cpp
+[4.540s] [ 76%] [1m[32mLinking CXX shared library libmicro_ros_msgs__rosidl_typesupport_introspection_cpp.so[0m
+[4.604s] [ 78%] [1m[32mLinking CXX shared library libmicro_ros_msgs__rosidl_typesupport_fastrtps_c.so[0m
+[4.665s] [ 78%] Built target micro_ros_msgs__rosidl_typesupport_introspection_cpp
+[4.690s] [ 80%] [1m[32mLinking CXX shared library libmicro_ros_msgs__rosidl_typesupport_fastrtps_cpp.so[0m
+[4.709s] [ 80%] Built target micro_ros_msgs__rosidl_typesupport_fastrtps_c
+[4.763s] [ 80%] Built target micro_ros_msgs__rosidl_typesupport_fastrtps_cpp
+[4.777s] [ 80%] Built target micro_ros_msgs
+[4.792s] [ 81%] [1m[34mGenerating Python code for ROS interfaces[0m
+[5.412s] [ 81%] Built target micro_ros_msgs__py
+[5.432s] [ 83%] [32mBuilding C object CMakeFiles/micro_ros_msgs__rosidl_generator_py.dir/rosidl_generator_py/micro_ros_msgs/msg/_node_s.c.o[0m
+[5.433s] [ 85%] [32mBuilding C object CMakeFiles/micro_ros_msgs__rosidl_generator_py.dir/rosidl_generator_py/micro_ros_msgs/msg/_graph_s.c.o[0m
+[5.436s] [ 87%] [32mBuilding C object CMakeFiles/micro_ros_msgs__rosidl_generator_py.dir/rosidl_generator_py/micro_ros_msgs/msg/_entity_s.c.o[0m
+[5.617s] [ 89%] [1m[32mLinking C shared library libmicro_ros_msgs__rosidl_generator_py.so[0m
+[5.657s] [ 89%] Built target micro_ros_msgs__rosidl_generator_py
+[5.673s] [ 94%] [32mBuilding C object CMakeFiles/micro_ros_msgs_s__rosidl_typesupport_introspection_c.dir/rosidl_generator_py/micro_ros_msgs/_micro_ros_msgs_s.ep.rosidl_typesupport_introspection_c.c.o[0m
+[5.673s] [ 94%] [32mBuilding C object CMakeFiles/micro_ros_msgs_s__rosidl_typesupport_c.dir/rosidl_generator_py/micro_ros_msgs/_micro_ros_msgs_s.ep.rosidl_typesupport_c.c.o[0m
+[5.673s] [ 94%] [32mBuilding C object CMakeFiles/micro_ros_msgs_s__rosidl_typesupport_fastrtps_c.dir/rosidl_generator_py/micro_ros_msgs/_micro_ros_msgs_s.ep.rosidl_typesupport_fastrtps_c.c.o[0m
+[5.775s] [ 96%] [1m[32mLinking C shared module rosidl_generator_py/micro_ros_msgs/micro_ros_msgs_s__rosidl_typesupport_introspection_c.so[0m
+[5.798s] [ 98%] [1m[32mLinking C shared module rosidl_generator_py/micro_ros_msgs/micro_ros_msgs_s__rosidl_typesupport_c.so[0m
+[5.799s] [ 98%] Built target micro_ros_msgs_s__rosidl_typesupport_introspection_c
+[5.804s] [100%] [1m[32mLinking C shared module rosidl_generator_py/micro_ros_msgs/micro_ros_msgs_s__rosidl_typesupport_fastrtps_c.so[0m
+[5.819s] [100%] Built target micro_ros_msgs_s__rosidl_typesupport_c
+[5.829s] [100%] Built target micro_ros_msgs_s__rosidl_typesupport_fastrtps_c
+[5.835s] Invoked command in '/home/eze/Desktop/Clases_ROS/micro_ros_ws/src/build/micro_ros_msgs' returned '0': CMAKE_PREFIX_PATH=/home/eze/Desktop/Clases_ROS/ros2_ws_clases/install/paquete_py:/opt/ros/jazzy:${CMAKE_PREFIX_PATH} DEBUGINFOD_URLS=https://debuginfod.ubuntu.com /usr/bin/cmake --build /home/eze/Desktop/Clases_ROS/micro_ros_ws/src/build/micro_ros_msgs -- -j16 -l16
+[5.837s] Invoking command in '/home/eze/Desktop/Clases_ROS/micro_ros_ws/src/build/micro_ros_msgs': CMAKE_PREFIX_PATH=/home/eze/Desktop/Clases_ROS/ros2_ws_clases/install/paquete_py:/opt/ros/jazzy:${CMAKE_PREFIX_PATH} DEBUGINFOD_URLS=https://debuginfod.ubuntu.com /usr/bin/cmake --install /home/eze/Desktop/Clases_ROS/micro_ros_ws/src/build/micro_ros_msgs
+[5.841s] -- Install configuration: ""
+[5.841s] -- Installing: /home/eze/Desktop/Clases_ROS/micro_ros_ws/src/install/micro_ros_msgs/share/ament_index/resource_index/rosidl_interfaces/micro_ros_msgs
+[5.841s] -- Installing: /home/eze/Desktop/Clases_ROS/micro_ros_ws/src/install/micro_ros_msgs/share/micro_ros_msgs/msg/Graph.json
+[5.841s] -- Installing: /home/eze/Desktop/Clases_ROS/micro_ros_ws/src/install/micro_ros_msgs/share/micro_ros_msgs/msg/Node.json
+[5.842s] -- Installing: /home/eze/Desktop/Clases_ROS/micro_ros_ws/src/install/micro_ros_msgs/share/micro_ros_msgs/msg/Entity.json
+[5.842s] -- Installing: /home/eze/Desktop/Clases_ROS/micro_ros_ws/src/install/micro_ros_msgs/include/micro_ros_msgs/micro_ros_msgs
+[5.842s] -- Installing: /home/eze/Desktop/Clases_ROS/micro_ros_ws/src/install/micro_ros_msgs/include/micro_ros_msgs/micro_ros_msgs/msg
+[5.842s] -- Installing: /home/eze/Desktop/Clases_ROS/micro_ros_ws/src/install/micro_ros_msgs/include/micro_ros_msgs/micro_ros_msgs/msg/rosidl_generator_c__visibility_control.h
+[5.842s] -- Installing: /home/eze/Desktop/Clases_ROS/micro_ros_ws/src/install/micro_ros_msgs/include/micro_ros_msgs/micro_ros_msgs/msg/entity.h
+[5.842s] -- Installing: /home/eze/Desktop/Clases_ROS/micro_ros_ws/src/install/micro_ros_msgs/include/micro_ros_msgs/micro_ros_msgs/msg/node.h
+[5.842s] -- Installing: /home/eze/Desktop/Clases_ROS/micro_ros_ws/src/install/micro_ros_msgs/include/micro_ros_msgs/micro_ros_msgs/msg/graph.h
+[5.842s] -- Installing: /home/eze/Desktop/Clases_ROS/micro_ros_ws/src/install/micro_ros_msgs/include/micro_ros_msgs/micro_ros_msgs/msg/detail
+[5.842s] -- Installing: /home/eze/Desktop/Clases_ROS/micro_ros_ws/src/install/micro_ros_msgs/include/micro_ros_msgs/micro_ros_msgs/msg/detail/graph__functions.h
+[5.842s] -- Installing: /home/eze/Desktop/Clases_ROS/micro_ros_ws/src/install/micro_ros_msgs/include/micro_ros_msgs/micro_ros_msgs/msg/detail/entity__type_support.c
+[5.842s] -- Installing: /home/eze/Desktop/Clases_ROS/micro_ros_ws/src/install/micro_ros_msgs/include/micro_ros_msgs/micro_ros_msgs/msg/detail/node__type_support.h
+[5.842s] -- Installing: /home/eze/Desktop/Clases_ROS/micro_ros_ws/src/install/micro_ros_msgs/include/micro_ros_msgs/micro_ros_msgs/msg/detail/graph__type_support.c
+[5.843s] -- Installing: /home/eze/Desktop/Clases_ROS/micro_ros_ws/src/install/micro_ros_msgs/include/micro_ros_msgs/micro_ros_msgs/msg/detail/graph__struct.h
+[5.843s] -- Installing: /home/eze/Desktop/Clases_ROS/micro_ros_ws/src/install/micro_ros_msgs/include/micro_ros_msgs/micro_ros_msgs/msg/detail/entity__functions.c
+[5.843s] -- Installing: /home/eze/Desktop/Clases_ROS/micro_ros_ws/src/install/micro_ros_msgs/include/micro_ros_msgs/micro_ros_msgs/msg/detail/entity__description.c
+[5.843s] -- Installing: /home/eze/Desktop/Clases_ROS/micro_ros_ws/src/install/micro_ros_msgs/include/micro_ros_msgs/micro_ros_msgs/msg/detail/node__description.c
+[5.843s] -- Installing: /home/eze/Desktop/Clases_ROS/micro_ros_ws/src/install/micro_ros_msgs/include/micro_ros_msgs/micro_ros_msgs/msg/detail/node__struct.h
+[5.843s] -- Installing: /home/eze/Desktop/Clases_ROS/micro_ros_ws/src/install/micro_ros_msgs/include/micro_ros_msgs/micro_ros_msgs/msg/detail/node__functions.h
+[5.844s] -- Installing: /home/eze/Desktop/Clases_ROS/micro_ros_ws/src/install/micro_ros_msgs/include/micro_ros_msgs/micro_ros_msgs/msg/detail/graph__functions.c
+[5.844s] -- Installing: /home/eze/Desktop/Clases_ROS/micro_ros_ws/src/install/micro_ros_msgs/include/micro_ros_msgs/micro_ros_msgs/msg/detail/graph__type_support.h
+[5.844s] -- Installing: /home/eze/Desktop/Clases_ROS/micro_ros_ws/src/install/micro_ros_msgs/include/micro_ros_msgs/micro_ros_msgs/msg/detail/graph__description.c
+[5.844s] -- Installing: /home/eze/Desktop/Clases_ROS/micro_ros_ws/src/install/micro_ros_msgs/include/micro_ros_msgs/micro_ros_msgs/msg/detail/entity__struct.h
+[5.844s] -- Installing: /home/eze/Desktop/Clases_ROS/micro_ros_ws/src/install/micro_ros_msgs/include/micro_ros_msgs/micro_ros_msgs/msg/detail/node__functions.c
+[5.844s] -- Installing: /home/eze/Desktop/Clases_ROS/micro_ros_ws/src/install/micro_ros_msgs/include/micro_ros_msgs/micro_ros_msgs/msg/detail/node__type_support.c
+[5.844s] -- Installing: /home/eze/Desktop/Clases_ROS/micro_ros_ws/src/install/micro_ros_msgs/include/micro_ros_msgs/micro_ros_msgs/msg/detail/entity__functions.h
+[5.844s] -- Installing: /home/eze/Desktop/Clases_ROS/micro_ros_ws/src/install/micro_ros_msgs/include/micro_ros_msgs/micro_ros_msgs/msg/detail/entity__type_support.h
+[5.844s] -- Installing: /home/eze/Desktop/Clases_ROS/micro_ros_ws/src/install/micro_ros_msgs/share/micro_ros_msgs/environment/library_path.sh
+[5.845s] -- Installing: /home/eze/Desktop/Clases_ROS/micro_ros_ws/src/install/micro_ros_msgs/share/micro_ros_msgs/environment/library_path.dsv
+[5.845s] -- Installing: /home/eze/Desktop/Clases_ROS/micro_ros_ws/src/install/micro_ros_msgs/lib/libmicro_ros_msgs__rosidl_generator_c.so
+[5.845s] -- Set non-toolchain portion of runtime path of "/home/eze/Desktop/Clases_ROS/micro_ros_ws/src/install/micro_ros_msgs/lib/libmicro_ros_msgs__rosidl_generator_c.so" to ""
+[5.845s] -- Up-to-date: /home/eze/Desktop/Clases_ROS/micro_ros_ws/src/install/micro_ros_msgs/include/micro_ros_msgs/micro_ros_msgs
+[5.846s] -- Up-to-date: /home/eze/Desktop/Clases_ROS/micro_ros_ws/src/install/micro_ros_msgs/include/micro_ros_msgs/micro_ros_msgs/msg
+[5.846s] -- Installing: /home/eze/Desktop/Clases_ROS/micro_ros_ws/src/install/micro_ros_msgs/include/micro_ros_msgs/micro_ros_msgs/msg/rosidl_typesupport_fastrtps_c__visibility_control.h
+[5.846s] -- Up-to-date: /home/eze/Desktop/Clases_ROS/micro_ros_ws/src/install/micro_ros_msgs/include/micro_ros_msgs/micro_ros_msgs/msg/detail
+[5.846s] -- Installing: /home/eze/Desktop/Clases_ROS/micro_ros_ws/src/install/micro_ros_msgs/include/micro_ros_msgs/micro_ros_msgs/msg/detail/graph__rosidl_typesupport_fastrtps_c.h
+[5.846s] -- Installing: /home/eze/Desktop/Clases_ROS/micro_ros_ws/src/install/micro_ros_msgs/include/micro_ros_msgs/micro_ros_msgs/msg/detail/node__rosidl_typesupport_fastrtps_c.h
+[5.846s] -- Installing: /home/eze/Desktop/Clases_ROS/micro_ros_ws/src/install/micro_ros_msgs/include/micro_ros_msgs/micro_ros_msgs/msg/detail/entity__rosidl_typesupport_fastrtps_c.h
+[5.846s] -- Installing: /home/eze/Desktop/Clases_ROS/micro_ros_ws/src/install/micro_ros_msgs/lib/libmicro_ros_msgs__rosidl_typesupport_fastrtps_c.so
+[5.846s] -- Set non-toolchain portion of runtime path of "/home/eze/Desktop/Clases_ROS/micro_ros_ws/src/install/micro_ros_msgs/lib/libmicro_ros_msgs__rosidl_typesupport_fastrtps_c.so" to ""
+[5.846s] -- Up-to-date: /home/eze/Desktop/Clases_ROS/micro_ros_ws/src/install/micro_ros_msgs/include/micro_ros_msgs/micro_ros_msgs
+[5.846s] -- Up-to-date: /home/eze/Desktop/Clases_ROS/micro_ros_ws/src/install/micro_ros_msgs/include/micro_ros_msgs/micro_ros_msgs/msg
+[5.846s] -- Installing: /home/eze/Desktop/Clases_ROS/micro_ros_ws/src/install/micro_ros_msgs/include/micro_ros_msgs/micro_ros_msgs/msg/rosidl_typesupport_introspection_c__visibility_control.h
+[5.846s] -- Up-to-date: /home/eze/Desktop/Clases_ROS/micro_ros_ws/src/install/micro_ros_msgs/include/micro_ros_msgs/micro_ros_msgs/msg/detail
+[5.846s] -- Installing: /home/eze/Desktop/Clases_ROS/micro_ros_ws/src/install/micro_ros_msgs/include/micro_ros_msgs/micro_ros_msgs/msg/detail/entity__type_support.c
+[5.846s] -- Installing: /home/eze/Desktop/Clases_ROS/micro_ros_ws/src/install/micro_ros_msgs/include/micro_ros_msgs/micro_ros_msgs/msg/detail/graph__type_support.c
+[5.846s] -- Installing: /home/eze/Desktop/Clases_ROS/micro_ros_ws/src/install/micro_ros_msgs/include/micro_ros_msgs/micro_ros_msgs/msg/detail/entity__rosidl_typesupport_introspection_c.h
+[5.846s] -- Installing: /home/eze/Desktop/Clases_ROS/micro_ros_ws/src/install/micro_ros_msgs/include/micro_ros_msgs/micro_ros_msgs/msg/detail/node__rosidl_typesupport_introspection_c.h
+[5.847s] -- Installing: /home/eze/Desktop/Clases_ROS/micro_ros_ws/src/install/micro_ros_msgs/include/micro_ros_msgs/micro_ros_msgs/msg/detail/node__type_support.c
+[5.847s] -- Installing: /home/eze/Desktop/Clases_ROS/micro_ros_ws/src/install/micro_ros_msgs/include/micro_ros_msgs/micro_ros_msgs/msg/detail/graph__rosidl_typesupport_introspection_c.h
+[5.847s] -- Installing: /home/eze/Desktop/Clases_ROS/micro_ros_ws/src/install/micro_ros_msgs/lib/libmicro_ros_msgs__rosidl_typesupport_introspection_c.so
+[5.847s] -- Set non-toolchain portion of runtime path of "/home/eze/Desktop/Clases_ROS/micro_ros_ws/src/install/micro_ros_msgs/lib/libmicro_ros_msgs__rosidl_typesupport_introspection_c.so" to ""
+[5.847s] -- Installing: /home/eze/Desktop/Clases_ROS/micro_ros_ws/src/install/micro_ros_msgs/lib/libmicro_ros_msgs__rosidl_typesupport_c.so
+[5.848s] -- Set non-toolchain portion of runtime path of "/home/eze/Desktop/Clases_ROS/micro_ros_ws/src/install/micro_ros_msgs/lib/libmicro_ros_msgs__rosidl_typesupport_c.so" to ""
+[5.848s] -- Up-to-date: /home/eze/Desktop/Clases_ROS/micro_ros_ws/src/install/micro_ros_msgs/include/micro_ros_msgs/micro_ros_msgs
+[5.848s] -- Up-to-date: /home/eze/Desktop/Clases_ROS/micro_ros_ws/src/install/micro_ros_msgs/include/micro_ros_msgs/micro_ros_msgs/msg
+[5.848s] -- Installing: /home/eze/Desktop/Clases_ROS/micro_ros_ws/src/install/micro_ros_msgs/include/micro_ros_msgs/micro_ros_msgs/msg/graph.hpp
+[5.848s] -- Installing: /home/eze/Desktop/Clases_ROS/micro_ros_ws/src/install/micro_ros_msgs/include/micro_ros_msgs/micro_ros_msgs/msg/rosidl_generator_cpp__visibility_control.hpp
+[5.848s] -- Installing: /home/eze/Desktop/Clases_ROS/micro_ros_ws/src/install/micro_ros_msgs/include/micro_ros_msgs/micro_ros_msgs/msg/node.hpp
+[5.848s] -- Installing: /home/eze/Desktop/Clases_ROS/micro_ros_ws/src/install/micro_ros_msgs/include/micro_ros_msgs/micro_ros_msgs/msg/entity.hpp
+[5.848s] -- Up-to-date: /home/eze/Desktop/Clases_ROS/micro_ros_ws/src/install/micro_ros_msgs/include/micro_ros_msgs/micro_ros_msgs/msg/detail
+[5.848s] -- Installing: /home/eze/Desktop/Clases_ROS/micro_ros_ws/src/install/micro_ros_msgs/include/micro_ros_msgs/micro_ros_msgs/msg/detail/entity__builder.hpp
+[5.848s] -- Installing: /home/eze/Desktop/Clases_ROS/micro_ros_ws/src/install/micro_ros_msgs/include/micro_ros_msgs/micro_ros_msgs/msg/detail/graph__traits.hpp
+[5.848s] -- Installing: /home/eze/Desktop/Clases_ROS/micro_ros_ws/src/install/micro_ros_msgs/include/micro_ros_msgs/micro_ros_msgs/msg/detail/node__type_support.hpp
+[5.848s] -- Installing: /home/eze/Desktop/Clases_ROS/micro_ros_ws/src/install/micro_ros_msgs/include/micro_ros_msgs/micro_ros_msgs/msg/detail/node__traits.hpp
+[5.849s] -- Installing: /home/eze/Desktop/Clases_ROS/micro_ros_ws/src/install/micro_ros_msgs/include/micro_ros_msgs/micro_ros_msgs/msg/detail/entity__struct.hpp
+[5.849s] -- Installing: /home/eze/Desktop/Clases_ROS/micro_ros_ws/src/install/micro_ros_msgs/include/micro_ros_msgs/micro_ros_msgs/msg/detail/node__builder.hpp
+[5.849s] -- Installing: /home/eze/Desktop/Clases_ROS/micro_ros_ws/src/install/micro_ros_msgs/include/micro_ros_msgs/micro_ros_msgs/msg/detail/entity__type_support.hpp
+[5.849s] -- Installing: /home/eze/Desktop/Clases_ROS/micro_ros_ws/src/install/micro_ros_msgs/include/micro_ros_msgs/micro_ros_msgs/msg/detail/graph__struct.hpp
+[5.849s] -- Installing: /home/eze/Desktop/Clases_ROS/micro_ros_ws/src/install/micro_ros_msgs/include/micro_ros_msgs/micro_ros_msgs/msg/detail/graph__type_support.hpp
+[5.849s] -- Installing: /home/eze/Desktop/Clases_ROS/micro_ros_ws/src/install/micro_ros_msgs/include/micro_ros_msgs/micro_ros_msgs/msg/detail/node__struct.hpp
+[5.849s] -- Installing: /home/eze/Desktop/Clases_ROS/micro_ros_ws/src/install/micro_ros_msgs/include/micro_ros_msgs/micro_ros_msgs/msg/detail/entity__traits.hpp
+[5.849s] -- Installing: /home/eze/Desktop/Clases_ROS/micro_ros_ws/src/install/micro_ros_msgs/include/micro_ros_msgs/micro_ros_msgs/msg/detail/graph__builder.hpp
+[5.850s] -- Up-to-date: /home/eze/Desktop/Clases_ROS/micro_ros_ws/src/install/micro_ros_msgs/include/micro_ros_msgs/micro_ros_msgs
+[5.850s] -- Up-to-date: /home/eze/Desktop/Clases_ROS/micro_ros_ws/src/install/micro_ros_msgs/include/micro_ros_msgs/micro_ros_msgs/msg
+[5.850s] -- Installing: /home/eze/Desktop/Clases_ROS/micro_ros_ws/src/install/micro_ros_msgs/include/micro_ros_msgs/micro_ros_msgs/msg/rosidl_typesupport_fastrtps_cpp__visibility_control.h
+[5.850s] -- Up-to-date: /home/eze/Desktop/Clases_ROS/micro_ros_ws/src/install/micro_ros_msgs/include/micro_ros_msgs/micro_ros_msgs/msg/detail
+[5.850s] -- Installing: /home/eze/Desktop/Clases_ROS/micro_ros_ws/src/install/micro_ros_msgs/include/micro_ros_msgs/micro_ros_msgs/msg/detail/dds_fastrtps
+[5.850s] -- Installing: /home/eze/Desktop/Clases_ROS/micro_ros_ws/src/install/micro_ros_msgs/include/micro_ros_msgs/micro_ros_msgs/msg/detail/node__rosidl_typesupport_fastrtps_cpp.hpp
+[5.850s] -- Installing: /home/eze/Desktop/Clases_ROS/micro_ros_ws/src/install/micro_ros_msgs/include/micro_ros_msgs/micro_ros_msgs/msg/detail/graph__rosidl_typesupport_fastrtps_cpp.hpp
+[5.850s] -- Installing: /home/eze/Desktop/Clases_ROS/micro_ros_ws/src/install/micro_ros_msgs/include/micro_ros_msgs/micro_ros_msgs/msg/detail/entity__rosidl_typesupport_fastrtps_cpp.hpp
+[5.851s] -- Installing: /home/eze/Desktop/Clases_ROS/micro_ros_ws/src/install/micro_ros_msgs/lib/libmicro_ros_msgs__rosidl_typesupport_fastrtps_cpp.so
+[5.851s] -- Set non-toolchain portion of runtime path of "/home/eze/Desktop/Clases_ROS/micro_ros_ws/src/install/micro_ros_msgs/lib/libmicro_ros_msgs__rosidl_typesupport_fastrtps_cpp.so" to ""
+[5.851s] -- Up-to-date: /home/eze/Desktop/Clases_ROS/micro_ros_ws/src/install/micro_ros_msgs/include/micro_ros_msgs/micro_ros_msgs
+[5.851s] -- Up-to-date: /home/eze/Desktop/Clases_ROS/micro_ros_ws/src/install/micro_ros_msgs/include/micro_ros_msgs/micro_ros_msgs/msg
+[5.851s] -- Up-to-date: /home/eze/Desktop/Clases_ROS/micro_ros_ws/src/install/micro_ros_msgs/include/micro_ros_msgs/micro_ros_msgs/msg/detail
+[5.851s] -- Installing: /home/eze/Desktop/Clases_ROS/micro_ros_ws/src/install/micro_ros_msgs/include/micro_ros_msgs/micro_ros_msgs/msg/detail/entity__type_support.cpp
+[5.851s] -- Installing: /home/eze/Desktop/Clases_ROS/micro_ros_ws/src/install/micro_ros_msgs/include/micro_ros_msgs/micro_ros_msgs/msg/detail/node__type_support.cpp
+[5.851s] -- Installing: /home/eze/Desktop/Clases_ROS/micro_ros_ws/src/install/micro_ros_msgs/include/micro_ros_msgs/micro_ros_msgs/msg/detail/graph__rosidl_typesupport_introspection_cpp.hpp
+[5.851s] -- Installing: /home/eze/Desktop/Clases_ROS/micro_ros_ws/src/install/micro_ros_msgs/include/micro_ros_msgs/micro_ros_msgs/msg/detail/graph__type_support.cpp
+[5.852s] -- Installing: /home/eze/Desktop/Clases_ROS/micro_ros_ws/src/install/micro_ros_msgs/include/micro_ros_msgs/micro_ros_msgs/msg/detail/node__rosidl_typesupport_introspection_cpp.hpp
+[5.852s] -- Installing: /home/eze/Desktop/Clases_ROS/micro_ros_ws/src/install/micro_ros_msgs/include/micro_ros_msgs/micro_ros_msgs/msg/detail/entity__rosidl_typesupport_introspection_cpp.hpp
+[5.852s] -- Installing: /home/eze/Desktop/Clases_ROS/micro_ros_ws/src/install/micro_ros_msgs/lib/libmicro_ros_msgs__rosidl_typesupport_introspection_cpp.so
+[5.852s] -- Set non-toolchain portion of runtime path of "/home/eze/Desktop/Clases_ROS/micro_ros_ws/src/install/micro_ros_msgs/lib/libmicro_ros_msgs__rosidl_typesupport_introspection_cpp.so" to ""
+[5.852s] -- Installing: /home/eze/Desktop/Clases_ROS/micro_ros_ws/src/install/micro_ros_msgs/lib/libmicro_ros_msgs__rosidl_typesupport_cpp.so
+[5.853s] -- Set non-toolchain portion of runtime path of "/home/eze/Desktop/Clases_ROS/micro_ros_ws/src/install/micro_ros_msgs/lib/libmicro_ros_msgs__rosidl_typesupport_cpp.so" to ""
+[5.853s] -- Installing: /home/eze/Desktop/Clases_ROS/micro_ros_ws/src/install/micro_ros_msgs/share/micro_ros_msgs/environment/pythonpath.sh
+[5.853s] -- Installing: /home/eze/Desktop/Clases_ROS/micro_ros_ws/src/install/micro_ros_msgs/share/micro_ros_msgs/environment/pythonpath.dsv
+[5.853s] -- Installing: /home/eze/Desktop/Clases_ROS/micro_ros_ws/src/install/micro_ros_msgs/lib/python3.12/site-packages/micro_ros_msgs-5.0.2-py3.12.egg-info
+[5.853s] -- Installing: /home/eze/Desktop/Clases_ROS/micro_ros_ws/src/install/micro_ros_msgs/lib/python3.12/site-packages/micro_ros_msgs-5.0.2-py3.12.egg-info/PKG-INFO
+[5.853s] -- Installing: /home/eze/Desktop/Clases_ROS/micro_ros_ws/src/install/micro_ros_msgs/lib/python3.12/site-packages/micro_ros_msgs-5.0.2-py3.12.egg-info/dependency_links.txt
+[5.853s] -- Installing: /home/eze/Desktop/Clases_ROS/micro_ros_ws/src/install/micro_ros_msgs/lib/python3.12/site-packages/micro_ros_msgs-5.0.2-py3.12.egg-info/SOURCES.txt
+[5.853s] -- Installing: /home/eze/Desktop/Clases_ROS/micro_ros_ws/src/install/micro_ros_msgs/lib/python3.12/site-packages/micro_ros_msgs-5.0.2-py3.12.egg-info/top_level.txt
+[5.853s] -- Installing: /home/eze/Desktop/Clases_ROS/micro_ros_ws/src/install/micro_ros_msgs/lib/python3.12/site-packages/micro_ros_msgs
+[5.853s] -- Installing: /home/eze/Desktop/Clases_ROS/micro_ros_ws/src/install/micro_ros_msgs/lib/python3.12/site-packages/micro_ros_msgs/micro_ros_msgs_s__rosidl_typesupport_fastrtps_c.so
+[5.854s] -- Installing: /home/eze/Desktop/Clases_ROS/micro_ros_ws/src/install/micro_ros_msgs/lib/python3.12/site-packages/micro_ros_msgs/_micro_ros_msgs_s.ep.rosidl_typesupport_introspection_c.c
+[5.854s] -- Installing: /home/eze/Desktop/Clases_ROS/micro_ros_ws/src/install/micro_ros_msgs/lib/python3.12/site-packages/micro_ros_msgs/__init__.py
+[5.854s] -- Installing: /home/eze/Desktop/Clases_ROS/micro_ros_ws/src/install/micro_ros_msgs/lib/python3.12/site-packages/micro_ros_msgs/micro_ros_msgs_s__rosidl_typesupport_c.so
+[5.854s] -- Installing: /home/eze/Desktop/Clases_ROS/micro_ros_ws/src/install/micro_ros_msgs/lib/python3.12/site-packages/micro_ros_msgs/msg
+[5.854s] -- Installing: /home/eze/Desktop/Clases_ROS/micro_ros_ws/src/install/micro_ros_msgs/lib/python3.12/site-packages/micro_ros_msgs/msg/_graph_s.c
+[5.854s] -- Installing: /home/eze/Desktop/Clases_ROS/micro_ros_ws/src/install/micro_ros_msgs/lib/python3.12/site-packages/micro_ros_msgs/msg/_entity.py
+[5.854s] -- Installing: /home/eze/Desktop/Clases_ROS/micro_ros_ws/src/install/micro_ros_msgs/lib/python3.12/site-packages/micro_ros_msgs/msg/_node_s.c
+[5.854s] -- Installing: /home/eze/Desktop/Clases_ROS/micro_ros_ws/src/install/micro_ros_msgs/lib/python3.12/site-packages/micro_ros_msgs/msg/__init__.py
+[5.854s] -- Installing: /home/eze/Desktop/Clases_ROS/micro_ros_ws/src/install/micro_ros_msgs/lib/python3.12/site-packages/micro_ros_msgs/msg/_graph.py
+[5.855s] -- Installing: /home/eze/Desktop/Clases_ROS/micro_ros_ws/src/install/micro_ros_msgs/lib/python3.12/site-packages/micro_ros_msgs/msg/_node.py
+[5.855s] -- Installing: /home/eze/Desktop/Clases_ROS/micro_ros_ws/src/install/micro_ros_msgs/lib/python3.12/site-packages/micro_ros_msgs/msg/_entity_s.c
+[5.855s] -- Installing: /home/eze/Desktop/Clases_ROS/micro_ros_ws/src/install/micro_ros_msgs/lib/python3.12/site-packages/micro_ros_msgs/micro_ros_msgs_s__rosidl_typesupport_introspection_c.so
+[5.855s] -- Installing: /home/eze/Desktop/Clases_ROS/micro_ros_ws/src/install/micro_ros_msgs/lib/python3.12/site-packages/micro_ros_msgs/_micro_ros_msgs_s.ep.rosidl_typesupport_c.c
+[5.855s] -- Installing: /home/eze/Desktop/Clases_ROS/micro_ros_ws/src/install/micro_ros_msgs/lib/python3.12/site-packages/micro_ros_msgs/_micro_ros_msgs_s.ep.rosidl_typesupport_fastrtps_c.c
+[5.887s] Listing '/home/eze/Desktop/Clases_ROS/micro_ros_ws/src/install/micro_ros_msgs/lib/python3.12/site-packages/micro_ros_msgs'...
+[5.887s] Compiling '/home/eze/Desktop/Clases_ROS/micro_ros_ws/src/install/micro_ros_msgs/lib/python3.12/site-packages/micro_ros_msgs/__init__.py'...
+[5.887s] Listing '/home/eze/Desktop/Clases_ROS/micro_ros_ws/src/install/micro_ros_msgs/lib/python3.12/site-packages/micro_ros_msgs/msg'...
+[5.887s] Compiling '/home/eze/Desktop/Clases_ROS/micro_ros_ws/src/install/micro_ros_msgs/lib/python3.12/site-packages/micro_ros_msgs/msg/__init__.py'...
+[5.887s] Compiling '/home/eze/Desktop/Clases_ROS/micro_ros_ws/src/install/micro_ros_msgs/lib/python3.12/site-packages/micro_ros_msgs/msg/_entity.py'...
+[5.887s] Compiling '/home/eze/Desktop/Clases_ROS/micro_ros_ws/src/install/micro_ros_msgs/lib/python3.12/site-packages/micro_ros_msgs/msg/_graph.py'...
+[5.887s] Compiling '/home/eze/Desktop/Clases_ROS/micro_ros_ws/src/install/micro_ros_msgs/lib/python3.12/site-packages/micro_ros_msgs/msg/_node.py'...
+[5.893s] -- Installing: /home/eze/Desktop/Clases_ROS/micro_ros_ws/src/install/micro_ros_msgs/lib/python3.12/site-packages/micro_ros_msgs/micro_ros_msgs_s__rosidl_typesupport_fastrtps_c.so
+[5.893s] -- Set non-toolchain portion of runtime path of "/home/eze/Desktop/Clases_ROS/micro_ros_ws/src/install/micro_ros_msgs/lib/python3.12/site-packages/micro_ros_msgs/micro_ros_msgs_s__rosidl_typesupport_fastrtps_c.so" to ""
+[5.893s] -- Installing: /home/eze/Desktop/Clases_ROS/micro_ros_ws/src/install/micro_ros_msgs/lib/python3.12/site-packages/micro_ros_msgs/micro_ros_msgs_s__rosidl_typesupport_introspection_c.so
+[5.893s] -- Set non-toolchain portion of runtime path of "/home/eze/Desktop/Clases_ROS/micro_ros_ws/src/install/micro_ros_msgs/lib/python3.12/site-packages/micro_ros_msgs/micro_ros_msgs_s__rosidl_typesupport_introspection_c.so" to ""
+[5.893s] -- Installing: /home/eze/Desktop/Clases_ROS/micro_ros_ws/src/install/micro_ros_msgs/lib/python3.12/site-packages/micro_ros_msgs/micro_ros_msgs_s__rosidl_typesupport_c.so
+[5.894s] -- Set non-toolchain portion of runtime path of "/home/eze/Desktop/Clases_ROS/micro_ros_ws/src/install/micro_ros_msgs/lib/python3.12/site-packages/micro_ros_msgs/micro_ros_msgs_s__rosidl_typesupport_c.so" to ""
+[5.894s] -- Installing: /home/eze/Desktop/Clases_ROS/micro_ros_ws/src/install/micro_ros_msgs/lib/libmicro_ros_msgs__rosidl_generator_py.so
+[5.894s] -- Set non-toolchain portion of runtime path of "/home/eze/Desktop/Clases_ROS/micro_ros_ws/src/install/micro_ros_msgs/lib/libmicro_ros_msgs__rosidl_generator_py.so" to ""
+[5.895s] -- Installing: /home/eze/Desktop/Clases_ROS/micro_ros_ws/src/install/micro_ros_msgs/share/ament_index/resource_index/rust_packages/micro_ros_msgs
+[5.895s] -- Installing: /home/eze/Desktop/Clases_ROS/micro_ros_ws/src/install/micro_ros_msgs/share/micro_ros_msgs/rust
+[5.895s] -- Installing: /home/eze/Desktop/Clases_ROS/micro_ros_ws/src/install/micro_ros_msgs/share/micro_ros_msgs/rust/src
+[5.895s] -- Installing: /home/eze/Desktop/Clases_ROS/micro_ros_ws/src/install/micro_ros_msgs/share/micro_ros_msgs/rust/src/lib.rs
+[5.895s] -- Installing: /home/eze/Desktop/Clases_ROS/micro_ros_ws/src/install/micro_ros_msgs/share/micro_ros_msgs/rust/src/msg
+[5.895s] -- Installing: /home/eze/Desktop/Clases_ROS/micro_ros_ws/src/install/micro_ros_msgs/share/micro_ros_msgs/rust/src/msg/rmw.rs
+[5.895s] -- Installing: /home/eze/Desktop/Clases_ROS/micro_ros_ws/src/install/micro_ros_msgs/share/micro_ros_msgs/rust/src/msg.rs
+[5.895s] -- Installing: /home/eze/Desktop/Clases_ROS/micro_ros_ws/src/install/micro_ros_msgs/share/micro_ros_msgs/rust/build.rs
+[5.895s] -- Installing: /home/eze/Desktop/Clases_ROS/micro_ros_ws/src/install/micro_ros_msgs/share/micro_ros_msgs/rust/Cargo.toml
+[5.895s] -- Installing: /home/eze/Desktop/Clases_ROS/micro_ros_ws/src/install/micro_ros_msgs/share/micro_ros_msgs/msg/Graph.idl
+[5.896s] -- Installing: /home/eze/Desktop/Clases_ROS/micro_ros_ws/src/install/micro_ros_msgs/share/micro_ros_msgs/msg/Node.idl
+[5.896s] -- Installing: /home/eze/Desktop/Clases_ROS/micro_ros_ws/src/install/micro_ros_msgs/share/micro_ros_msgs/msg/Entity.idl
+[5.896s] -- Installing: /home/eze/Desktop/Clases_ROS/micro_ros_ws/src/install/micro_ros_msgs/share/micro_ros_msgs/msg/Graph.msg
+[5.896s] -- Installing: /home/eze/Desktop/Clases_ROS/micro_ros_ws/src/install/micro_ros_msgs/share/micro_ros_msgs/msg/Node.msg
+[5.896s] -- Installing: /home/eze/Desktop/Clases_ROS/micro_ros_ws/src/install/micro_ros_msgs/share/micro_ros_msgs/msg/Entity.msg
+[5.896s] -- Installing: /home/eze/Desktop/Clases_ROS/micro_ros_ws/src/install/micro_ros_msgs/share/ament_index/resource_index/package_run_dependencies/micro_ros_msgs
+[5.897s] -- Installing: /home/eze/Desktop/Clases_ROS/micro_ros_ws/src/install/micro_ros_msgs/share/ament_index/resource_index/parent_prefix_path/micro_ros_msgs
+[5.897s] -- Installing: /home/eze/Desktop/Clases_ROS/micro_ros_ws/src/install/micro_ros_msgs/share/micro_ros_msgs/environment/ament_prefix_path.sh
+[5.897s] -- Installing: /home/eze/Desktop/Clases_ROS/micro_ros_ws/src/install/micro_ros_msgs/share/micro_ros_msgs/environment/ament_prefix_path.dsv
+[5.897s] -- Installing: /home/eze/Desktop/Clases_ROS/micro_ros_ws/src/install/micro_ros_msgs/share/micro_ros_msgs/environment/path.sh
+[5.898s] -- Installing: /home/eze/Desktop/Clases_ROS/micro_ros_ws/src/install/micro_ros_msgs/share/micro_ros_msgs/environment/path.dsv
+[5.898s] -- Installing: /home/eze/Desktop/Clases_ROS/micro_ros_ws/src/install/micro_ros_msgs/share/micro_ros_msgs/local_setup.bash
+[5.898s] -- Installing: /home/eze/Desktop/Clases_ROS/micro_ros_ws/src/install/micro_ros_msgs/share/micro_ros_msgs/local_setup.sh
+[5.898s] -- Installing: /home/eze/Desktop/Clases_ROS/micro_ros_ws/src/install/micro_ros_msgs/share/micro_ros_msgs/local_setup.zsh
+[5.899s] -- Installing: /home/eze/Desktop/Clases_ROS/micro_ros_ws/src/install/micro_ros_msgs/share/micro_ros_msgs/local_setup.dsv
+[5.899s] -- Installing: /home/eze/Desktop/Clases_ROS/micro_ros_ws/src/install/micro_ros_msgs/share/micro_ros_msgs/package.dsv
+[5.899s] -- Installing: /home/eze/Desktop/Clases_ROS/micro_ros_ws/src/install/micro_ros_msgs/share/ament_index/resource_index/packages/micro_ros_msgs
+[5.899s] -- Installing: /home/eze/Desktop/Clases_ROS/micro_ros_ws/src/install/micro_ros_msgs/share/micro_ros_msgs/cmake/export_micro_ros_msgs__rosidl_generator_cExport.cmake
+[5.899s] -- Installing: /home/eze/Desktop/Clases_ROS/micro_ros_ws/src/install/micro_ros_msgs/share/micro_ros_msgs/cmake/export_micro_ros_msgs__rosidl_generator_cExport-noconfig.cmake
+[5.899s] -- Installing: /home/eze/Desktop/Clases_ROS/micro_ros_ws/src/install/micro_ros_msgs/share/micro_ros_msgs/cmake/export_micro_ros_msgs__rosidl_typesupport_fastrtps_cExport.cmake
+[5.899s] -- Installing: /home/eze/Desktop/Clases_ROS/micro_ros_ws/src/install/micro_ros_msgs/share/micro_ros_msgs/cmake/export_micro_ros_msgs__rosidl_typesupport_fastrtps_cExport-noconfig.cmake
+[5.900s] -- Installing: /home/eze/Desktop/Clases_ROS/micro_ros_ws/src/install/micro_ros_msgs/share/micro_ros_msgs/cmake/micro_ros_msgs__rosidl_typesupport_introspection_cExport.cmake
+[5.900s] -- Installing: /home/eze/Desktop/Clases_ROS/micro_ros_ws/src/install/micro_ros_msgs/share/micro_ros_msgs/cmake/micro_ros_msgs__rosidl_typesupport_introspection_cExport-noconfig.cmake
+[5.900s] -- Installing: /home/eze/Desktop/Clases_ROS/micro_ros_ws/src/install/micro_ros_msgs/share/micro_ros_msgs/cmake/micro_ros_msgs__rosidl_typesupport_cExport.cmake
+[5.900s] -- Installing: /home/eze/Desktop/Clases_ROS/micro_ros_ws/src/install/micro_ros_msgs/share/micro_ros_msgs/cmake/micro_ros_msgs__rosidl_typesupport_cExport-noconfig.cmake
+[5.900s] -- Installing: /home/eze/Desktop/Clases_ROS/micro_ros_ws/src/install/micro_ros_msgs/share/micro_ros_msgs/cmake/export_micro_ros_msgs__rosidl_generator_cppExport.cmake
+[5.900s] -- Installing: /home/eze/Desktop/Clases_ROS/micro_ros_ws/src/install/micro_ros_msgs/share/micro_ros_msgs/cmake/export_micro_ros_msgs__rosidl_typesupport_fastrtps_cppExport.cmake
+[5.900s] -- Installing: /home/eze/Desktop/Clases_ROS/micro_ros_ws/src/install/micro_ros_msgs/share/micro_ros_msgs/cmake/export_micro_ros_msgs__rosidl_typesupport_fastrtps_cppExport-noconfig.cmake
+[5.900s] -- Installing: /home/eze/Desktop/Clases_ROS/micro_ros_ws/src/install/micro_ros_msgs/share/micro_ros_msgs/cmake/micro_ros_msgs__rosidl_typesupport_introspection_cppExport.cmake
+[5.900s] -- Installing: /home/eze/Desktop/Clases_ROS/micro_ros_ws/src/install/micro_ros_msgs/share/micro_ros_msgs/cmake/micro_ros_msgs__rosidl_typesupport_introspection_cppExport-noconfig.cmake
+[5.901s] -- Installing: /home/eze/Desktop/Clases_ROS/micro_ros_ws/src/install/micro_ros_msgs/share/micro_ros_msgs/cmake/micro_ros_msgs__rosidl_typesupport_cppExport.cmake
+[5.901s] -- Installing: /home/eze/Desktop/Clases_ROS/micro_ros_ws/src/install/micro_ros_msgs/share/micro_ros_msgs/cmake/micro_ros_msgs__rosidl_typesupport_cppExport-noconfig.cmake
+[5.901s] -- Installing: /home/eze/Desktop/Clases_ROS/micro_ros_ws/src/install/micro_ros_msgs/share/micro_ros_msgs/cmake/export_micro_ros_msgs__rosidl_generator_pyExport.cmake
+[5.901s] -- Installing: /home/eze/Desktop/Clases_ROS/micro_ros_ws/src/install/micro_ros_msgs/share/micro_ros_msgs/cmake/export_micro_ros_msgs__rosidl_generator_pyExport-noconfig.cmake
+[5.901s] -- Installing: /home/eze/Desktop/Clases_ROS/micro_ros_ws/src/install/micro_ros_msgs/share/micro_ros_msgs/cmake/rosidl_cmake-extras.cmake
+[5.901s] -- Installing: /home/eze/Desktop/Clases_ROS/micro_ros_ws/src/install/micro_ros_msgs/share/micro_ros_msgs/cmake/ament_cmake_export_include_directories-extras.cmake
+[5.901s] -- Installing: /home/eze/Desktop/Clases_ROS/micro_ros_ws/src/install/micro_ros_msgs/share/micro_ros_msgs/cmake/ament_cmake_export_libraries-extras.cmake
+[5.901s] -- Installing: /home/eze/Desktop/Clases_ROS/micro_ros_ws/src/install/micro_ros_msgs/share/micro_ros_msgs/cmake/ament_cmake_export_targets-extras.cmake
+[5.901s] -- Installing: /home/eze/Desktop/Clases_ROS/micro_ros_ws/src/install/micro_ros_msgs/share/micro_ros_msgs/cmake/rosidl_cmake_export_typesupport_targets-extras.cmake
+[5.902s] -- Installing: /home/eze/Desktop/Clases_ROS/micro_ros_ws/src/install/micro_ros_msgs/share/micro_ros_msgs/cmake/ament_cmake_export_dependencies-extras.cmake
+[5.902s] -- Installing: /home/eze/Desktop/Clases_ROS/micro_ros_ws/src/install/micro_ros_msgs/share/micro_ros_msgs/cmake/rosidl_cmake_export_typesupport_libraries-extras.cmake
+[5.902s] -- Installing: /home/eze/Desktop/Clases_ROS/micro_ros_ws/src/install/micro_ros_msgs/share/micro_ros_msgs/cmake/micro_ros_msgsConfig.cmake
+[5.902s] -- Installing: /home/eze/Desktop/Clases_ROS/micro_ros_ws/src/install/micro_ros_msgs/share/micro_ros_msgs/cmake/micro_ros_msgsConfig-version.cmake
+[5.902s] -- Installing: /home/eze/Desktop/Clases_ROS/micro_ros_ws/src/install/micro_ros_msgs/share/micro_ros_msgs/package.xml
+[5.904s] Invoked command in '/home/eze/Desktop/Clases_ROS/micro_ros_ws/src/build/micro_ros_msgs' returned '0': CMAKE_PREFIX_PATH=/home/eze/Desktop/Clases_ROS/ros2_ws_clases/install/paquete_py:/opt/ros/jazzy:${CMAKE_PREFIX_PATH} DEBUGINFOD_URLS=https://debuginfod.ubuntu.com /usr/bin/cmake --install /home/eze/Desktop/Clases_ROS/micro_ros_ws/src/build/micro_ros_msgs

@@ -1,0 +1,9 @@
+{
+  "package_name": "drive_base_msgs",
+  "non_idl_tuples": [
+    "/home/eze/Desktop/Clases_ROS/micro_ros_ws/src/uros/drive_base/drive_base_msgs:msg/CommandHeader.msg",
+    "/home/eze/Desktop/Clases_ROS/micro_ros_ws/src/uros/drive_base/drive_base_msgs:msg/BaseInfo.msg",
+    "/home/eze/Desktop/Clases_ROS/micro_ros_ws/src/uros/drive_base/drive_base_msgs:msg/CommandStatus.msg",
+    "/home/eze/Desktop/Clases_ROS/micro_ros_ws/src/uros/drive_base/drive_base_msgs:msg/TRVCommand.msg"
+  ]
+}

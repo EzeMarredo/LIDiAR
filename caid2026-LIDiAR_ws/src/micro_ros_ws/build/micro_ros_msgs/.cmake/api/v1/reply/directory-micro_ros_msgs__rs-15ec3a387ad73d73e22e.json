@@ -1,0 +1,19 @@
+{
+	"backtraceGraph" : 
+	{
+		"commands" : [],
+		"files" : [],
+		"nodes" : []
+	},
+	"codemodelVersion" : 
+	{
+		"major" : 2,
+		"minor" : 10
+	},
+	"installers" : [],
+	"paths" : 
+	{
+		"build" : "micro_ros_msgs__rs",
+		"source" : "/home/eze/Desktop/Clases_ROS/micro_ros_ws/build/micro_ros_msgs/micro_ros_msgs__rs"
+	}
+}

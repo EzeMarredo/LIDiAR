@@ -1,0 +1,19 @@
+{
+	"backtraceGraph" : 
+	{
+		"commands" : [],
+		"files" : [],
+		"nodes" : []
+	},
+	"codemodelVersion" : 
+	{
+		"major" : 2,
+		"minor" : 10
+	},
+	"installers" : [],
+	"paths" : 
+	{
+		"build" : "drive_base_msgs__rs",
+		"source" : "/home/eze/Desktop/Clases_ROS/micro_ros_ws/src/build/drive_base_msgs/drive_base_msgs__rs"
+	}
+}
