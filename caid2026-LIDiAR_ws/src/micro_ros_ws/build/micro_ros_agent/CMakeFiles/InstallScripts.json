@@ -1,7 +1,0 @@
-{
-	"InstallScripts" : 
-	[
-		"/home/eze/Desktop/Clases_ROS/micro_ros_ws/build/micro_ros_agent/cmake_install.cmake"
-	],
-	"Parallel" : false
-}

@@ -1,9 +1,0 @@
-{
-	"InstallScripts" : 
-	[
-		"/home/eze/Desktop/Clases_ROS/micro_ros_ws/build/drive_base_msgs/cmake_install.cmake",
-		"/home/eze/Desktop/Clases_ROS/micro_ros_ws/build/drive_base_msgs/drive_base_msgs__py/cmake_install.cmake",
-		"/home/eze/Desktop/Clases_ROS/micro_ros_ws/build/drive_base_msgs/drive_base_msgs__rs/cmake_install.cmake"
-	],
-	"Parallel" : false
-}
