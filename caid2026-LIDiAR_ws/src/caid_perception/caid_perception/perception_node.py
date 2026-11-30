@@ -124,7 +124,9 @@ class PerceptionNode(Node):
                     path, conf=float(self.declare_parameter('yolo.conf', 0.35).value),
                     iou=float(self.declare_parameter('yolo.iou', 0.5).value),
                     threads=int(self.declare_parameter('yolo.threads', 0).value))
-                self.get_logger().info(f'detector YOLO híbrido: {path} ({self.yolo.imgsz} px)')
+                where = getattr(self.yolo, 'where', '?')
+                self.get_logger().info(
+                    f'detector YOLO híbrido: {path} ({self.yolo.imgsz} px, {where})')
             except Exception as e:  # noqa: B902
                 self.get_logger().error(f'no se pudo cargar YOLO ({e}): sigo con HSV')
         else:

@@ -20,7 +20,7 @@ La salida son los MISMOS ArrowCandidate / CubeCandidate que usan los detectores
 HSV, así el tracker, la proyección y la publicación de perception_node no cambian.
 
 Backends:
-    *.onnx  onnxruntime  (recomendado: pip install onnxruntime, ~15 MB, sin PyTorch)
+    *.onnx  onnxruntime-gpu (recomendado, "onnxruntime-gpu[cuda,cudnn]"; sin GPU usa la CPU)
     *.pt    ultralytics  (necesita PyTorch)
 
 Sin ROS: se testea suelto (ver main() al final).
@@ -94,11 +94,21 @@ class YoloDetector:
         self.backend = 'onnx' if model_path.endswith('.onnx') else 'ultralytics'
         if self.backend == 'onnx':
             import onnxruntime as ort
+            if hasattr(ort, 'preload_dlls'):      # onnxruntime-gpu: carga CUDA/cuDNN de pip
+                try:
+                    ort.preload_dlls()
+                except Exception:  # noqa: B902
+                    pass
             so = ort.SessionOptions()
             if threads > 0:
                 so.intra_op_num_threads = threads
-            self.sess = ort.InferenceSession(model_path, so,
-                                             providers=ort.get_available_providers())
+            # GPU (CUDA) si está; si no, CPU. TensorRT no: aparece en la lista
+            # de onnxruntime-gpu pero no está instalado y falla al cargar.
+            avail = ort.get_available_providers()
+            providers = [p for p in ('CUDAExecutionProvider', 'CPUExecutionProvider')
+                         if p in avail]
+            self.sess = ort.InferenceSession(model_path, so, providers=providers)
+            self.where = self.sess.get_providers()[0]   # CUDAExecutionProvider = GPU
             inp = self.sess.get_inputs()[0]
             self.input_name = inp.name
             shp = inp.shape                       # [1, 3, H, W] (fijo en el export)
@@ -112,8 +122,19 @@ class YoloDetector:
                     pass
         else:
             from ultralytics import YOLO
+            import torch
+            if threads > 0:
+                torch.set_num_threads(threads)
             self.model = YOLO(model_path)
-            self.imgsz = imgsz or 640
+            # tamaño con el que se entrenó (guardado en el .pt); si no, 640
+            self.imgsz = imgsz or int(self.model.overrides.get('imgsz', 640) or 640)
+            self.device = 0 if torch.cuda.is_available() else 'cpu'
+            self.half = self.device == 0          # FP16 en la GPU: el doble de rápido
+            self.where = 'cuda' if self.half else 'cpu'
+            # primera inferencia en vacío: la de verdad no tarda segundos
+            self.model.predict(np.zeros((self.imgsz, self.imgsz, 3), np.uint8),
+                               imgsz=self.imgsz, device=self.device, half=self.half,
+                               verbose=False)
             self.names = [self.model.names[i] for i in sorted(self.model.names)]
         unknown = [n for n in self.names if n not in CLASS_MAP]
         if unknown:
@@ -166,7 +187,7 @@ class YoloDetector:
     # ---------------------------------------------------------------- ultralytics
     def _detect_ultralytics(self, bgr):
         res = self.model.predict(bgr, imgsz=self.imgsz, conf=self.conf, iou=self.iou,
-                                 verbose=False)[0]
+                                 device=self.device, half=self.half, verbose=False)[0]
         if res.boxes is None or len(res.boxes) == 0:
             return []
         b = res.boxes.xyxy.cpu().numpy()

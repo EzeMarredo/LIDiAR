@@ -200,6 +200,9 @@ class NavigationNode(Node):
         # mano), sin depender del mapa. map: exploración por mapa de celdas (anterior).
         self.reactive = str(self._p('decision.strategy', 'map')) == 'reactive'
         self.hand = str(self._p('decision.hand', 'right'))            # right | left
+        # sin flecha: true = sigue derecho mientras pueda y dobla (hacia 'hand') solo
+        # con pared adelante; false = regla de la mano (dobla en cada abertura de ese lado)
+        self.straight_first = bool(self._p('decision.straight_first', False))
         self.preference = [REL[s] for s in
                            self._p('decision.preference', ['straight', 'right', 'left'])]
 
@@ -207,6 +210,11 @@ class NavigationNode(Node):
         # flechas con posición más lejos que esto no se ubican en el mapa: la
         # distancia por tamaño del recuadro es muy imprecisa y caían en cualquier celda
         self.arrow_max_dist = float(self._p('arrows.max_dist', 1.5))
+        # frente a la pared, con una flecha vista pero sin sentido resuelto todavía:
+        # espera hasta esto (s) antes de decidir por la regla de la mano
+        self.arrow_wait = float(self._p('arrows.wait', 1.5))
+        # |y| máximo (m) de una flecha para considerarla adelante (en la pared del fondo)
+        self.arrow_ahead_y = float(self._p('arrows.ahead_y', 0.35))
         self.arrow_min_conf = float(self._p('arrows.min_confidence', 0.6))
         self.arrow_min_votes = int(self._p('arrows.min_votes', 2))
         self.arrow_turn_guard = float(self._p('arrows.turn_guard', 0.15))   # s tras un giro
@@ -244,6 +252,10 @@ class NavigationNode(Node):
         self.react_arrows = {}                          # color -> (t, rumbo absoluto)
         self._last_opened = []
         self._inside_start = False
+        self._avoid_next = set()                        # rel a evitar en la próxima decisión
+        self._unknown_arrow_t = -1e9                    # última flecha sin sentido resuelto
+        self._us_hist = deque(maxlen=5)                 # últimas lecturas (para decidir)
+        self._turn_prog_t = 0.0                         # último avance real del giro (IMU)
         self._nudge = False                             # retroceso para destrabarse
         self._nudge_try = 0                             # 0: para atrás, 1: para adelante
         self._pause_detail = ''
@@ -431,6 +443,7 @@ class NavigationNode(Node):
             return
         self.front, self.left, self.right = [d if d >= 0.0 else None for d in msg.data[:3]]
         self._us_t = self._now()
+        self._us_hist.append((self.front, self.left, self.right))
         self._learn_side_target()
         self._update_centering()
         if self.odom_mode == 'fused':
@@ -598,6 +611,10 @@ class NavigationNode(Node):
         for a in msg.arrows:
             rel = ARROW_REL.get(a.direction)
             color = a.color.strip().lower()
+            if color and rel is None and a.confidence >= self.arrow_min_conf:
+                if not self.target or color == self.target:
+                    self._unknown_arrow_t = self._now()   # se ve, falta el sentido
+                continue
             if rel is None or not color or a.confidence < self.arrow_min_conf:
                 continue
             abs_dir = (self.heading + rel) % 4
@@ -605,7 +622,8 @@ class NavigationNode(Node):
                 # se guarda la última vista de cada color: vale para el próximo cruce
                 if (not a.position_valid
                         or math.hypot(a.position.x, a.position.y) <= self.arrow_max_dist):
-                    self.react_arrows[color] = (self._now(), abs_dir)
+                    y = a.position.y if a.position_valid else None
+                    self.react_arrows[color] = (self._now(), abs_dir, y)
                 continue
             if a.position_valid and math.hypot(a.position.x, a.position.y) > self.arrow_max_dist:
                 continue                    # muy lejos para ubicarla (la misión sí la usa)
@@ -802,6 +820,7 @@ class NavigationNode(Node):
         lost = us_lost or imu_lost
         if lost:
             self._phase_t0 += dt        # en pausa no corre el timeout del giro
+            self._turn_prog_t += dt
             if not self._link_paused:
                 self._link_paused = True
                 self._pause_detail = self.detail
@@ -832,6 +851,11 @@ class NavigationNode(Node):
         if self._prog_t is None or d == 0:
             moved = True
         elif f_ok and self._prog_front is not None:
+            if d > 0 and f > self._prog_front + 0.05:
+                # el frontal subió de golpe (ahora ve otra pared, o un eco suelto): la
+                # referencia vieja ya no sirve. En la pista avanzaba de 78 a 53 cm y lo
+                # daba por trabado porque comparaba contra 50 cm de antes.
+                self._prog_front = f
             # adelante el frontal tiene que bajar; para atrás, subir
             moved = d * (self._prog_front - f) > self.stall_dist
         elif f_ok:
@@ -861,6 +885,8 @@ class NavigationNode(Node):
         self.blocked.add(e)
         self.detail = f'trabado ({why}): retrocedo y busco otro camino'
         self.get_logger().warn(f'celda {self.cell_xy}: {self.detail}')
+        if self.reactive:
+            self._avoid_next = {0}
         return self._start_nudge()
 
     def _start_nudge(self):
@@ -972,6 +998,7 @@ class NavigationNode(Node):
         delta = math.pi if rel == 2 else -rel * math.pi / 2.0   # izquierda = yaw positivo
         if self.yaw_target is not None:
             self._turn_goal = self.yaw_target + delta
+        self._turn_prog_t = self._now()
         self._turn_by_imu = (self.turn_mode == 'imu' and self._imu_ok()
                              and self.yaw_target is not None)
         if self.turn_mode == 'imu' and not self._turn_by_imu and not self._imu_warned:
@@ -1006,8 +1033,20 @@ class NavigationNode(Node):
             done = self._turn_progress >= self._turn_total()
 
         timed_out = False
-        if not done and self._now() - self._phase_t0 > 3.0 * self.time_90 * n:
-            self.get_logger().warn('Giro terminado por timeout')
+        now = self._now()
+        if self._turn_by_imu:
+            # Con IMU, trabado = no gira (sin avance stall.time s), no "tardó mucho": en
+            # la pista giraba a ~23°/s y la media vuelta se cortaba por tiempo, se daba
+            # por trabada y terminaba cerrando todas las direcciones.
+            if abs(self.yaw_rate) >= 0.15:
+                self._turn_prog_t = now
+            stuck = now - self._turn_prog_t > self.stall_time
+            too_long = now - self._phase_t0 > 8.0 * self.time_90 * n
+        else:
+            stuck, too_long = False, now - self._phase_t0 > 3.0 * self.time_90 * n
+        if not done and (stuck or too_long):
+            self.get_logger().warn('Giro trabado: no gira' if stuck
+                                   else 'Giro terminado por timeout')
             done = timed_out = True
 
         if done and timed_out and self._turn_by_imu and self.yaw_target is not None:
@@ -1015,6 +1054,8 @@ class NavigationNode(Node):
             # rotado. Se toma el rumbo real, redondeado a 90°, se retrocede un poco y
             # se vuelve a decidir desde ahí.
             wanted = (self.heading + self._turn_rel) % 4
+            if self.reactive:
+                self._avoid_next = {self._turn_rel}
             k = int(round((self._yaw_now() - self.yaw_target) / (math.pi / 2.0)))
             k = max(-2, min(2, k))
             rel = {0: 0, 1: -1, -1: 1, 2: 2, -2: 2}[k]
@@ -1136,14 +1177,21 @@ class NavigationNode(Node):
         return Twist()
 
     # ---------- decisión ----------
+    def _us_median(self, i):
+        vals = sorted(h[i] for h in self._us_hist if h[i] is not None)
+        return vals[len(vals) // 2] if vals else None
+
     def _sense_cell(self):
         """Registra los pasos abiertos que ven los sensores. Devuelve los rel abiertos."""
+        # mediana de las últimas lecturas: un eco suelto (un lateral que da "LIBRE" o
+        # 2 m con pared al lado) inventaba una abertura y lo hacía doblar
+        front, left, right = (self._us_median(i) for i in range(3))
         opened = []
-        if self.front is not None and self.front > self.front_wall:
+        if front is not None and front > self.front_wall:
             opened.append(0)
-        if self.right is not None and self.right > self.side_wall:
+        if right is not None and right > self.side_wall:
             opened.append(1)
-        if self.left is not None and self.left > self.side_wall:
+        if left is not None and left > self.side_wall:
             opened.append(-1)
 
         at_start = self.cell_xy == START
@@ -1153,14 +1201,17 @@ class NavigationNode(Node):
         # no existe y se miran los costados, salvo los que dan a espacio abierto
         # (más de outside_dist: eso sí es afuera). Antes cerraba la entrada, se quedaba
         # sin salidas, se reubicaba y se iba del laberinto por un costado.
+        # (con margen sobre front_stop: si todavía puede avanzar, primero avanza hasta
+        # la pared y recién ahí decide; con front_wall, 44 cm al arrancar ya lo hacía
+        # doblar sin avanzar)
         inside_start = (at_start and self.heading == 0 and self.front is not None
-                        and self.front <= self.front_wall)
+                        and self.front <= self.front_stop + 0.10)
         if inside_start:
             self.edges.discard(edge(START, FIRST_CELL))
             # atrás no hay sensor: arrancó adentro de una celda y el camino puede
             # seguir por detrás (si es afuera, _looks_outside lo hace volver)
             behind = edge(START, step(START, 2))
-            if behind not in self.blocked:
+            if behind not in self.blocked and not self.reactive:   # reactivo: atrás = afuera
                 self.edges.add(behind)
         self._inside_start = inside_start
         self._last_opened = []
@@ -1172,10 +1223,12 @@ class NavigationNode(Node):
                 d = self.right if rel == 1 else self.left
                 if d is None or d > self.outside_dist:
                     continue                # da al espacio abierto de afuera
+            # reactivo: decide con lo que ven ahora los sensores; los cierres por
+            # trabarse son del mapa (con la celda mal estimada, cerraban todo)
+            self._last_opened.append(rel)
             if edge(self.cell_xy, n) in self.blocked:
                 continue                    # ahí se trabó: el eco "abierto" era falso
             self.edges.add(edge(self.cell_xy, n))
-            self._last_opened.append(rel)
 
         # flechas sin posición: se asignan a la próxima bifurcación o pared de frente
         # (en START no: afuera "todo se ve abierto" y la flecha vista desde la zona de
@@ -1306,6 +1359,16 @@ class NavigationNode(Node):
             self._start(Phase.SETTLE)
             return
         self._waiting_us = False
+        if (self.reactive and self.mode == NavCommand.EXPLORE
+                and self.front is not None and self.front <= self.front_wall
+                and self._now() - self._unknown_arrow_t <= 1.0
+                and self._now() - self._phase_t0 < self.settle_time + self.arrow_wait):
+            # frente a la pared se ve una flecha pero su sentido todavía no se
+            # confirmó (en la pista se confirmaba medio segundo después de decidir)
+            if self.detail != 'espero el sentido de la flecha':
+                self.detail = 'espero el sentido de la flecha'
+                self.get_logger().info(self.detail)
+            return
         if (self.mode in (NavCommand.EXPLORE, NavCommand.RETURN, NavCommand.GOTO)
                 and self.cell_xy != START and self._looks_outside()):
             self._leave_outside()
@@ -1321,7 +1384,12 @@ class NavigationNode(Node):
         eso pide un cruce con pasillos largos hacia los dos lados (en el 8x8 de
         prueba, con "2 de 3" incluyendo el frontal, había falsos positivos).
         """
-        return all(d is not None and d > self.outside_dist for d in (self.left, self.right))
+        # con la mediana de las últimas lecturas: en la pista un lateral dio LIBRE y el
+        # otro 2 m adentro del laberinto (eco perdido) y daba media vuelta creyendo que
+        # había salido. (Exigir 1 s seguido no servía: afuera, un lateral que a veces
+        # toca la pared exterior reiniciaba la cuenta y no se daba cuenta de que salió.)
+        left, right = self._us_median(1), self._us_median(2)
+        return all(d is not None and d > self.outside_dist for d in (left, right))
 
     def _leave_outside(self):
         """Salió del laberinto: esta celda queda marcada como afuera y vuelve por donde vino."""
@@ -1363,7 +1431,8 @@ class NavigationNode(Node):
         mano de más, que no lo traba.)
         """
         self.status = NavStatus.EXPLORING
-        opened = list(self._last_opened)
+        opened = [r for r in self._last_opened if r not in self._avoid_next]
+        self._avoid_next = set()
         junction = len(opened) >= 2 or 0 not in opened
         now = self._now()
 
@@ -1375,19 +1444,34 @@ class NavigationNode(Node):
                 self.detail = f'hacia el cubo {self.target}'
                 return side
 
-        a = self.react_arrows.get(self.target)
-        if a is not None and now - a[0] > self.arrow_timeout:
-            self.react_arrows.pop(self.target, None)
-            a = None
-        if a is not None and junction:
+        for c in [c for c, v in self.react_arrows.items() if now - v[0] > self.arrow_timeout]:
+            self.react_arrows.pop(c)
+        # Sin color fijado todavía (la misión lo fija con la primera flecha): se sigue
+        # la última flecha vista de cualquier color, la misma que va a elegir la misión.
+        # Antes se ignoraban todas y en el primer cruce doblaba por la regla de la mano.
+        color = self.target
+        if not color and self.react_arrows:
+            color = max(self.react_arrows, key=lambda c: self.react_arrows[c][0])
+        a = self.react_arrows.get(color) if color else None
+        wall_ahead = 0 not in opened
+        if a is not None and not wall_ahead:
+            # La flecha está en la pared del fondo (se pone en la pared que el robot
+            # tiene enfrente al llegar al cruce): seguir derecho hasta esa pared aunque
+            # pase por aberturas laterales; recién ahí doblar. Antes doblaba en el
+            # primer cruce después de verla.
+            ahead = a[2] is None or abs(a[2]) <= self.arrow_ahead_y
+            if ahead:
+                self.detail = f'sigo hasta la pared de la flecha {color}'
+                return 0
+        if a is not None and wall_ahead:
             rel = {0: 0, 1: 1, 2: 2, 3: -1}[(a[1] - self.heading) % 4]
             if rel in opened or rel == 2:
-                self.react_arrows.pop(self.target, None)
+                self.react_arrows.pop(color, None)
                 self.loop_seen.clear()
-                self.detail = f'flecha {self.target}'
+                self.detail = f'flecha {color}'
                 return rel
-            self.get_logger().warn(f'la flecha {self.target} apunta a una pared: la ignoro')
-            self.react_arrows.pop(self.target, None)
+            self.get_logger().warn(f'la flecha {color} apunta a una pared: la ignoro')
+            self.react_arrows.pop(color, None)
 
         key = (self.cell_xy, self.heading)
         if junction and key in self.loop_seen:
@@ -1402,10 +1486,18 @@ class NavigationNode(Node):
         return self._hand_choice(opened)
 
     def _hand_choice(self, opened):
-        order = [1, 0, -1] if self.hand_now == 'right' else [-1, 0, 1]
+        if self.straight_first:
+            order = [0, 1, -1] if self.hand_now == 'right' else [0, -1, 1]
+        else:
+            order = [1, 0, -1] if self.hand_now == 'right' else [-1, 0, 1]
         rel = next((r for r in order if r in opened), 2)
         mano = 'derecha' if self.hand_now == 'right' else 'izquierda'
-        self.detail = f'mano {mano}' if rel != 2 else 'sin salida: media vuelta'
+        if rel == 2:
+            self.detail = 'sin salida: media vuelta'
+        elif rel == 0 and self.straight_first:
+            self.detail = 'sigo derecho'
+        else:
+            self.detail = f'mano {mano}'
         return rel
 
     def _execute(self, rel, opened):

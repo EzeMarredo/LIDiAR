@@ -12,9 +12,9 @@ setup(
         ('share/ament_index/resource_index/packages',
             ['resource/' + package_name]),
         ('share/' + package_name, ['package.xml']),
-        # modelo YOLO (best.onnx): perception_node lo busca en
-        # package://caid_perception/models/best.onnx
-        ('share/' + package_name + '/models', glob('models/*.onnx')),
+        # modelo YOLO (best.onnx o best.pt): perception_node lo busca en
+        # package://caid_perception/models/best.pt
+        ('share/' + package_name + '/models', glob('models/*.onnx') + glob('models/*.pt')),
     ],
     install_requires=['setuptools'],
     zip_safe=True,

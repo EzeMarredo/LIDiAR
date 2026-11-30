@@ -81,7 +81,7 @@ perception_node:
     deposit.min_area_px: 4000
     detector: yolo                    # yolo (YOLO + geometría) | hsv (solo color)
     max_image_age: 0.3                # s: imágenes más viejas se saltean (evita el lag)
-    yolo.model: package://caid_perception/models/best.onnx
+    yolo.model: package://caid_perception/models/best.onnx   # onnxruntime-gpu (CUDA)
     yolo.conf: 0.35
     yolo.iou: 0.5
     yolo.threads: 0                   # 0 = todos los núcleos
@@ -149,6 +149,7 @@ mission_node:
     # la primera flecha fija el color; cambia solo si otro color le saca switch_margin
     # flechas de ventaja (avistajes separados por más de arrow_gap s). 0 = nunca cambia.
     switch_margin: 2
+    arrow_max_dist: 1.5              # m: flechas más lejos no fijan color (igual que navegación)
     arrow_gap: 3.0
     time_limit: 0.0                  # s; cargar el de la ronda (0 = sin límite)
     # Canastos en la zona de inicio: punto [x, y, z] (m, con decimales) en
@@ -175,7 +176,9 @@ navigation_node:
       # Con ~60 cm de pasillo y ~20 cm entre los ultrasónicos laterales, el robot
       # centrado lee ~20 cm a cada pared; si la pared no está, lee la de la celda
       # siguiente (>= 80 cm). Umbrales a mitad de camino. Verificar en la pista.
-      side_wall_max: 0.40            # lateral menor a esto = hay pared
+      # lateral menor a esto = hay pared; mayor = abertura para doblar. 0.60 (era 0.40):
+      # con 0.40 veía la abertura antes de llegar al centro del cruce y doblaba antes
+      side_wall_max: 0.60
       front_wall_max: 0.45           # frontal menor a esto en el centro de celda = hay pared
       front_stop: 0.20               # lo que lee el frontal con el robot centrado frente a una pared: MEDIR
       side_target: 0.20              # lectura lateral con el robot centrado (se reajusta sola con dos paredes)
@@ -199,7 +202,10 @@ navigation_node:
       motor_max_speed: 0.29
       side_edge_margin: 0.02         # al abrirse una pared lateral el robot está a cell/2 + esto del centro anterior
     robot: {wheel_diameter: 0.065, encoder_ppr: 20}
-    speed: {linear: 0.15, turn: 1.2, backup: 0.08}
+    # turn 4.0: con el firmware (80 % mínimo para girar, 0.29 m/s al 100 %) da ~100 % de
+    # potencia, como el panel de teleop al máximo. Con 1.2 (~85 %) en la pista se trababa
+    # el 39 % del tiempo (51 % hacia la derecha) y giraba a 25°/s (grabación del 30/11).
+    speed: {linear: 0.15, turn: 4.0, backup: 0.08}
     centering:
       k_heading: 4.0                 # con IMU: rad/s por rad de error de rumbo
       k_lateral: 6.0                 # con IMU: rad de corrección por m de desvío
@@ -214,15 +220,17 @@ navigation_node:
       mode: imu                      # imu | time | ticks (si no llega /imu, gira por tiempo)
       tolerance_deg: 2.0
       kp: 3.0                        # rad/s por rad que falta girar
-      min_speed: 0.6                 # por debajo los motores no vencen el rozamiento
-      stop_lead: 0.08                # s que sigue girando después de mandar 0 (inercia)
+      min_speed: 3.0                 # ~95 %: al final del giro tampoco baja de lo que lo hace girar
+      stop_lead: 0.12                # s que sigue girando después de mandar 0 (más rápido, más inercia)
       ticks_90: 6
       time_90: 1.3
-    imu: {timeout: 0.3, latency: 0.04}
+    # timeout 0.8 (era 0.3): por WiFi los datos llegan en ráfagas con huecos de ~0.45 s
+    # (grabación del 30/11): con 0.3 frenaba y giraba "por tiempo" cada segundo
+    imu: {timeout: 0.8, latency: 0.04}
     # settle_time >= 0.5: el firmware reestima el sesgo del giróscopo con el robot quieto
     # Sin datos de la ESP32 (WiFi cortado) más de link.timeout s: frena y espera.
     # Si solo falta el IMU más de imu_wait s, sigue sin él (giro por tiempo).
-    link: {timeout: 0.5, imu_wait: 5.0}
+    link: {timeout: 0.8, imu_wait: 5.0}
     # Trabado: manda avanzar y no avanza (chocó en ángulo y el frontal no ve la pared).
     # Se mide con el frontal (si ve pared a menos de odom.front_max) o con los encoders.
     # Al trabarse: marca ese paso como cerrado, retrocede 'backup' m y decide otro camino.
@@ -239,7 +247,9 @@ navigation_node:
     # el mismo cruce con el mismo rumbo sin flechas (isla), cambia de mano. No depende
     # del mapa de celdas para explorar (map: el modo anterior, por mapa).
     # Volver al inicio (RETURN) sigue usando el mapa.
-    decision: {strategy: reactive, hand: right,
+    # straight_first: sin flecha sigue derecho mientras pueda; con pared adelante dobla
+    # hacia 'hand' (con la regla de la mano pura doblaba en cada abertura a la derecha).
+    decision: {strategy: reactive, hand: right, straight_first: true,
                settle_time: 0.6, preference: [straight, right, left], pass_through: true,
                explore_passes: 2}
     # Flechas: cada detección con posición vota un rumbo para su celda; se usa el
@@ -250,7 +260,7 @@ navigation_node:
     # max_dist: flechas más lejos que esto (m) no se ubican en el mapa: medidas por el
     # tamaño del recuadro caían en cualquier celda (la misión igual toma su color).
     arrows: {timeout: 12.0, min_confidence: 0.1, min_votes: 2, turn_guard: 0.15,
-             max_dist: 1.5}
+             max_dist: 1.5, wait: 1.5, ahead_y: 0.35}
     approach:
       grasp_distance: 0.15           # x del cubo en base_link para que el brazo llegue
       tolerance: 0.03                # 1 cm era imposible con >= 60 % de potencia mínima

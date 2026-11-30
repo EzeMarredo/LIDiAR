@@ -53,6 +53,10 @@ class MissionNode(Node):
             setattr(p, name, [str(c) for c in v] if isinstance(val, list) else type(val)(v))
         self.cube_min_conf = float(self.declare_parameter('cube_min_confidence', 0.5).value)
         self.arrow_min_conf = float(self.declare_parameter('arrow_min_confidence', 0.6).value)
+        # flechas más lejos que esto no fijan ni cuentan color: la navegación solo sigue
+        # las cercanas (arrows.max_dist) y con una azul a 2 m fijaba el azul mientras
+        # las de enfrente eran roja y verde
+        self.arrow_max_dist = float(self.declare_parameter('arrow_max_dist', 1.5).value)
         dyn = ParameterDescriptor(dynamic_typing=True)
         self.deposit_frame = str(self.declare_parameter('deposit.frame', 'base_link').value)
         self.deposit_points: Dict[str, List[float]] = {}
@@ -124,7 +128,8 @@ class MissionNode(Node):
     def on_arrows(self, msg: ArrowDetectionArray):
         for a in msg.arrows:
             color = a.color.strip().lower()
-            if color and a.confidence >= self.arrow_min_conf:
+            far = a.position_valid and math.hypot(a.position.x, a.position.y) > self.arrow_max_dist
+            if color and a.confidence >= self.arrow_min_conf and not far:
                 self.apply(self.m.on_arrow(color, self.now()))
 
     def on_deposit(self, msg: DepositDetection):
