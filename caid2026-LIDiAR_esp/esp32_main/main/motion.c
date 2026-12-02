@@ -214,6 +214,7 @@ static void motion_task(void *arg)
     int      status = MOTION_ST_IDLE;
     rate_pi_t pi = { 0 };
     float    fwd_sign = 0.0f;              // signo de v del ultimo FWD (integrador)
+    float    boost = 0.0f;                 // velocidad extra si las ruedas no giran (FWD)
     bool     front_hold = false;
     float    yaw_c = 0.0f, yaw_prev = 0.0f;  // rumbo continuo (sin envolver)
     bool     yaw_init = false;
@@ -249,6 +250,8 @@ static void motion_task(void *arg)
         }
         float gz = imu_ok ? d.gz : 0.0f;
         odom_update(imu_ok ? d.yaw : 0.0f, imu_ok, gz, dt);
+        odom_t od;
+        odom_get(&od);
 
         // watchdog: sin ordenes, frena
         int mode = c.mode;
@@ -285,6 +288,7 @@ static void motion_task(void *arg)
                 creep_stuck = 0;
             }
             front_hold = false;
+            boost = 0.0f;
             active_mode = mode;
             active_seq = c.seq;
             status = MOTION_ST_RUNNING;
@@ -349,11 +353,24 @@ static void motion_task(void *arg)
             yaw_err = wrap_pi(c.yaw_ref + corr - d.yaw);
             if (fabsf(v) < 1e-3f) {
                 motors_stop();
+                boost = 0.0f;
                 break;
             }
             float sgn = v > 0.0f ? 1.0f : -1.0f;
-            if (sgn != fwd_sign) pi.integ = 0.0f;       // adelante y atras no se parecen
+            if (sgn != fwd_sign) {
+                pi.integ = 0.0f;                         // adelante y atras no se parecen
+                boost = 0.0f;
+            }
             fwd_sign = sgn;
+            if (od.mask) {
+                // con encoders: si no avanza, mas potencia de a poco (ver MOT_BOOST_*)
+                float meas = od.v * sgn;
+                if (meas < MOT_BOOST_LOW * fabsf(v))
+                    boost = fminf(boost + MOT_BOOST_RATE * dt, MOT_BOOST_MAX);
+                else if (meas > MOT_BOOST_HIGH * fabsf(v))
+                    boost = fmaxf(boost - MOT_BOOST_RATE * dt, 0.0f);
+                v += sgn * boost;
+            }
             float w_des = clampf(p[P_K_HEADING] * yaw_err, -p[P_W_MAX], p[P_W_MAX]);
             float u_max = p[P_FWD_DIFF_MAX] * fabsf(v);  // los dos lados para el mismo lado
             w_out = rate_pi(&pi, p, p[P_FWD_FF], w_des, gz, 2.0f * u_max / WHEEL_BASE_M, dt);
@@ -449,7 +466,6 @@ static void motion_task(void *arg)
         }
 
         if (moving) imu_notify_motion();       // el IMU no reestima el sesgo andando
-        odom_t od;
         odom_get(&od);
 
         portENTER_CRITICAL(&s_mux);

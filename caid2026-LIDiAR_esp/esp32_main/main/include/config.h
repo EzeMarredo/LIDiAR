@@ -167,3 +167,11 @@
 #define MOT_CREEP_WAIT_CYCLES 3     // mediciones nuevas del frontal despues de cada pulso
 #define MOT_CREEP_STEP_DUTY 60      // + potencia si un pulso no lo movio
 #define MOT_CREEP_STUCK     8       // pulsos seguidos sin moverse = trabado
+// Avance lento con los encoders (FWD): si se pide avanzar y las ruedas no giran (velocidad
+// medida < MOT_BOOST_LOW * pedida), se suma velocidad de a poco hasta que se mueve; se
+// saca cuando va mas rapido que MOT_BOOST_HIGH * pedida. Con el PWM a 10 kHz, 0.06 m/s
+// (60 % + un poco) no movia el robot (pista 2/12: 30 s quieto frente al cubo).
+#define MOT_BOOST_LOW       0.5f
+#define MOT_BOOST_HIGH      1.5f
+#define MOT_BOOST_RATE      0.15f   // m/s por segundo
+#define MOT_BOOST_MAX       0.20f   // m/s

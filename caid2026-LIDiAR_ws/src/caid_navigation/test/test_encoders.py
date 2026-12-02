@@ -79,3 +79,16 @@ def test_rear_left_counting_double_is_used_as_third_reference():
     o = _run(EspOdom(use_mask=0x0E), [0, 1, 2, 1], 100)
     assert o.mask == 0x0E
     assert math.isclose(o.dist, 100 * M_PER_TICK, rel_tol=0.05)
+
+
+def test_fwd_boosts_when_wheels_do_not_turn():
+    # pista 2/12: FWD a 0.06 m/s y las ruedas quietas 30 s (PWM a 10 kHz)
+    from caid_navigation.esp_motion import EspMotion, FWD
+    esp = EspMotion()
+    esp.command([1.0, float(FWD), 0.06, 0.0, 0.0, 0.0], 0.0)
+    t, outs = 0.0, []
+    for _ in range(150):                              # 1.5 s sin pulsos de encoder
+        t += 0.01
+        esp.command([1.0, float(FWD), 0.06, 0.0, 0.0, 0.0], t)
+        outs.append(esp.step(t, 0.01, (0.0, 0.0), (1.0, 0.3, 0.3), enc=[0, 0, 0, 0])[0])
+    assert outs[-1] > 0.2                             # subió hasta que se mueva

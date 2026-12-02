@@ -24,11 +24,13 @@ import tkinter as tk
 import urllib.parse
 import urllib.request
 
+from caid_interfaces.msg import ArrowDetectionArray, CubeDetection
 from geometry_msgs.msg import Twist
+import numpy as np
 import rclpy
 from rclpy.node import Node
-from rclpy.qos import qos_profile_sensor_data
-from sensor_msgs.msg import CompressedImage, Imu
+from rclpy.qos import qos_profile_sensor_data, QoSProfile, ReliabilityPolicy
+from sensor_msgs.msg import CompressedImage, Image as RosImage, Imu
 from std_msgs.msg import Bool, Float32, Float32MultiArray, Int32MultiArray
 
 try:
@@ -113,6 +115,23 @@ def distance_color(cm):
 
 
 # ============================================================ video
+ARROW_DIR = {0: 'adelante', 1: 'izquierda', 2: 'derecha', 3: 'atrás', 255: '?'}
+
+
+def image_to_pil(msg):
+    """sensor_msgs/Image (bgr8, rgb8 o mono8) -> PIL.Image."""
+    h, w = msg.height, msg.width
+    buf = np.frombuffer(bytes(msg.data), np.uint8)
+    if msg.encoding in ('bgr8', 'rgb8'):
+        arr = buf.reshape(h, msg.step)[:, :w * 3].reshape(h, w, 3)
+        if msg.encoding == 'bgr8':
+            arr = arr[:, :, ::-1]
+        return Image.fromarray(np.ascontiguousarray(arr), 'RGB')
+    if msg.encoding == 'mono8':
+        return Image.fromarray(buf.reshape(h, msg.step)[:, :w].copy(), 'L')
+    raise ValueError(f'codificación {msg.encoding} no soportada')
+
+
 class CameraFeed:
     """
     Último cuadro JPEG de la ESP32-CAM.
@@ -136,6 +155,40 @@ class CameraFeed:
         if source == 'ros':
             node.create_subscription(CompressedImage, '/camera/image_raw/compressed',
                                      self._on_ros, qos_profile_sensor_data)
+        # YOLO: imagen con los recuadros de perception_node (sin comprimir: RELIABLE, si
+        # no se pierde entera al perderse un fragmento) y lo que detecta
+        self.yolo = False
+        self.dbg = None                              # (t, n, sensor_msgs/Image)
+        self.dbg_frames = 0
+        self.cube = None                             # (t, CubeDetection)
+        self.arrows = (0.0, [])
+        node.create_subscription(RosImage, '/perception/debug_image', self._on_dbg,
+                                 QoSProfile(depth=1, reliability=ReliabilityPolicy.RELIABLE))
+        node.create_subscription(CubeDetection, '/perception/cube', self._on_cube, 10)
+        node.create_subscription(ArrowDetectionArray, '/perception/arrows', self._on_arrows, 10)
+
+    def _on_dbg(self, msg):
+        if self.enabled and self.yolo:
+            with self.lock:
+                self.dbg_frames += 1
+                self.dbg = (time.time(), self.dbg_frames, msg)
+
+    def _on_cube(self, msg):
+        if msg.found:
+            with self.lock:
+                self.cube = (time.time(), msg)
+
+    def _on_arrows(self, msg):
+        with self.lock:
+            self.arrows = (time.time(), list(msg.arrows))
+
+    def latest_dbg(self):
+        with self.lock:
+            return self.dbg
+
+    def detections(self):
+        with self.lock:
+            return self.cube, self.arrows
 
     def _on_ros(self, msg):
         if self.enabled:
@@ -923,6 +976,8 @@ class App:
                  font=(SANS, 10, 'bold italic')).pack(side='left')
         self.video_toggle = Toggle(head, 'VIDEO', YELLOW, self.set_video, font_size=9)
         self.video_toggle.pack(side='right')
+        self.yolo_toggle = Toggle(head, 'YOLO', GREEN, self.set_yolo, font_size=9)
+        self.yolo_toggle.pack(side='right', padx=(0, 6))
         box = tk.Frame(cam, bg=BG, width=CAM_W, height=CAM_H)
         box.pack()
         box.pack_propagate(False)
@@ -934,6 +989,9 @@ class App:
         self.cam_info = tk.Label(cam, text=f'fuente: {src}', bg=PANEL, fg=MUTED,
                                  font=(MONO, 8), anchor='w', justify='left', wraplength=CAM_W)
         self.cam_info.pack(fill='x', pady=(4, 0))
+        self.det_text = tk.Label(cam, text='', bg=PANEL, fg=FG, font=(MONO, 9),
+                                 anchor='w', justify='left', wraplength=CAM_W)
+        self.det_text.pack(fill='x', pady=(2, 0))
         if not HAVE_PIL:
             self.cam_label.config(text='Falta Pillow:\nsudo apt install python3-pil python3-pil.imagetk',
                                   fg=RED)
@@ -957,8 +1015,41 @@ class App:
             self.cam_label.config(image='', text='VIDEO OFF', fg=MUTED)
             self.log('Video OFF')
 
+    def set_yolo(self, on):
+        self.node.feed.yolo = on
+        if on and not self.video_toggle.on:
+            self.video_toggle.set(True)
+            self.set_video(True)
+        self._drawn_frames = -1
+        self.log('YOLO ON: imagen de /perception/debug_image (necesita perception_node)'
+                 if on else 'YOLO OFF: imagen de la cámara')
+
+    def update_detections(self):
+        cube, (t_ar, arrows) = self.node.feed.detections()
+        now = time.time()
+        lines = []
+        if cube and now - cube[0] <= 1.0:
+            m = cube[1]
+            pos = (f'a {m.position.x:.2f} m, {m.position.y:+.2f} al costado'
+                   if m.position_valid else 'sin posición')
+            lines.append(f'CUBO   {m.color:<6s} {pos}  conf {m.confidence:.2f}')
+        else:
+            lines.append('CUBO   —')
+        if arrows and now - t_ar <= 1.0:
+            for a in arrows[:4]:
+                pos = f'a {a.position.x:.2f} m' if a.position_valid else 'sin distancia'
+                lines.append(f'FLECHA {a.color:<6s} {ARROW_DIR.get(a.direction, "?"):<10s}'
+                             f'{pos}  conf {a.confidence:.2f}')
+        else:
+            lines.append('FLECHA —')
+        self.det_text.config(text='\n'.join(lines))
+
     def update_video(self):
+        self.update_detections()
         on = self.video_toggle.on
+        if on and self.yolo_toggle.on:
+            self._update_yolo()
+            return
         jpg, t_jpg, frames = self.node.feed.latest()
         now = time.time()
 
@@ -992,6 +1083,27 @@ class App:
         src = 'HTTP' if self.node.cam_view == 'http' else 'ROS'
         self.cam_info.config(text=f'{src} · {img.width}x{img.height} en pantalla · '
                                   f'{self._fps:4.1f} fps')
+
+    def _update_yolo(self):
+        d = self.node.feed.latest_dbg()
+        if d is None or time.time() - d[0] > VIDEO_STALE_S:
+            self._photo = None
+            self.cam_label.config(image='', fg=RED,
+                                  text='SIN IMAGEN DE YOLO\n\n¿corre perception_node?\n'
+                                       '(teleop.launch.xml con camera:=true)')
+            return
+        if d[1] == self._drawn_frames:
+            return
+        try:
+            img = image_to_pil(d[2])
+        except ValueError:
+            return
+        scale = min(CAM_W / img.width, CAM_H / img.height)
+        img = img.resize((max(1, int(img.width * scale)), max(1, int(img.height * scale))))
+        self._photo = ImageTk.PhotoImage(img)
+        self.cam_label.config(image=self._photo, text='')
+        self._drawn_frames = d[1]
+        self.cam_info.config(text=f'YOLO · /perception/debug_image · {img.width}x{img.height}')
 
     def draw_car(self, us, ticks, rpm):
         c = self.car

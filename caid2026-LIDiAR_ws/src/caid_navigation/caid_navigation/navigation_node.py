@@ -338,6 +338,7 @@ class NavigationNode(Node):
         # hace menos de blind_time s, hasta que el frontal lo mide (us_range)
         self.app_blind_x = float(self._p('approach.blind_x', 0.45))
         self.app_blind_time = float(self._p('approach.blind_time', 3.0))
+        self.app_keep = float(self._p('approach.keep_going', 1.5))   # s sin detección
         # Agarre de COSTADO (approach.mode: side): con la cámara al frente se acerca
         # apuntando a que el cubo le pase por la derecha; cerca, la ESP avanza a pulsos
         # hasta que el ultrasónico derecho lo mide a side_min..side_max, y la cámara
@@ -1845,9 +1846,12 @@ class NavigationNode(Node):
             yaw = self._yaw_now() if self._imu_ok() else 0.0
             self._app_yaw = yaw + max(-0.6, min(0.6, ang))
         if (self.app_us and not fresh and det is not None and self._app_yaw is not None
-                and det[1] <= self.app_blind_x and now - det[0] <= self.app_blind_time):
-            # De cerca la cámara lo pierde (queda abajo del cuadro): sigue derecho hacia
-            # donde lo vio hasta que el frontal lo mida.
+                and (now - det[0] <= self.app_keep
+                     or (det[1] <= self.app_blind_x and now - det[0] <= self.app_blind_time))):
+            # Sin detección nueva: sigue derecho hacia donde lo vio. YOLO lo pierde de a
+            # ratos (cámara a ~5 cuadros/s, huecos de 0.5-2 s en la pista del 2/12) y
+            # antes frenaba a esperar en cada hueco. De cerca, la cámara lo pierde (queda
+            # abajo del cuadro): sigue hasta que el frontal lo mida.
             self.offset += self._dist_step(dt, dticks)
             return self._app_drive(self.app_vmax, dt)
 
