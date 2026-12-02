@@ -143,8 +143,8 @@ Declara el proyecto para ESP-IDF e incluye su sistema de compilación. Es están
 **`sdkconfig.defaults`**
 Configuración base de la placa:
 - **micro-ROS por WiFi**: activa la interfaz de red inalámbrica para micro-ROS.
-- **Red WiFi**: SSID y contraseña de la red de la competencia.
-- **Agente micro-ROS**: IP y puerto de la PC donde corre `micro_ros_agent`.
+- **Red WiFi**: la red privada LIDIAR, **sin la clave** (la pone `red/configurar_placas.sh` en archivos que no van a git; ver `red/README_red.md`).
+- **Agente micro-ROS**: IP y puerto de la PC donde corre `micro_ros_agent` (192.168.1.10:8888, la IP fija de la PC del robot en la red del router).
 - **FreeRTOS a 1000 Hz**: resolución de 1 ms para las tareas (útil para tiempos precisos de motores y sensores).
 - **Stack de la tarea principal** ampliado, porque micro-ROS necesita más memoria.
 

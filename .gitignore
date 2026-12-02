@@ -27,9 +27,9 @@ datasets/
 *.db3
 *.mcap
 
-# Credenciales WiFi locales de la ESP32-CAM (cada uno la suya)
+# Credenciales WiFi locales (las escribe red/configurar_placas.sh; nunca a git)
 caid2026-LIDiAR_esp/esp32_cam/main/wifi_secrets.h
+caid2026-LIDiAR_esp/*/sdkconfig.defaults.local
 hsv_calib.yaml
-caid2026-LIDiAR_esp/esp32_cam/main/wifi_secrets.h
 
 caid2026-LIDiAR_ws/src/micro_ros_ws/

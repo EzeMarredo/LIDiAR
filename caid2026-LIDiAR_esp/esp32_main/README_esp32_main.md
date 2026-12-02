@@ -126,14 +126,21 @@ Queda lugar para 1 publisher más. Si se agregan más, hay que subir el límite 
 
 ### 1. Configurar
 
+Red WiFi y agente micro-ROS (desde la raíz del repo; pide la clave sin mostrarla):
+
 ```bash
-idf.py menuconfig
+./red/configurar_placas.sh          # red privada LIDIAR, agente en 192.168.1.10
+./red/configurar_placas.sh otra     # otra red: pide nombre, clave e IP de la PC
 ```
 
-- `micro-ROS Settings` → SSID y contraseña del WiFi, **IP de la PC** (`ip a`) y puerto `8888`
-- `Serial flasher config` → `Flash size` → **4 MB**
+Escribe la clave solo en `sdkconfig`, `sdkconfig.defaults.local` y
+`esp32_cam/main/wifi_secrets.h`, los tres en `.gitignore`. En `sdkconfig.defaults`
+(versionado) está la red LIDIAR **sin clave**. Paso a paso completo, con el router y
+la PC: [`red/README_red.md`](../../red/README_red.md). El tamaño de flash (4 MB) ya
+viene en `sdkconfig.defaults`.
 
-> ⚠️ La contraseña del WiFi queda guardada en `sdkconfig`. No subirla a un repo público.
+> ⚠️ No usar `idf.py menuconfig` para la red: la clave queda en `sdkconfig` igual,
+> pero es fácil terminar copiándola a `sdkconfig.defaults` y subiéndola a git.
 
 ### 2. Compilar
 

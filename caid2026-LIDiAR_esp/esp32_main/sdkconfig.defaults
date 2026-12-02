@@ -1,9 +1,15 @@
 # micro-ROS por WiFi/UDP
 CONFIG_MICRO_ROS_ESP_NETIF_WLAN=y
-CONFIG_ESP_WIFI_SSID="CATA"
-CONFIG_ESP_WIFI_PASSWORD="cata1234*"
-CONFIG_MICRO_ROS_AGENT_IP="10.89.25.244"
+# Red privada del robot (router LIDIAR) y la PC del robot con IP fija 192.168.1.10.
+# La CLAVE no va acá (este archivo está en git): la escribe red/configurar_placas.sh
+# en sdkconfig.defaults.local y en sdkconfig, que están en .gitignore.
+# Otra red (hotspot, casa): ./red/configurar_placas.sh otra
+CONFIG_ESP_WIFI_SSID="LIDIAR"
+CONFIG_ESP_WIFI_PASSWORD=""
+CONFIG_MICRO_ROS_AGENT_IP="192.168.1.10"
 CONFIG_MICRO_ROS_AGENT_PORT="8888"
+# Flash de 4 MB (ESP32-WROOM-32): sin esto ESP-IDF asume 2 MB
+CONFIG_ESPTOOLPY_FLASHSIZE_4MB=y
 # FreeRTOS
 CONFIG_FREERTOS_HZ=1000
 CONFIG_ESP_MAIN_TASK_STACK_SIZE=8192
