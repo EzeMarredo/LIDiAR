@@ -250,6 +250,9 @@ def _color_mask(hsv, colors, name, x0, y0, x1, y1, open_px, close_px):
 class HybridParams:
     roi_pad: float = 0.15          # margen alrededor del recuadro de YOLO (fracción)
     min_mask_frac: float = 0.15    # máscara de color / área del recuadro para usarla
+    # altura de la máscara del cubo / alto del recuadro: menos que esto (cara en sombra)
+    # y la distancia sale del recuadro de YOLO
+    cube_mask_min_frac: float = 0.75
     kpt_min_vis: float = 0.5       # visibilidad mínima de los puntos clave
     kpt_tip_index: int = 0         # punto clave de la PUNTA (0 verificado; -1 = automático)
     kpt_conf_factor: float = 0.8   # la flecha resuelta solo por puntos clave vale un poco menos
@@ -368,7 +371,11 @@ def yolo_cubes(dets: List[YoloDet], hsv: np.ndarray, colors, cube_p, projector,
                                cube_p.open_px, cube_p.close_px)
             if mask is not None and np.count_nonzero(mask) >= hp.min_mask_frac * w * h:
                 cols = np.count_nonzero(mask, axis=0)
-                h_px = float(np.median(cols[cols > 0]))
+                h_mask = float(np.median(cols[cols > 0]))
+                # Con la cara de abajo en sombra la máscara de color toma solo la parte de
+                # arriba: el cubo parecía la mitad de alto y el doble de lejos (pista 2/12:
+                # 1.37 m con el frontal en 0.57). Ahí vale el recuadro de YOLO.
+                h_px = h_mask if h_mask >= hp.cube_mask_min_frac * h else float(h)
             v_mid = v + h / 2.0
             position = projector.from_vertical_size(u + w / 2.0, v_mid - h_px / 2.0,
                                                     v_mid + h_px / 2.0, cube_p.cube_size)

@@ -42,6 +42,8 @@ STALL_RATE, STALL_TIME = 0.15, 1.5
 MIN_DUTY, MAX_DUTY = 600, 1023
 CREEP_PULSE, CREEP_MIN, CREEP_MAX = 0.060, 0.020, 0.250
 CREEP_WAIT_CYCLES, CREEP_STEP_DUTY, CREEP_STUCK = 3, 60, 8
+# avance lento con encoders (= MOT_BOOST_* de config.h)
+BOOST_LOW, BOOST_HIGH, BOOST_RATE, BOOST_MAX = 0.5, 1.5, 0.15, 0.20
 
 
 # odometría con encoders (= odom.c y config.h)
@@ -143,6 +145,7 @@ class EspMotion:
         self.status = ST_IDLE
         self.integ = 0.0
         self.fwd_sign = 0.0
+        self.boost = 0.0
         self.front_hold = False
         self.yaw_c = self.yaw_prev = None
         self.turn_target, self.turn_sign, self.turn_moved = 0.0, 1.0, 0.0
@@ -243,6 +246,7 @@ class EspMotion:
                 self.creep = {'pulse': False, 'end': 0.0, 'mark': us_cycles, 'duty': MIN_DUTY,
                               'ms': CREEP_PULSE, 'last': None, 'stuck': 0}
             self.front_hold = False
+            self.boost = 0.0
             self.active_mode, self.active_seq = mode, c['seq']
             self.status = ST_RUNNING
         self.last_count = self.count
@@ -291,11 +295,21 @@ class EspMotion:
                             if adjust_yaw is not None:
                                 adjust_yaw(-rate * corr * dt)
                 yaw_err = wrap_pi(c['yaw_ref'] + corr - yaw)
+                if abs(v) < 1e-3:
+                    self.boost = 0.0
                 if abs(v) >= 1e-3:
                     sgn = 1.0 if v > 0.0 else -1.0
                     if sgn != self.fwd_sign:
                         self.integ = 0.0
+                        self.boost = 0.0
                     self.fwd_sign = sgn
+                    if self.odom.mask:
+                        meas = self.odom.v * sgn
+                        if meas < BOOST_LOW * abs(v):
+                            self.boost = min(self.boost + BOOST_RATE * dt, BOOST_MAX)
+                        elif meas > BOOST_HIGH * abs(v):
+                            self.boost = max(self.boost - BOOST_RATE * dt, 0.0)
+                        v += sgn * self.boost
                     w_des = clamp(p['k_heading'] * yaw_err, -p['w_max'], p['w_max'])
                     u_max = p['fwd_diff_max'] * abs(v)
                     w_out = self._rate_pi(p['fwd_ff'], w_des, gz, 2.0 * u_max / self.wb, dt)

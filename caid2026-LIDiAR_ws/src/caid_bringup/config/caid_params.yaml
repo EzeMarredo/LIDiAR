@@ -426,13 +426,14 @@ navigation_node:
       us_timeout: 15.0
       blind_x: 0.45
       blind_time: 3.0
+      keep_going: 1.5                # s que sigue hacia el cubo sin una detección nueva
       grasp_distance: 0.15           # x del cubo en base_link para que el brazo llegue (use_front false)
       tolerance: 0.03                # 1 cm era imposible con >= 60 % de potencia mínima
       overshoot_max: 0.05            # pasarse hasta 5 cm también vale (el brazo llega): no retrocede
       target_max_x: 0.9              # 'veo el cubo' solo si está adelante, a menos de esto...
       target_max_y: 0.30             # ...y en el mismo pasillo (si no, sigue explorando hacia su celda)
       kp: 1.0
-      max_speed: 0.06
+      max_speed: 0.10                # a 0.06 con el PWM a 10 kHz el robot no se movía (2/12)
       fresh: 0.5                     # una detección más vieja que esto no se usa
       lost_timeout: 2.0
       min_confidence: 0.35           # igual que cube_min_confidence de mission_node (YOLO)
