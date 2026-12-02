@@ -4,7 +4,7 @@ Física simplificada del Armadillo en un laberinto de grilla (sin ROS).
 La usan el nodo sim_robot (para ver la navegación en RViz sin el robot) y los
 tests de navegación en lazo cerrado. Modela lo que hace difícil la navegación real:
 
-  - Motores: la velocidad real no es la pedida (sin encoders no se mide), tarda en
+  - Motores: la velocidad real no es la pedida (la miden los encoders), tarda en
     llegar (inercia) y el skid-steer gira menos de lo que se le pide (patina).
     Además un lado empuja un poco más que el otro: si nadie corrige, el robot se tuerce.
   - IMU: como el firmware de esp32_main (imu.c). El sesgo real del giróscopo
@@ -142,7 +142,8 @@ class Robot:
 
     def __init__(self, maze, seed=0, speed_gain=0.85, turn_gain=0.70, drift=0.10,
                  imu_bias_dps=0.3, imu_noise_dps=0.2, imu_latency=0.03,
-                 us_latency=0.05, us_noise=0.003, imu=True, imu_zupt=True, crosstalk=0.0):
+                 us_latency=0.05, us_noise=0.003, imu=True, imu_zupt=True, crosstalk=0.0,
+                 encoders=True, enc_gain=1.0, enc_fl_loss=0.7, enc_rl_mult=2):
         self.maze = maze
         self.rnd = random.Random(seed)
         self.x, self.y = maze.start[0] * maze.cell, maze.start[1] * maze.cell
@@ -188,6 +189,17 @@ class Robot:
         self._next_imu = 0.0
         self.collided = False
 
+        # encoders de ranura (20 por vuelta, rueda de 65 mm): cuentan lo que gira cada
+        # rueda. enc_gain: diámetro real / nominal; el delantero izquierdo pierde
+        # enc_fl_loss de los pulsos (como el del robot).
+        self.encoders = encoders
+        self.enc_gain, self.enc_fl_loss = enc_gain, enc_fl_loss
+        self.enc_rl_mult = enc_rl_mult          # el trasero izquierdo cuenta el doble
+        self.wheel_s = [0.0] * 4                # recorrido de cada rueda [m]
+        self.enc_ticks = [0] * 4                # pulsos con signo [FL, FR, RL, RR]
+        self.enc_wb = 0.15
+        self.enc_rnd = random.Random(seed + 1)  # aparte: no cambia el ruido de lo demás
+
     # ---------- dinámica ----------
     def step(self, dt):
         v_cmd, w_cmd = self.cmd
@@ -200,6 +212,15 @@ class Robot:
         self.x += self.v * math.cos(self.yaw) * dt
         self.y += self.v * math.sin(self.yaw) * dt
         self.t += dt
+        if self.encoders:
+            mtick = math.pi * 0.065 / 20 / self.enc_gain
+            for i, side in enumerate((-1, 1, -1, 1)):     # FL, FR, RL, RR (-1 = izq)
+                before = self.wheel_s[i]
+                self.wheel_s[i] += (self.v + side * w_real * self.enc_wb / 2.0) * dt
+                n = int(math.floor(self.wheel_s[i] / mtick)) - int(math.floor(before / mtick))
+                if n and i == 0 and self.enc_rnd.random() < self.enc_fl_loss:
+                    n = 0
+                self.enc_ticks[i] += n * (self.enc_rl_mult if i == 2 else 1)
 
         self.imu_bias += self.imu_bias_walk * math.sqrt(dt) * self.rnd.gauss(0.0, 1.0)
         gz = w_real + self.imu_bias + self.rnd.gauss(0.0, self.imu_noise)
@@ -296,7 +317,8 @@ class Robot:
         if self.imu:
             imu = (math.atan2(math.sin(self.imu_yaw), math.cos(self.imu_yaw)), self.imu_gz)
         us = self.fw_us if self.t - self.fw_us_t <= 0.3 else None
-        out = esp.step(self.t, period, imu, us, self.adjust_yaw, self.fw_us_count)
+        enc = list(self.enc_ticks) if self.encoders else None
+        out = esp.step(self.t, period, imu, us, self.adjust_yaw, self.fw_us_count, enc)
         if out and out[0] == 'duty':            # pulso de APPROACH: potencia fija
             out = (out[2] * 0.29 * out[1] / 1023.0, 0.0)
         self.cmd = out

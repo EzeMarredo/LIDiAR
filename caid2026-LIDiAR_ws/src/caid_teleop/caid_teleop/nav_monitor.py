@@ -50,7 +50,7 @@ from rclpy.parameter import Parameter, parameter_value_to_python
 from rclpy.parameter_client import AsyncParameterClient
 from rclpy.qos import qos_profile_sensor_data, QoSProfile, ReliabilityPolicy
 from sensor_msgs.msg import CompressedImage, Image, Imu
-from std_msgs.msg import Bool, Empty, Float32, Float32MultiArray, String
+from std_msgs.msg import Bool, Empty, Float32, Float32MultiArray, Int32MultiArray, String
 
 try:
     from PIL import Image as PILImage, ImageTk
@@ -66,6 +66,11 @@ LOG_LINES = 400
 NAV_NAMES = {0: 'QUIETO', 1: 'EXPLORANDO', 2: 'ACERCÁNDOSE', 3: 'VOLVIENDO', 4: 'YENDO',
              5: 'EN EL INICIO', 6: 'EN EL OBJETIVO', 7: 'CUBO A TIRO', 8: 'PERDIÓ EL CUBO',
              9: 'RECORRIÓ TODO', 10: 'SIN CAMINO', 11: 'VIO EL CUBO'}
+WHEELS = ('FL', 'FR', 'RL', 'RR')
+M_PER_TICK = math.pi * 0.065 / 20       # rueda de 65 mm, 20 ranuras (= config.h)
+# pulsos por ranura [FL, FR, RL, RR] (= ENC_PULSES_PER_SLOT): el trasero izquierdo cuenta
+# el doble; así las cuatro distancias se comparan directo
+PULSES_PER_SLOT = (1.0, 1.0, 2.0, 1.0)
 NAV_COLORS = {0: MUTED, 1: CYAN, 2: YELLOW, 3: CYAN, 4: CYAN, 5: GREEN, 6: GREEN, 7: GREEN,
               8: RED, 9: ORANGE, 10: RED, 11: YELLOW}
 MIS_NAMES = {0: 'IDLE', 1: 'EXPLORAR', 2: 'ACERCARSE', 3: 'AGARRAR', 4: 'LLEVAR',
@@ -100,6 +105,10 @@ class MonitorNode(Node):
         self.cmd = (0.0, 0.0)
         self.motion = (0, 0.0)            # /motion/cmd: (modo, v)
         self.motion_w = 0.0               # /motion/state: giro que manda la ESP
+        self.enc = None                   # /motion/state [9, 12]: velocidad medida, ruedas
+        # /wheel_ticks: pulsos de cada rueda [FL, FR, RL, RR] (para medir rueda por rueda)
+        self.ticks_hist = deque(maxlen=20)            # (t, [pulsos])
+        self.ticks_zero = None                        # pulsos al apretar "en 0"
         self.cube = None                  # (t, CubeDetection)
         self.arrows = (0.0, [])
         self.img = {'debug': None, 'raw': None}    # fuente -> (t, n, datos)
@@ -110,6 +119,7 @@ class MonitorNode(Node):
         self.create_subscription(Twist, '/cmd_vel', self._on_cmd, 10)
         self.create_subscription(Float32MultiArray, '/motion/cmd', self._on_motion, 10)
         self.create_subscription(Float32MultiArray, '/motion/state', self._on_motion_state, qos)
+        self.create_subscription(Int32MultiArray, '/wheel_ticks', self._on_ticks, qos)
         self.create_subscription(NavStatus, '/navigation/status', self._on_nav, 10)
         self.create_subscription(String, '/navigation/map', self._on_map, 10)
         self.create_subscription(MissionState, '/mission/state', self._on_mis, 10)
@@ -181,7 +191,37 @@ class MonitorNode(Node):
             with self.lock:
                 if self.motion[0] != 1:
                     self.motion_w = float(msg.data[6])
+                if len(msg.data) >= 13:
+                    self.enc = (float(msg.data[9]), int(msg.data[12]), float(msg.data[8]))
                 self._mark('mstate')
+
+    def _on_ticks(self, msg):
+        if len(msg.data) >= 4:
+            with self.lock:
+                d = [int(x) for x in msg.data[:4]]
+                self.ticks_hist.append((time.time(), d))
+                if self.ticks_zero is None:
+                    self.ticks_zero = list(d)
+                self._mark('ticks')
+
+    def zero_ticks(self):
+        with self.lock:
+            if self.ticks_hist:
+                self.ticks_zero = list(self.ticks_hist[-1][1])
+
+    def wheels(self):
+        """Por rueda [FL, FR, RL, RR]: (distancia desde el 0 [m], velocidad [m/s])."""
+        with self.lock:
+            if not self.ticks_hist or self.ticks_zero is None:
+                return None
+            t1, d1 = self.ticks_hist[-1]
+            t0, d0 = next(((t, d) for t, d in self.ticks_hist if t1 - t <= 0.6),
+                          self.ticks_hist[-1])
+            z = self.ticks_zero
+        dt = t1 - t0
+        k = [M_PER_TICK / p for p in PULSES_PER_SLOT]
+        return [((d1[i] - z[i]) * k[i],
+                 (d1[i] - d0[i]) * k[i] / dt if dt > 0.05 else 0.0) for i in range(4)]
 
     def _on_pan(self, msg):
         with self.lock:
@@ -237,6 +277,7 @@ class MonitorNode(Node):
         with self.lock:
             return {'t': dict(self.t), 'nav': self.nav, 'mis': self.mis, 'map': self.map,
                     'cmd': self.cmd, 'motion': self.motion, 'motion_w': self.motion_w,
+                    'enc': self.enc,
                     'cube': self.cube, 'arrows': self.arrows, 'arm': self.arm_state,
                     'pan': self.pan, 'params': dict(self.param_val),
                     'us': list(self.us_hist), 'imu': list(self.imu_hist)}
@@ -696,9 +737,15 @@ class App:
         self.sonar.frame.pack(fill='x')
         self.imu_strip = ImuStrip(s, self.zero_yaw)
         self.imu_strip.frame.pack(fill='x', pady=(10, 0))
+        er = tk.Frame(s, bg=PANEL)
+        er.pack(fill='x', pady=(8, 0))
+        self.enc_info = tk.Label(er, text='ENCODERS: sin datos', bg=PANEL, fg=MUTED,
+                                 font=(MONO, 10, 'bold'), justify='left', anchor='w')
+        self.enc_info.pack(side='left', fill='x', expand=True)
+        flat_button(er, 'EN 0', self.node.zero_ticks).pack(side='right', anchor='n')
         self.link_info = tk.Label(s, text='', bg=PANEL, fg=MUTED, font=(MONO, 9),
-                                  justify='left', anchor='w')
-        self.link_info.pack(fill='x', pady=(8, 0))
+                                  justify='left', anchor='w', wraplength=420)
+        self.link_info.pack(fill='x', pady=(4, 0))
         return col
 
     # ---------------------------------------------------- acciones
@@ -1004,6 +1051,21 @@ class App:
                           ('nav', 'nav'), ('map', 'mapa'), ('mis', 'misión')):
             t = snap['t'].get(key)
             ages.append(f'{name} ' + ('—' if t is None else f'{clamp(now - t, 0, 99):.1f}s'))
+        enc = snap['enc'] if fresh('mstate') else None
+        wh = self.node.wheels() if fresh('ticks') else None
+        lines = []
+        if enc is not None:
+            used = ' '.join(n for i, n in enumerate(WHEELS) if enc[1] & (1 << i)) or 'NINGUNA'
+            lines.append(f'ENCODERS  avance {enc[0]:+.2f} m/s  usa: {used}')
+        if wh is not None:
+            lines.append('      ' + ''.join(f'{n:>7}' for n in WHEELS))
+            lines.append('dist m' + ''.join(f'{d:7.2f}' for d, _ in wh))
+            lines.append('vel m/s' + ''.join(f'{v:7.2f}' for _, v in wh)[1:])
+        if not lines:
+            self.enc_info.config(text='ENCODERS: sin datos de la ESP', fg=MUTED)
+        else:
+            self.enc_info.config(text='\n'.join(lines),
+                                 fg=GREEN if enc is not None and enc[1] else ORANGE)
         self.link_info.config(text='último dato hace:  ' + '  ·  '.join(ages))
         self.root.after(100, self.refresh)
 

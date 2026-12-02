@@ -72,6 +72,7 @@ def test_dead_end_escape_turns_at_side_opening(node):
 
 def test_vision_looks_at_side_corridors_then_follows_arrow(node):
     node.reactive, node.vision = True, True
+    node.look_sides = True                      # mirar los costados (decision.look_sides)
     node.mode, node.target = msgs.NavCommand.EXPLORE, 'red'
     node.cell_xy, node.heading = (0, 3), 0
     node._last_opened = [1, -1]                 # T: pared adelante

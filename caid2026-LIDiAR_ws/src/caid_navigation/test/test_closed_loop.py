@@ -139,7 +139,8 @@ def run_closed_loop(passages, seed=0, imu=True, overrides=None, t_max=400.0, rob
         'missing': maze.cells - explored, 'wrong_edges': node_edges - true_edges,
         'robot_cell': robot.cell(), 'node_cell': node.cell_xy,
         'yaw_err': math.degrees(_heading_err(robot, node)),
-        'speed_scale': node.speed_scale, 'esp_used': node._esp_was_alive}
+        'speed_scale': node.speed_scale, 'esp_used': node._esp_was_alive,
+        'enc_used': node._enc_alive and not node._enc_bad}
     node.destroy_node()
     return result
 
@@ -330,3 +331,23 @@ if __name__ == '__main__':
                       f'volver={r["back"]:8s} t={r["t_total"]:6.1f}s '
                       f'faltan={len(r["missing"])} aristas_falsas={len(r["wrong_edges"])} '
                       f'error_rumbo={r["yaw_err"]:+.1f}° escala_vel={r["speed_scale"]:.2f}')
+
+
+def test_encoders_keep_the_map_with_wrong_speed_model():
+    """
+    Motores que andan al 60 % de lo que cree el modelo (batería baja, PWM a 10 kHz).
+
+    Con la odometría por tiempo el avance sale de más; con los encoders de la ESP se
+    mide. El delantero izquierdo pierde pulsos (como en el robot): queda afuera solo.
+    """
+    r = run_closed_loop(DEFAULT_MAZE, seed=3, esp=True, overrides={'adapt_scale': False},
+                        robot_kw={'speed_gain': 0.6})
+    assert r['esp_used'] and r['enc_used'], r
+    _check(r)
+
+
+def test_without_encoders_falls_back_to_time_odometry():
+    r = run_closed_loop(DEFAULT_MAZE, seed=0, esp=True, overrides={'speed_scale': 0.9},
+                        robot_kw={'encoders': False})
+    assert r['esp_used'] and not r['enc_used'], r
+    _check(r)

@@ -8,9 +8,12 @@
 #include "esp_log.h"
 #include "freertos/FreeRTOS.h"
 
-// Cuenta un flanco de subida por ranura. Los traseros pasan por un optoacoplador
-// (salida invertida y flancos lentos): no importa para contar, pero puede rebotar,
-// por eso se descartan los pulsos mas juntos que ENC_MIN_PULSE_US.
+// Cuenta un flanco de subida por ranura (los 4 son modulos de ranura con comparador).
+// Se descartan los pulsos mas juntos que ENC_MIN_PULSE_US (rebote).
+// El encoder de ranura no sabe para que lado gira la rueda: el signo lo pone el
+// sentido del ultimo comando de ese motor (encoder_set_sign, desde motor_driver).
+// Al frenar la rueda sigue un poco por inercia para el mismo lado: se conserva el
+// ultimo sentido distinto de cero.
 
 static const char *TAG = "encoder";
 
@@ -19,6 +22,8 @@ static const gpio_num_t s_pins[ENC_COUNT] = { ENC_FL_PIN, ENC_FR_PIN, ENC_RL_PIN
 static volatile uint32_t s_count[ENC_COUNT];    // pulsos del periodo actual (para RPM)
 static volatile int32_t  s_total[ENC_COUNT];    // pulsos acumulados (para navegacion)
 static volatile int64_t  s_last_us[ENC_COUNT];  // ultimo pulso aceptado
+static volatile int32_t  s_signed[ENC_COUNT];   // pulsos con signo (+ = la rueda empuja adelante)
+static volatile int8_t   s_sign[ENC_COUNT] = { 1, 1, 1, 1 };
 static volatile float    s_rpm[ENC_COUNT];
 static portMUX_TYPE      s_mux = portMUX_INITIALIZER_UNLOCKED;
 
@@ -32,6 +37,7 @@ static void IRAM_ATTR enc_isr(void *arg)
     portENTER_CRITICAL_ISR(&s_mux);
     s_count[i]++;
     s_total[i]++;
+    s_signed[i] += s_sign[i];
     portEXIT_CRITICAL_ISR(&s_mux);
 }
 
@@ -57,7 +63,7 @@ void encoders_init(void)
         gpio_config_t cfg = {
             .pin_bit_mask = 1ULL << p,
             .mode         = GPIO_MODE_INPUT,
-            // pull-up para la salida del optoacoplador (GPIO 34-39 no lo tienen)
+            // pull-up por si la salida es de colector abierto (GPIO 34-39 no lo tienen)
             .pull_up_en   = (p < GPIO_NUM_34) ? GPIO_PULLUP_ENABLE : GPIO_PULLUP_DISABLE,
             .pull_down_en = GPIO_PULLDOWN_DISABLE,
             .intr_type    = GPIO_INTR_POSEDGE,
@@ -84,5 +90,17 @@ void encoder_get_all_ticks(int32_t out[ENC_COUNT])
 {
     portENTER_CRITICAL(&s_mux);
     for (int i = 0; i < ENC_COUNT; i++) out[i] = s_total[i];
+    portEXIT_CRITICAL(&s_mux);
+}
+
+void encoder_set_sign(enc_id_t id, int sign)
+{
+    if (id < ENC_COUNT && sign != 0) s_sign[id] = sign > 0 ? 1 : -1;
+}
+
+void encoder_get_signed(int32_t out[ENC_COUNT])
+{
+    portENTER_CRITICAL(&s_mux);
+    for (int i = 0; i < ENC_COUNT; i++) out[i] = s_signed[i];
     portEXIT_CRITICAL(&s_mux);
 }

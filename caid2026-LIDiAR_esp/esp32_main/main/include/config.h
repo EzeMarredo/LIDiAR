@@ -42,15 +42,40 @@
 #define MAX_WHEEL_SPEED_MS  0.29f   // velocidad real al 100 % (medida con el encoder FR)
 
 // ---------- Encoders (uno por rueda) ----------
-// Delanteros: encoder de ranura (modulo con comparador, flancos limpios).
-// Traseros:   la señal pasa por un optoacoplador PC817 (U3, U4): flancos mas lentos.
+// Los cuatro son encoders de ranura (modulo con comparador); los traseros ya no pasan
+// por optoacoplador.
 #define ENC_FL_PIN          GPIO_NUM_5    // encoderRDI
 #define ENC_FR_PIN          GPIO_NUM_2    // encoderRDD  (pin de arranque: si falla el flash, girar la rueda)
-#define ENC_RL_PIN          GPIO_NUM_13   // encoderRTI  (via optoacoplador)
-#define ENC_RR_PIN          GPIO_NUM_14   // encoderRTD  (via optoacoplador)
-#define ENC_PPR             20      // ranuras del disco (verificar en las traseras)
-#define ENC_MIN_PULSE_US    2000    // ignora pulsos mas juntos que esto (rebote)
-#define ENC_PERIOD_MS       1000    // solo para /wheel_rpm; navegacion usa /wheel_ticks
+#define ENC_RL_PIN          GPIO_NUM_13   // encoderRTI
+#define ENC_RR_PIN          GPIO_NUM_14   // encoderRTD
+#define ENC_PPR             20      // ranuras del disco
+// ignora pulsos mas juntos que esto (rebote). A 0.5 m/s hay un pulso cada ~20 ms; el
+// trasero izquierdo contaba el doble que los demas (grabaciones del 2/12): rebotes
+#define ENC_MIN_PULSE_US    5000
+#define ENC_PERIOD_MS       1000    // solo para /wheel_rpm
+
+// ---------- Odometria con encoders (odom.c, va en /motion/state) ----------
+#define WHEEL_DIAMETER_M    0.065f
+#define ENC_M_PER_TICK      (3.14159265f * WHEEL_DIAMETER_M / (float)ENC_PPR)   // ~1 cm
+// Ruedas que se usan: bit0 FL, bit1 FR, bit2 RL, bit3 RR. El delantero izquierdo
+// anda mal (dic 2026): afuera. Arreglado, poner 0x0F.
+#define ENC_USE_MASK        0x0E
+// Pulsos por ranura de cada rueda [FL, FR, RL, RR] (la odometria divide por esto). El
+// trasero izquierdo tiene 20 ranuras pero cuenta el doble (2.27x en la sesion del 2/12:
+// el sensor da un pulso en cada borde de la ranura). Si se ajusta el potenciometro del
+// modulo y pasa a contar bien, poner 1: si no, el control de ruedas sanas lo saca solo.
+#define ENC_PULSES_PER_SLOT { 1.0f, 1.0f, 2.0f, 1.0f }
+// Ruedas sanas: en cada ventana de ENC_HEALTH_TICKS pulsos, una rueda vale si cuenta
+// parecido (cociente <= ENC_HEALTH_MAX) a por lo menos OTRA rueda. Una que cuenta el
+// doble (rebotes) o nada (cable suelto) no coincide con ninguna y queda afuera hasta que
+// vuelva a contar bien. Con dos ruedas que no coinciden no se sabe cual esta bien: las
+// dos afuera (sin odometria: la navegacion vuelve a tiempo x velocidad). Antes se
+// comparaba con la mediana y [0.5, 2.0]: una rueda que contaba el doble pasaba y el
+// mapa salia estirado 1.6x (grabacion del 2/12).
+#define ENC_HEALTH_TICKS    30
+#define ENC_HEALTH_MAX      1.4f
+// con un solo lado sano, el avance solo se cuenta si el robot casi no gira [rad/s]
+#define ENC_ONE_SIDE_MAX_GZ 0.5f
 
 // ---------- Ultrasonicos HC-SR04 ----------
 // Un solo TRIG compartido (net 'trigger'): cada disparo mide los 3 a la vez,

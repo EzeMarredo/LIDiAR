@@ -11,7 +11,8 @@ Protocolo (ver motion.h):
                                    APPROACH 4 [objetivo, mínimo, máximo] (frontal, m)
                                    PARAMS 9 [p0, p1, ...]
   /motion/state [seq, modo, estado, error de rumbo, desvío lateral, giro medido,
-                 giro mandado, paquetes de parámetros recibidos]
+                 giro mandado, paquetes de parámetros recibidos,
+                 avance m, velocidad m/s, x, y, ruedas en uso]   (odometría: odom.c)
 """
 
 import math
@@ -43,6 +44,80 @@ CREEP_PULSE, CREEP_MIN, CREEP_MAX = 0.060, 0.020, 0.250
 CREEP_WAIT_CYCLES, CREEP_STEP_DUTY, CREEP_STUCK = 3, 60, 8
 
 
+# odometría con encoders (= odom.c y config.h)
+M_PER_TICK = math.pi * 0.065 / 20
+ENC_USE_MASK = 0x0E
+PULSES_PER_SLOT = (1.0, 1.0, 2.0, 1.0)     # el trasero izquierdo cuenta el doble
+HEALTH_TICKS, HEALTH_MAX, ONE_SIDE_MAX_GZ = 30, 1.4, 0.5
+FL, FR, RL, RR = range(4)
+
+
+class EspOdom:
+    """Odometría con encoders de la ESP (= odom.c)."""
+
+    def __init__(self, use_mask=ENC_USE_MASK, pulses_per_slot=PULSES_PER_SLOT):
+        self.use = use_mask
+        self.pps = pulses_per_slot
+        self.prev = None
+        self.win = [0] * 4
+        self.healthy = use_mask
+        self.dist = self.v = self.x = self.y = 0.0
+        self.mask = 0
+
+    def _check(self):
+        idx = [i for i in range(4) if self.use & (1 << i)]
+        if not idx or max(self.win[i] for i in idx) < HEALTH_TICKS:
+            return
+
+        def agree(a, b):
+            return a > 0 and b > 0 and max(a, b) / min(a, b) <= HEALTH_MAX
+        ok = 0
+        for i in idx:
+            good = (len(idx) == 1 and self.win[i] > 0) or any(
+                agree(self.win[i], self.win[j]) for j in idx if j != i)
+            if good:
+                ok |= 1 << i
+        self.healthy = ok
+        self.win = [0] * 4
+
+    def _side(self, d, a, b):
+        v = [d[i] for i in (a, b) if self.healthy & (1 << i)]
+        return sum(v) / len(v) if v else None
+
+    def update(self, ticks, yaw, yaw_ok, gz, dt):
+        if ticks is None:
+            return
+        if self.prev is None:
+            self.prev = list(ticks)
+            return
+        d = [(ticks[i] - self.prev[i]) / self.pps[i] for i in range(4)]
+        self.prev = list(ticks)
+        turning = abs(gz) >= ONE_SIDE_MAX_GZ      # girando patinan distinto: no se evalúa
+        if turning:
+            self.win = [0] * 4
+        else:
+            for i in range(4):
+                self.win[i] += abs(d[i])
+            self._check()
+        left, right = self._side(d, FL, RL), self._side(d, FR, RR)
+        if left is not None and right is not None:
+            k = 0.5 * (left + right)
+        elif left is not None or right is not None:
+            k = (left if left is not None else right) if abs(gz) < ONE_SIDE_MAX_GZ else 0.0
+        else:
+            k = 0.0
+        ds = k * M_PER_TICK
+        self.dist += ds
+        if yaw_ok:
+            self.x += ds * math.cos(yaw)
+            self.y += ds * math.sin(yaw)
+        self.v += (dt / 0.2) * ((ds / dt if dt > 0 else 0.0) - self.v)
+        self.mask = self.healthy if (left is not None or right is not None) else 0
+
+    def fields(self):
+        return [self.dist, self.v, self.x, self.y, float(self.mask)]
+
+
 def wrap_pi(a):
     return math.atan2(math.sin(a), math.cos(a))
 
@@ -72,8 +147,9 @@ class EspMotion:
         self.yaw_c = self.yaw_prev = None
         self.turn_target, self.turn_sign, self.turn_moved = 0.0, 1.0, 0.0
         self.timed_out = False
-        self.state = [0.0] * 8
+        self.state = [0.0] * 13
         self.creep = None
+        self.odom = EspOdom()
 
     # ---------- entradas ----------
     def set_twist(self, v, w, t):
@@ -120,7 +196,7 @@ class EspMotion:
             self.integ = integ
         return clamp(out, -lim, lim)
 
-    def step(self, t, dt, imu, us, adjust_yaw=None, us_cycles=0):
+    def step(self, t, dt, imu, us, adjust_yaw=None, us_cycles=0, enc=None):
         """
         Un ciclo de 10 ms.
 
@@ -128,6 +204,7 @@ class EspMotion:
         us:  (frente, izq, der) en m (None = sin lectura) recientes, o None.
         adjust_yaw(delta): corrige el rumbo del IMU (deriva medida con las paredes).
         us_cycles: mediciones de ultrasónicos terminadas (APPROACH espera lecturas nuevas).
+        enc: pulsos con signo de las 4 ruedas [FL, FR, RL, RR] (None = sin encoders).
         Devuelve (v, w); en APPROACH, ('duty', potencia 0..1023, sentido) durante un pulso.
         """
         c, p = self.cmd, self.p
@@ -140,6 +217,7 @@ class EspMotion:
             self.yaw_prev = yaw
         else:
             yaw, gz = 0.0, 0.0
+        self.odom.update(enc, yaw, imu_ok, gz, dt)
 
         mode = c['mode']
         limit = CMD_TIMEOUT if c['from_cmd_vel'] else MOTION_CMD_TIMEOUT
@@ -249,7 +327,7 @@ class EspMotion:
                         self.status = ST_STALLED if stalled else ST_RUNNING
 
         self.state = [c['seq'], float(self.active_mode), float(self.status), yaw_err, lat, gz,
-                      w_out, float(self.params_rx)]
+                      w_out, float(self.params_rx)] + self.odom.fields()
         return out
 
     def _creep(self, t, c, f, cycles):

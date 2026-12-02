@@ -150,6 +150,7 @@ caid_bringup/launch/sim_mission.launch.xml   ← prueba completa simulada
 | `/navigation/command` | salida | `NavCommand` | `reset_map` en el primer viaje; `reset_pose` cuando sale del inicio en los viajes 2 y 3 |
 | `/pick_place` | cliente | `PickPlace` | PICK con la `position` del cubo (en `base_link`). PLACE con `frame_id` vacío usa la pose fija `poses.place` |
 | `/mission/state` | salida | `MissionState` | Se publica en cada cambio y además a 2 Hz |
+| `/mission/pending` | salida | `std_msgs/String` | Colores que faltan entregar (`red,blue`), 2 Hz: la navegación sigue flechas de esos colores si no ve las del buscado |
 
 ---
 
