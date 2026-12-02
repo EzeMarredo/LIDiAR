@@ -1,10 +1,12 @@
 /*
- * CAID 2026 - ESP32-CAM (AI-Thinker): stream MJPEG por WiFi
+ * CAID 2026 - ESP32-CAM (AI-Thinker): stream MJPEG por WiFi + servo de la camara
  *
  *   http://<IP>:81/stream -> stream MJPEG (el que consume el nodo ROS 2)
  *   http://<IP>/capture   -> un solo JPEG (para probar en el navegador)
  *   http://<IP>/control?var=<nombre>&val=<entero> -> cambia un ajuste del sensor
- *   http://<IP>/status    -> ajustes actuales en JSON
+ *   http://<IP>/control?var=servo&val=<0..180> -> gira la camara (izquierda-derecha);
+ *                            va con rampa a SERVO_SPEED_DPS (la PC estima el angulo)
+ *   http://<IP>/status    -> ajustes actuales en JSON (incluye servo y servo_target)
  *   /control?var=wb_r|wb_g|wb_b&val=<0..4095> -> balance de blancos con
  *                            ganancias fijas (1024 = x1.0), solo OV3660/OV5640
  *   http://<IP>/          -> pagina con links
@@ -14,6 +16,10 @@
  * solo servidor, mientras alguien mira el stream no se puede usar /control.
  * El stream va en el puerto 81 y lo demas en el 80 (igual que el ejemplo
  * CameraWebServer de Espressif).
+ *
+ * Servo: GPIO13 directo a la senal del servo (sin transistor: PWM sin invertir).
+ * Esta debajo de la camara: al girar no se cruza en la imagen. (En la AI-Thinker el
+ * GPIO13 es del lector de tarjeta SD, que no se usa.)
  */
 
 #include <stdlib.h>
@@ -30,6 +36,7 @@
 #include "esp_http_server.h"
 #include "esp_timer.h"
 #include "driver/gpio.h"
+#include "driver/ledc.h"
 #include "mdns.h"
 
 // ======================= CONFIG =======================
@@ -54,6 +61,22 @@
 // tiene que verse apuntando a la izquierda en /capture.
 #define CAM_VFLIP   0
 #define CAM_HMIRROR 0
+
+// Servo de la camara (gira izquierda-derecha)
+#define SERVO_GPIO       13
+#define SERVO_INVERT     0                   // directo (1 si pasa por un transistor inversor)
+#define SERVO_MODE       LEDC_LOW_SPEED_MODE
+#define SERVO_TIMER      LEDC_TIMER_1        // TIMER_0 / CHANNEL_0 los usa la camara (XCLK)
+#define SERVO_CHANNEL    LEDC_CHANNEL_1
+#define SERVO_FREQ_HZ    50
+#define SERVO_RES_BITS   14
+#define SERVO_MIN_US     500
+#define SERVO_MAX_US     2500
+#define SERVO_HOME_DEG   140                 // camara mirando al frente (en el panel: 50)
+// Rampa: la camara gira a esta velocidad (no al maximo del servo). Asi la imagen no
+// sale movida y la PC sabe en que angulo esta (caid_camera: pan.speed_dps, igual).
+#define SERVO_SPEED_DPS  180
+#define SERVO_STEP_MS    20
 // ======================================================
 
 static const char *TAG = "esp32cam";
@@ -155,6 +178,74 @@ static void wifi_connect(void)
 
     ESP_LOGI(TAG, "Conectando a '%s'...", WIFI_SSID);
     xEventGroupWaitBits(s_wifi_events, GOT_IP_BIT, pdFALSE, pdFALSE, portMAX_DELAY);
+}
+
+// ---------- Servo ----------
+static portMUX_TYPE s_servo_mux = portMUX_INITIALIZER_UNLOCKED;
+static float s_servo_deg = SERVO_HOME_DEG;      // angulo actual (rampa)
+static int   s_servo_target = SERVO_HOME_DEG;
+
+static void servo_write(float deg)
+{
+    uint32_t us = SERVO_MIN_US + (uint32_t)(deg * (SERVO_MAX_US - SERVO_MIN_US) / 180.0f);
+    uint32_t period_us = 1000000 / SERVO_FREQ_HZ;
+    uint32_t duty = (uint32_t)((uint64_t)us * ((1 << SERVO_RES_BITS) - 1) / period_us);
+    ledc_set_duty(SERVO_MODE, SERVO_CHANNEL, duty);
+    ledc_update_duty(SERVO_MODE, SERVO_CHANNEL);
+}
+
+static void servo_set_target(int deg)
+{
+    if (deg < 0) deg = 0;
+    if (deg > 180) deg = 180;
+    portENTER_CRITICAL(&s_servo_mux);
+    s_servo_target = deg;
+    portEXIT_CRITICAL(&s_servo_mux);
+}
+
+static void servo_task(void *arg)
+{
+    const float step = SERVO_SPEED_DPS * SERVO_STEP_MS / 1000.0f;
+    float last = -1.0f;
+    while (1) {
+        portENTER_CRITICAL(&s_servo_mux);
+        float d = (float)s_servo_target - s_servo_deg;
+        s_servo_deg += d > step ? step : (d < -step ? -step : d);
+        float now = s_servo_deg;
+        portEXIT_CRITICAL(&s_servo_mux);
+        if (now != last) {
+            servo_write(now);
+            last = now;
+        }
+        vTaskDelay(pdMS_TO_TICKS(SERVO_STEP_MS));
+    }
+}
+
+static void servo_init(void)
+{
+    ledc_timer_config_t t = {
+        .speed_mode      = SERVO_MODE,
+        .duty_resolution = SERVO_RES_BITS,
+        .timer_num       = SERVO_TIMER,
+        .freq_hz         = SERVO_FREQ_HZ,
+        .clk_cfg         = LEDC_AUTO_CLK,
+    };
+    ESP_ERROR_CHECK(ledc_timer_config(&t));
+    ledc_channel_config_t ch = {
+        .gpio_num   = SERVO_GPIO,
+        .speed_mode = SERVO_MODE,
+        .channel    = SERVO_CHANNEL,
+        .timer_sel  = SERVO_TIMER,
+        .intr_type  = LEDC_INTR_DISABLE,
+        .duty       = 0,
+        .hpoint     = 0,
+        .flags.output_invert = SERVO_INVERT,
+    };
+    ESP_ERROR_CHECK(ledc_channel_config(&ch));
+    servo_write(SERVO_HOME_DEG);
+    xTaskCreate(servo_task, "servo", 2048, NULL, 4, NULL);
+    ESP_LOGI(TAG, "Servo en GPIO%d (invertido=%d), %d grados, rampa %d deg/s", SERVO_GPIO,
+             SERVO_INVERT, SERVO_HOME_DEG, SERVO_SPEED_DPS);
 }
 
 // ---------- Camara ----------
@@ -375,6 +466,11 @@ static esp_err_t control_handler(httpd_req_t *req)
         return ESP_FAIL;
     }
     int val = atoi(val_str);
+    if (!strcmp(var, "servo"))                  // no es un ajuste del sensor
+    {
+        servo_set_target(val);
+        return httpd_resp_sendstr(req, "ok");
+    }
     int r = apply_setting(esp_camera_sensor_get(), var, val);
     if (r == -2)
     {
@@ -394,7 +490,7 @@ static esp_err_t status_handler(httpd_req_t *req)
 {
     sensor_t *s = esp_camera_sensor_get();
     camera_status_t *st = &s->status;
-    char json[640];
+    char json[700];
     wifi_ap_record_t ap;
     int rssi = esp_wifi_sta_get_ap_info(&ap) == ESP_OK ? ap.rssi : 0;
     // ganancias de balance en los registros (-1 si el sensor no es OV3660/OV5640)
@@ -412,13 +508,15 @@ static esp_err_t status_handler(httpd_req_t *req)
                      "\"ae_level\":%d,\"aec_value\":%u,\"agc\":%u,\"agc_gain\":%u,"
                      "\"gainceiling\":%u,\"hmirror\":%u,\"vflip\":%u,\"lenc\":%u,"
                      "\"bpc\":%u,\"wpc\":%u,\"raw_gma\":%u,\"dcw\":%u,"
-                     "\"wb_manual\":%d,\"wb_r\":%d,\"wb_g\":%d,\"wb_b\":%d,\"rssi\":%d}",
+                     "\"wb_manual\":%d,\"wb_r\":%d,\"wb_g\":%d,\"wb_b\":%d,\"rssi\":%d,"
+                     "\"servo\":%d,\"servo_target\":%d}",
                      st->quality, st->brightness, st->contrast, st->saturation,
                      st->awb, st->awb_gain, st->wb_mode, st->aec, st->aec2,
                      st->ae_level, st->aec_value, st->agc, st->agc_gain,
                      st->gainceiling, st->hmirror, st->vflip, st->lenc,
                      st->bpc, st->wpc, st->raw_gma, st->dcw,
-                     wb_manual, wb_r, wb_g, wb_b, rssi);
+                     wb_manual, wb_r, wb_g, wb_b, rssi,
+                     (int)(s_servo_deg + 0.5f), s_servo_target);
     httpd_resp_set_type(req, "application/json");
     httpd_resp_set_hdr(req, "Access-Control-Allow-Origin", "*");
     return httpd_resp_send(req, json, n);
@@ -431,7 +529,10 @@ static esp_err_t index_handler(httpd_req_t *req)
         "<p><a href=\"/capture\">/capture</a> (un frame)</p>"
         "<p>Stream MJPEG: puerto 81, ruta /stream</p>"
         "<p><a href=\"/status\">/status</a> (ajustes actuales)</p>"
-        "<p>/control?var=awb&amp;val=0 (cambiar un ajuste)</p>";
+        "<p>/control?var=awb&amp;val=0 (cambiar un ajuste)</p>"
+        "<p>Servo: <a href=\"/control?var=servo&amp;val=0\">0</a> | "
+        "<a href=\"/control?var=servo&amp;val=90\">90</a> | "
+        "<a href=\"/control?var=servo&amp;val=180\">180</a></p>";
     httpd_resp_set_type(req, "text/html");
     return httpd_resp_send(req, html, sizeof(html) - 1);
 }
@@ -500,6 +601,7 @@ void app_main(void)
         return;
     }
 
+    servo_init();   // despues de la camara: ella ya tomo el LEDC TIMER_0 / CHANNEL_0
     wifi_connect();
     start_server();
 }

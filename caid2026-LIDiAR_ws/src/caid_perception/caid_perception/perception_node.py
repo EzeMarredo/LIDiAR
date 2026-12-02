@@ -201,11 +201,21 @@ class PerceptionNode(Node):
             return       # camera_info vacío (cámara sin calibrar)
         self.K, self.D = K, np.array(msg.d, float)
 
-    def _projector(self, cam_frame: str) -> Optional[GroundProjector]:
+    def _projector(self, cam_frame: str, stamp=None) -> Optional[GroundProjector]:
         if self.K is None:
             return None
         try:
-            tf = self.tf_buffer.lookup_transform(self.ground_frame, cam_frame, Time())
+            # La cámara gira (servo): la TF del instante de la imagen, no la última. Si
+            # todavía no está (o es más vieja que el buffer), la última.
+            tf = None
+            if stamp is not None and (stamp.sec or stamp.nanosec):
+                try:
+                    tf = self.tf_buffer.lookup_transform(self.ground_frame, cam_frame,
+                                                         Time.from_msg(stamp))
+                except tf2_ros.TransformException:
+                    tf = None
+            if tf is None:
+                tf = self.tf_buffer.lookup_transform(self.ground_frame, cam_frame, Time())
         except (tf2_ros.LookupException, tf2_ros.ExtrapolationException,
                 tf2_ros.ConnectivityException) as e:
             if not self._warned_tf:
@@ -253,15 +263,16 @@ class PerceptionNode(Node):
 
     def _process(self, header, bgr):
         self._n_frames += 1
+        sharp = bgr                              # YOLO se entrenó con imágenes sin desenfocar
         if self.blur_px > 1:
             # el JPEG de la OV2640 tiene bloques 8x8: un blur chico estabiliza el HSV
             bgr = cv2.GaussianBlur(bgr, (self.blur_px | 1, self.blur_px | 1), 0)
         hsv = cv2.cvtColor(bgr, cv2.COLOR_BGR2HSV)
-        proj = self._projector(header.frame_id)
+        proj = self._projector(header.frame_id, header.stamp)
 
         if self.yolo is not None:
             t0 = time.perf_counter()
-            dets = self.yolo.detect(bgr)
+            dets = self.yolo.detect(sharp)
             self._yolo_ms += 1000.0 * (time.perf_counter() - t0)
             arrows_raw = yolo_arrows(dets, hsv, self.colors, self.arrow_p,
                                      self.hybrid_p, self.kpt_vote)

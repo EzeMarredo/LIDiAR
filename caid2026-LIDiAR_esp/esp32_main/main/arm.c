@@ -29,9 +29,17 @@ static const char *TAG = "arm";
 
 static const gpio_num_t s_pin[N_SERVOS]  = { ARM_BASE_PIN, ARM_SHOULDER_PIN,
                                              ARM_ELBOW_PIN, ARM_GRIPPER_PIN };
-static const float      s_min[N_SERVOS]  = {   0.0f,  15.0f,  15.0f,   0.0f };
-static const float      s_max[N_SERVOS]  = { 180.0f, 165.0f, 165.0f, 180.0f };
-static const float      s_home[N_SERVOS] = {  90.0f, 150.0f,  30.0f,  90.0f };
+// Limites medidos en el robot (grados de servo):
+//   base   0 (derecha) .. 170 (izquierda); entre 65 y 120 tapa la ESP32-CAM: solo 90
+//          (al frente, con el brazo arriba pasa por encima de la camara)
+//   hombro 70 (arriba) .. 160 (abajo)    codo 30 (arriba) .. 70 (abajo)
+//   pinza  85 (cerrada) .. 150 (abierta)
+static const float      s_min[N_SERVOS]  = {   0.0f,  70.0f,  30.0f,  85.0f };
+static const float      s_max[N_SERVOS]  = { 170.0f, 160.0f,  70.0f, 150.0f };
+static const float      s_home[N_SERVOS] = {  90.0f,  70.0f,  70.0f, 150.0f };   // inicial
+#define BASE_KEEPOUT_LO  65.0f
+#define BASE_KEEPOUT_HI  120.0f
+#define BASE_FRONT       90.0f
 static const bool       s_ramp[N_SERVOS] = { true, true, true, false };
 
 static float s_target[N_SERVOS];
@@ -126,8 +134,14 @@ void arm_init(void)
 void arm_set_joint(arm_joint_t j, float deg)
 {
     if (j >= JOINT_COUNT || isnan(deg)) return;
+    deg = clampf(deg, s_min[j], s_max[j]);
+    if (j == JOINT_BASE && deg > BASE_KEEPOUT_LO && deg < BASE_KEEPOUT_HI
+            && fabsf(deg - BASE_FRONT) > 1.0f) {
+        // zona que tapa la camara: al borde mas cercano
+        deg = (deg - BASE_KEEPOUT_LO < BASE_KEEPOUT_HI - deg) ? BASE_KEEPOUT_LO : BASE_KEEPOUT_HI;
+    }
     portENTER_CRITICAL(&s_mux);
-    s_target[j] = clampf(deg, s_min[j], s_max[j]);
+    s_target[j] = deg;
     portEXIT_CRITICAL(&s_mux);
 }
 

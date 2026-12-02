@@ -211,3 +211,23 @@ ros2 topic pub --once /mission/stop  std_msgs/msg/Empty "{}"      # parada
 - [ ] **Depósitos.** Los canastos están en la zona de inicio. Medir, con el robot parado donde queda al volver (`AT_START`), el punto de cada canasto en `base_link` y cargarlo en `deposit.points.<color>` (decimales: `[0.18, 0.08, 0.06]`). El brazo tiene que alcanzarlo: si no, el PLACE falla y la misión reintenta con la postura fija. Si los canastos quedan fuera de alcance desde una sola pose, hace falta una maniobra por color (pendiente).
 - [ ] **`time_limit`.** Cargar la duración de la prueba según el reglamento.
 - [ ] **Cómo arranca la prueba.** Si el reglamento pide un botón en el robot, la ESP32 puede publicar `/mission/start`.
+
+## Brazo teleoperado (`arm_mode: manual`)
+
+Todo autónomo (explorar, seguir flechas, acercarse al cubo, volver al inicio) menos
+el brazo, que lo maneja un operador desde `nav_monitor` (panel **BRAZO**):
+
+```bash
+ros2 launch caid_bringup caid.launch.xml arm_mode:=manual monitor:=true
+```
+
+1. Con el cubo a distancia de agarre, el robot se queda quieto y el panel muestra
+   "LA MISIÓN ESPERA AL OPERADOR". Se mueve el brazo con los sliders (ACTIVAR, HOME,
+   ABRIR / CERRAR la pinza) y se aprieta **✓ LISTO** (agarrado) o **✗ NO PUDE**
+   (se acerca de nuevo o saltea el color, como un agarre automático fallido).
+2. El robot vuelve solo al inicio y espera de nuevo: dejar el cubo en su canasto y
+   **✓ LISTO**. Sigue con el próximo color.
+
+Sin límite de tiempo esperando al operador (`manual_timeout` lo pone). El aviso va
+por `/mission/manual_done` (`std_msgs/Bool`); fuera de esos dos momentos se ignora.
+`arm_mode: auto` (por defecto) usa `manipulation_node` como siempre.

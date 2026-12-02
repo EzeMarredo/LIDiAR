@@ -29,7 +29,7 @@ import rclpy
 from rclpy.node import Node
 from rclpy.qos import qos_profile_sensor_data
 from sensor_msgs.msg import CompressedImage, Imu
-from std_msgs.msg import Bool, Float32MultiArray, Int32MultiArray
+from std_msgs.msg import Bool, Float32, Float32MultiArray, Int32MultiArray
 
 try:
     from PIL import Image, ImageTk
@@ -40,15 +40,18 @@ except ImportError:          # sudo apt install python3-pil python3-pil.imagetk
 # ---------------------------------------------------------------- configuración
 CAM_HOST = 'lidiar-cam.local'               # nombre de la ESP32-CAM (o su IP, del monitor)
 
-# (nombre, mínimo, máximo, home) — mismos límites que arm.c del firmware
+# (nombre, mínimo, máximo, home) — mismos límites que arm.c del firmware.
+# Base: 0 = derecha; entre 65 y 120 tapa la ESP32-CAM y el firmware lo lleva al borde
+# (solo 90 vale). Hombro 70 arriba, codo 30 arriba, pinza 85 cerrada / 150 abierta.
 ARM_JOINTS = [
-    ('BASE', 0, 180, 90),
-    ('HOMBRO', 15, 165, 150),
-    ('CODO', 15, 165, 30),
-    ('PINZA', 0, 180, 90),
+    ('BASE', 0, 170, 90),
+    ('HOMBRO', 70, 160, 70),
+    ('CODO', 30, 70, 70),
+    ('PINZA', 85, 150, 150),
 ]
-GRIPPER_OPEN, GRIPPER_CLOSED = 90, 30
-CAM_PRESETS = [0, 45, 90, 135, 180]
+GRIPPER_OPEN, GRIPPER_CLOSED = 150, 85
+CAM_CENTER = 140                            # servo de la cámara mirando al frente (medido)
+CAM_PRESETS = [0, 45, 90, CAM_CENTER, 180]
 WHEELS = ['FL', 'FR', 'RL', 'RR']           # orden de /wheel_ticks y /wheel_rpm
 V_MAX, W_MAX = 0.40, 6.0                    # escala de los relojes
 RPM_MAX = 250.0                             # rojo en la rueda a partir de acá
@@ -195,6 +198,15 @@ class TeleopNode(Node):
         self.cam_url = str(self.declare_parameter('camera.control_url',
                                                   f'http://{CAM_HOST}').value)
         self.cam_var = str(self.declare_parameter('camera.servo_var', 'servo').value)
+        # con camera_node corriendo, el servo va por /camera/pan/command (así camera_node
+        # sabe dónde mira la cámara y las posiciones de la percepción siguen valiendo).
+        # Tienen que coincidir con pan.center_deg / pan.sign de camera_node.
+        self.pan_center = float(self.declare_parameter('camera.pan_center_deg',
+                                                       float(CAM_CENTER)).value)
+        self.pan_sign = float(self.declare_parameter('camera.pan_sign', 1.0).value)
+        self._pan_state_t = None
+        self.pan_pub = self.create_publisher(Float32, '/camera/pan/command', 10)
+        self.create_subscription(Float32, '/camera/pan/state', self._on_pan_state, 10)
         self.cam_view = str(self.declare_parameter('camera.view', 'http').value)       # http | ros
         self.cam_stream = str(self.declare_parameter('camera.stream_url',
                                                      f'http://{CAM_HOST}:81/stream').value)
@@ -295,7 +307,16 @@ class TeleopNode(Node):
     def arm_enable(self, enable):
         self.arm_en_pub.publish(Bool(data=bool(enable)))
 
+    def _on_pan_state(self, _msg):
+        self._pan_state_t = time.time()
+
     def set_cam_servo(self, deg):
+        if self._pan_state_t is not None and time.time() - self._pan_state_t < 1.5:
+            pan = (float(deg) - self.pan_center) * self.pan_sign
+            self.pan_pub.publish(Float32(data=pan))
+            self.cam_result = (True, f'Servo cámara -> {int(deg)}° (por camera_node)')
+            return
+
         def worker():
             q = urllib.parse.urlencode({'var': self.cam_var, 'val': int(deg)})
             url = f'{self.cam_url}/control?{q}'
@@ -1090,7 +1111,7 @@ class App:
 
         cam = tk.Frame(f, bg=PANEL2, padx=10, pady=6)
         cam.pack(fill='x', pady=(12, 0))
-        self.cam_ctl = AngleControl(cam, 'SERVO CÁMARA', 0, 180, 90, YELLOW,
+        self.cam_ctl = AngleControl(cam, 'SERVO CÁMARA', 0, 180, CAM_CENTER, YELLOW,
                                     on_change=self.cam_changed, bg=PANEL2,
                                     show_real=False, presets=CAM_PRESETS)
         self.cam_ctl.frame.pack(fill='x')

@@ -2,10 +2,12 @@
 """
 Robot simulado con física (reemplaza a la ESP32 para probar navigation_node).
 
-Lee /cmd_vel y publica lo mismo que el firmware: /ultrasonic y /imu, con los
-defectos del robot real (ver maze_physics). En RViz muestra dónde está el robot
-DE VERDAD (flecha roja), para compararlo con lo que cree navigation_node (el
-modelo, TF map -> base_footprint). Si se separan, la navegación se perdió.
+Hace lo mismo que el firmware: lee /cmd_vel (lazo abierto) y /motion/cmd (control
+de movimiento de la ESP, esp_motion = motion.c) y publica /ultrasonic, /imu y
+/motion/state, con los defectos del robot real (ver maze_physics). En RViz muestra
+dónde está el robot DE VERDAD (flecha roja), para compararlo con lo que cree
+navigation_node (el modelo, TF map -> base_footprint). Si se separan, la navegación
+se perdió.
 Sin cámara: sirve para probar el movimiento y el mapa (explora todo y termina en
 EXPLORED_ALL; después RETURN vuelve al inicio).
 
@@ -17,6 +19,7 @@ y después, para que explore:
 
 import math
 
+from caid_navigation.esp_motion import EspMotion
 from caid_navigation.maze_physics import imu_msg, Maze, MAZES, Robot
 from geometry_msgs.msg import Point, Twist
 import rclpy
@@ -46,11 +49,14 @@ class SimRobot(Node):
             turn_gain=float(self.declare_parameter('turn_gain', 0.70).value),
             drift=float(self.declare_parameter('drift', 0.10).value),
             imu_bias_dps=float(self.declare_parameter('imu_bias_dps', 0.3).value),
-            imu=bool(self.declare_parameter('imu', True).value))
-        self._last_cmd = -1.0
+            imu=bool(self.declare_parameter('imu', True).value),
+            crosstalk=float(self.declare_parameter('crosstalk', 0.0).value))
+        self.esp = EspMotion()
 
         self.us_pub = self.create_publisher(Float32MultiArray, '/ultrasonic', 10)
         self.imu_pub = self.create_publisher(Imu, '/imu', 10)
+        self.motion_pub = self.create_publisher(Float32MultiArray, '/motion/state', 10)
+        self.create_subscription(Float32MultiArray, '/motion/cmd', self._on_motion, 10)
         self.marker_pub = self.create_publisher(MarkerArray, '/sim_robot/markers', 10)
         self.create_subscription(Twist, '/cmd_vel', self._on_cmd, 10)
         self.create_timer(0.02, self._tick)             # 4 pasos de física por tick
@@ -58,20 +64,22 @@ class SimRobot(Node):
         self.get_logger().info(f'Robot simulado en el laberinto {name} (celda {cell} m)')
 
     def _on_cmd(self, msg):
-        self.robot.cmd = (msg.linear.x, msg.angular.z)
-        self._last_cmd = self.robot.t
+        self.esp.set_twist(msg.linear.x, msg.angular.z, self.robot.t)
+
+    def _on_motion(self, msg):
+        self.esp.command(list(msg.data), self.robot.t)
 
     def _tick(self):
         r = self.robot
         for _ in range(4):
-            if r.t - self._last_cmd > 0.3:              # watchdog, como el firmware
-                r.cmd = (0.0, 0.0)
+            r.run_esp(self.esp)                         # watchdog incluido, como el firmware
             r.step(DT)
             us, imu = r.poll()
             if us is not None:
                 self.us_pub.publish(Float32MultiArray(data=[float(d) for d in us]))
             if imu is not None:
                 self.imu_pub.publish(imu_msg(*imu))
+                self.motion_pub.publish(Float32MultiArray(data=[float(x) for x in self.esp.state]))
         if r.collided:
             self.get_logger().warn('¡Choque!', throttle_duration_sec=2.0)
             r.collided = False

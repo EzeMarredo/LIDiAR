@@ -416,3 +416,126 @@ def test_arrow_color_switches_only_with_clear_majority():
     assert m.color == 'red'
     eff = m.on_arrow('blue', 15.0)                   # tercera azul: 3 a 1
     assert m.color == 'blue' and eff and eff[0].mode == NAV_EXPLORE and eff[0].color == 'blue'
+
+
+# ---------------- brazo teleoperado (arm_mode manual) ----------------
+def run_manual(world, params, operator, t_end=400.0):
+    """operator(m, t) -> None (sigue esperando) o True/False (avisa listo / no pude)."""
+    m = Mission(params)
+    t = 0.0
+    world.apply(m.on_start(t), t)
+    while t < t_end and m.state not in (DONE, ERROR, IDLE):
+        t = round(t + 0.05, 2)
+        world.step(m, t)
+        if m.waiting_operator():
+            ans = operator(m, t)
+            if ans is not None:
+                world.apply(m.on_manual(ans, t), t)
+    return m, t
+
+
+def _after(delay):
+    """Operador que avisa 'listo' delay s después de que la misión empieza a esperarlo."""
+    def op(m, t):
+        return True if t - m.t_state >= delay else None
+    return op
+
+
+def test_manual_arm_full_mission_without_pick_place():
+    w = FakeWorld()
+    m, _ = run_manual(w, fixed(arm_mode='manual'), _after(8.0))
+    assert m.state == DONE and m.delivered == ['red', 'green', 'blue']
+    assert not w.picks and not w.places           # el brazo automático nunca se usa
+
+
+def test_manual_arm_waits_for_operator_without_timeout():
+    # el operador tarda 2 minutos: el grasp_timeout del modo automático no aplica
+    w = FakeWorld()
+    m, _ = run_manual(w, fixed(arm_mode='manual', grasp_timeout=30.0), _after(120.0),
+                      t_end=1200.0)
+    assert m.state == DONE and m.delivered == ['red', 'green', 'blue']
+
+
+def test_manual_arm_failed_grasp_reapproaches():
+    w = FakeWorld()
+    answers = {'red': [False, True]}
+
+    def op(m, t):
+        if t - m.t_state < 2.0:
+            return None
+        if m.state == 3 and answers.get(m.color):          # GRASP
+            return answers[m.color].pop(0)
+        return True
+    m, _ = run_manual(w, fixed(arm_mode='manual'), op)
+    assert m.state == DONE and m.delivered == ['red', 'green', 'blue']
+    reds = [c for c in w.commands if c[1] == NAV_APPROACH and c[2] == 'red']
+    assert len(reds) == 2
+
+
+def test_manual_done_ignored_when_not_waiting():
+    m = Mission(fixed(arm_mode='manual'))
+    m.on_start(0.0)
+    assert m.on_manual(True, 1.0) == []           # explorando: no hace nada
+    assert m.state != DONE
+
+
+# ---------------- rastro perdido (arrow_stale) ----------------
+def _exploring(m, t, color):
+    m.on_nav_status(EXPLORING, t, color)
+
+
+def test_lost_trail_switches_to_color_seen_later():
+    m = Mission(MissionParams(persist=True, arrow_stale=60.0))
+    m.on_start(0.0)
+    m.on_arrow('red', 1.0)
+    _exploring(m, 1.5, 'red')
+    m.on_arrow('green', 30.0)                        # una sola verde: no cambia todavía
+    assert m.color == 'red'
+    assert not m.tick(50.0)
+    eff = m.tick(62.0)                               # 61 s sin flechas rojas
+    assert m.color == 'green' and m.state == 1          # EXPLORE
+    assert eff and eff[0].mode == NAV_EXPLORE and eff[0].color == 'green'
+    assert 'red' in m.remaining and 'red' not in m.skipped
+
+
+def test_lost_trail_without_other_arrows_follows_any_arrow():
+    m = Mission(MissionParams(persist=True, arrow_stale=60.0))
+    m.on_start(0.0)
+    m.on_arrow('red', 1.0)
+    _exploring(m, 1.5, 'red')
+    eff = m.tick(62.0)
+    assert m.color == '' and eff and eff[0].mode == NAV_EXPLORE and eff[0].color == ''
+    eff = m.on_arrow('blue', 70.0)                   # la próxima flecha fija el color
+    assert m.color == 'blue' and eff[0].color == 'blue'
+    m2 = Mission(MissionParams(persist=True, arrow_stale=60.0))
+    m2.on_start(0.0)
+    m2.on_arrow('red', 1.0)
+    m2.tick(62.0)
+    m2.on_arrow('red', 80.0)                         # si vuelve a ver el rojo, lo retoma
+    assert m2.color == 'red'
+
+
+def test_trail_kept_while_arrows_of_its_color_keep_appearing():
+    m = Mission(MissionParams(persist=True, arrow_stale=60.0))
+    m.on_start(0.0)
+    m.on_arrow('red', 1.0)
+    _exploring(m, 1.5, 'red')
+    for k in range(1, 6):
+        m.on_arrow('red', 40.0 * k)                  # una roja cada 40 s
+        assert not m.tick(40.0 * k + 30.0)
+    assert m.color == 'red'
+
+
+def test_stale_disabled_keeps_color():
+    m = Mission(MissionParams(persist=True, arrow_stale=0.0, explore_timeout=0.0))
+    m.on_start(0.0)
+    m.on_arrow('red', 1.0)
+    _exploring(m, 1.5, 'red')
+    m.tick(500.0)
+    assert m.color == 'red'
+
+
+def test_grasp_without_camera_detection_when_not_needed():
+    w = FakeWorld(cube_visible=False)            # de cerca la cámara no ve el cubo
+    m, _ = run(w, fixed(grasp_need_cube=False))
+    assert m.state == DONE and m.delivered == ['red', 'green', 'blue']

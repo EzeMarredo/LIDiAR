@@ -5,6 +5,7 @@
     ros2 launch caid_bringup caid.launch.xml
     ros2 launch caid_bringup caid.launch.xml rqt:=true            # ver lo que detecta la cámara
     ros2 launch caid_bringup caid.launch.xml monitor:=true        # panel: cámara, mapa, estados, sensores
+    ros2 launch caid_bringup caid.launch.xml arm_mode:=manual monitor:=true   # brazo a mano desde el panel
     ros2 launch caid_bringup caid.launch.xml mission:=false       # todo menos la misión
     ros2 launch caid_bringup caid.launch.xml agent_docker:=true   # agente micro-ROS en Docker
     ros2 launch caid_bringup caid.launch.xml cam_host:=192.168.0.57  # cámara por IP (otra red)
@@ -36,6 +37,8 @@
   <!-- IP o nombre de la ESP32-CAM (si lidiar-cam.local no resuelve en la red, la IP del monitor) -->
   <arg name="cam_host"     default="lidiar-cam.local"/>
   <arg name="domain"       default="$(env ROS_DOMAIN_ID 77)"/>
+  <!-- brazo: auto (manipulation_node) | manual (operador desde nav_monitor) -->
+  <arg name="arm_mode"     default="auto"/>
 
   <set_env name="ROS_DOMAIN_ID" value="$(var domain)"/>
 
@@ -56,7 +59,11 @@
            value="$(command 'xacro $(find-pkg-share caid_description)/urdf/armadillo.urdf.xacro')"
            type="str"/>
   </node>
-  <node pkg="joint_state_publisher" exec="joint_state_publisher" if="$(var fake_joints)"/>
+  <!-- el ángulo real del servo de la cámara lo publica camera_node en /camera/joint_states
+       (sin fake_joints, quien publique /joint_states tiene que incluir camera_pan_joint) -->
+  <node pkg="joint_state_publisher" exec="joint_state_publisher" if="$(var fake_joints)">
+    <param name="source_list" value="['/camera/joint_states']"/>
+  </node>
 
   <!-- Nodos del equipo -->
   <node pkg="caid_camera"       exec="camera_node"       output="screen" if="$(var camera)">
@@ -78,6 +85,7 @@
   </node>
   <node pkg="caid_mission"      exec="mission_node"      output="screen" if="$(var mission)">
     <param from="$(var params)"/>
+    <param name="arm_mode" value="$(var arm_mode)"/>
   </node>
 
   <node pkg="rqt_image_view" exec="rqt_image_view" args="/perception/debug_image"

@@ -7,22 +7,37 @@ manipulation_node:
       l1: 0.08                  # = l2 del URDF (hombro -> codo)
       l2: 0.17                  # = l3 del URDF + punto de agarre (0.115 + 0.055)
     elbow_up: true
+    # Ángulos de servo (grados), siempre en orden [base, hombro, codo] (+ pinza aparte).
+    # Base: 0 = derecha, 170 = izquierda. Entre 65 y 120 el brazo tapa la ESP32-CAM:
+    # solo se permite 90 (al frente; con hombro y codo arriba pasa por encima de ella).
+    # Hombro: 70 arriba, 160 abajo. Codo: 30 arriba, 70 abajo. Pinza: 85 cerrada, 150 abierta.
     servo:
-      base:     {offset_deg: 90.0, sign: 1.0,  min_deg: 0.0,  max_deg: 180.0}
-      shoulder: {offset_deg: 0.0,  sign: 1.0,  min_deg: 15.0, max_deg: 165.0}   # TODO: limites reales
-      elbow:    {offset_deg: 0.0,  sign: -1.0, min_deg: 15.0, max_deg: 165.0}   # TODO: limites reales
-    gripper: {open_deg: 90.0, closed_deg: 30.0, time: 0.6}                      # TODO: medir con el cubo
+      base:     {offset_deg: 90.0, sign: 1.0,  min_deg: 0.0,  max_deg: 170.0}
+      shoulder: {offset_deg: 0.0,  sign: 1.0,  min_deg: 70.0, max_deg: 160.0}
+      elbow:    {offset_deg: 0.0,  sign: -1.0, min_deg: 30.0, max_deg: 70.0}
+    base: {keepout: [65.0, 120.0], allowed: [90.0]}
+    gripper: {open_deg: 150.0, closed_deg: 85.0, time: 0.6}
+    # Agarre de COSTADO con postura fija: la navegación deja el cubo a 8.5 cm del
+    # ultrasónico derecho (approach.side_*) y la cámara girada a la derecha lo confirma.
+    # Secuencia: pinza abierta (si estaba cerrada, la abre) -> base -> hombro -> codo de
+    # a uno (motion.order) -> cierra la pinza (85) -> poses.carry subiendo primero
+    # (motion.order_return: hombro, codo, base) y con la pinza cerrada hasta el inicio.
+    grasp: {mode: pose}
     poses:
-      home:  [90.0, 150.0, 30.0]
-      carry: [90.0, 120.0, 60.0]
-      place: [90.0, 100.0, 80.0]
+      home:  [90.0, 70.0, 70.0]      # inicial (pinza abierta)
+      grasp: [30.0, 110.0, 40.0]     # agarre de costado (a la derecha)
+      carry: [90.0, 70.0, 70.0]      # levantar y llevar el cubo (pinza cerrada, 85)
+      place: [90.0, 120.0, 70.0]     # dejarlo: baja cerrada y abre la pinza a 150
     approach_height: 0.04
     grasp_z_offset: 0.0         # perception ya da el centro del cubo
     place_height: 0.05
     max_attempts: 2
-    motion: {timeout: 3.0, fallback_time: 1.5, tolerance_deg: 3.0, settle_time: 0.3, resend_period: 0.3}
+    # sequential: de a un servo por vez, en el orden 'order' (para que no se trabe)
+    motion: {timeout: 3.0, fallback_time: 1.5, tolerance_deg: 3.0, settle_time: 0.3,
+             resend_period: 0.3, sequential: true, order: [base, shoulder, elbow],
+             order_return: [shoulder, elbow, base]}
     verify:
-      enabled: true
+      enabled: false                 # true cuando roi esté medido (si no, todo agarre "falla")
       window: 1.0
       roi: [100.0, 150.0, 220.0, 240.0]   # TODO: zona de la imagen donde se ve el cubo en la pinza
       min_confidence: 0.5
@@ -124,6 +139,19 @@ camera_node:
     #   values: [1, 0, 1, 1345, 1040, 2484, 0, 650, 0, 11, 0]
     sensor.names:  [vflip, hmirror, awb, awb_gain, wb_mode, saturation]
     sensor.values: [1, 0, 1, 1, 2, 1]
+    # Servo de la cámara (gira izquierda-derecha). Ángulos en grados, + = izquierda,
+    # 0 = adelante. CALIBRAR: center_deg = valor del servo con la cámara mirando derecho
+    # al frente; sign = -1 si con /camera/pan/command 30 la cámara gira a la DERECHA.
+    # speed_dps = SERVO_SPEED_DPS del firmware de la ESP32-CAM (la rampa con que gira).
+    pan.enabled: true
+    # servo con la cámara mirando derecho al frente (en el panel nav_monitor es el 50:
+    # la casilla de la cámara cuenta desde el servo en 90)
+    pan.center_deg: 140.0
+    pan.sign: 1.0
+    pan.limit_deg: 140.0               # agarre de costado: totalmente a la derecha = -140 (servo 0)
+    pan.speed_dps: 180.0
+    # cámara montada al revés: true gira la imagen 180° (también desde nav_monitor)
+    image.rotate180: false
 
 mission_node:
   ros__parameters:
@@ -131,15 +159,31 @@ mission_node:
     # first_arrow: explora y fija el color de la primera flecha vista (y lo
     # mantiene hasta entregarlo). fixed: orden fijo de 'order'.
     strategy: first_arrow
-    opportunistic: true              # cubo de otro color en el camino: llevarlo y retomar
-    opp_max_range: 0.8               # m
+    # brazo: auto = agarra y suelta solo (manipulation_node); manual = todo lo demás
+    # autónomo, pero frente al cubo (y en el inicio con el cubo) el robot se queda quieto
+    # hasta que el operador mueve el brazo desde nav_monitor (panel BRAZO) y aprieta
+    # LISTO o NO PUDE. Se elige también al lanzar: caid.launch.xml arm_mode:=manual
+    arm_mode: auto
+    manual_timeout: 0.0              # s esperando al operador (0 = sin límite)
+    # brazo durante el recorrido (explorar, acercarse, volver): posición inicial; llevando
+    # el cubo, carry con la pinza cerrada. De a un servo: base, hombro, codo, pinza.
+    arm_hold.enabled: true
+    arm_hold.home: [90.0, 70.0, 70.0, 150.0]
+    arm_hold.carry: [90.0, 70.0, 70.0, 85.0]
+    # cubo de otro color pendiente a la vista: va por él aunque esté siguiendo flechas de
+    # otro color, lo lleva y después retoma (false = lo ignora)
+    opportunistic: true
+    opp_max_range: 1.5               # m
     opp_window: 0.5                  # s: se confirma con opp_min_hits detecciones
-    opp_min_hits: 4                  #    dentro de esta ventana
+    opp_min_hits: 3                  #    dentro de esta ventana
+    # false: el agarre no espera ver el cubo con la cámara (postura fija: lo ubica el
+    # ultrasónico; de cerca la cámara no lo ve y no se agarraba)
+    grasp_need_cube: false
     # La confianza de una flecha confirmada es (cuadros de acuerdo / 5) x la de YOLO:
     # con 3 de 5 y YOLO 0.45 da 0.27. Con 0.6 (y después 0.3) se descartaban casi todas.
     # El filtro contra falsos positivos es el de percepción (3 de 5 cuadros) y los
     # votos de navegación; este umbral solo saca lo muy dudoso.
-    arrow_min_confidence: 0.1
+    arrow_min_confidence: 0.5
     cube_min_confidence: 0.35
     # true: con el color fijado por la primera flecha no se rinde (recorrió todo,
     # timeout, perdió el cubo, no pudo agarrarlo): vuelve a explorar ese color.
@@ -151,6 +195,11 @@ mission_node:
     switch_margin: 2
     arrow_max_dist: 1.5              # m: flechas más lejos no fijan color (igual que navegación)
     arrow_gap: 3.0
+    # Rastro perdido: explorando arrow_stale s sin ver ninguna flecha del color fijado,
+    # lo suelta: pasa a otro color pendiente cuya flecha vio después, o si no, sigue la
+    # próxima flecha o cubo que vea (de cualquier color). Si vuelve a ver una flecha del
+    # color anterior, lo retoma. 0 = nunca suelta el color (como antes).
+    arrow_stale: 60.0
     time_limit: 0.0                  # s; cargar el de la ronda (0 = sin límite)
     # Canastos en la zona de inicio: punto [x, y, z] (m, con decimales) en
     # base_link, con el robot parado donde queda al volver (AT_START). Medirlos
@@ -163,6 +212,28 @@ mission_node:
 navigation_node:
   ros__parameters:
     rate_hz: 20.0
+    # Control de movimiento en la ESP32 (firmware con motion.c): rumbo, centrado entre
+    # las paredes, giros hasta un rumbo y freno con la pared de adelante corren en la
+    # ESP a 100 Hz con el giróscopo y los ultrasónicos de la placa (sin el retardo ni
+    # los huecos del WiFi). La navegación manda órdenes por /motion/cmd y lee
+    # /motion/state. Con el firmware viejo (no publica /motion/state) o sin IMU sigue
+    # solo, como antes, por /cmd_vel desde la PC.
+    control: {on_esp: true, state_timeout: 0.6}
+    # Ganancias propias del lazo de la ESP (se mandan solas con el robot quieto: se
+    # ajustan acá sin reflashear). Las de rumbo y centrado salen de 'centering'
+    # (k_heading, k_lateral, max_correction_deg, dead_zone, wall_max, align_*,
+    # max_angular) y las del giro de 'turn' (kp, tolerance_deg, stop_lead); side_target
+    # es el que aprende la navegación. Con on_esp, turn.min_speed y speed.turn no se usan.
+    #   rate_*: lazo de velocidad de giro (PI sobre el giróscopo): mide cuánto gira el
+    #           robot de verdad y corrige lo que los motores no hacen (un lado que empuja
+    #           más, la batería). rate_ki más alto corrige más rápido; si oscila, bajarlo.
+    #   *_ff:   giro mandado / pedido antes de corregir (el skid-steer gira menos)
+    #   fwd_diff_max: diferencia máxima entre lados avanzando, como fracción de v
+    #   turn_w_max / turn_w_min: velocidad de giro en el lugar [rad/s] (lejos / cerca)
+    #   front_k, front_v_min: frena con la pared de adelante: v <= front_k·(frontal − front_stop)
+    esp: {rate_kp: 0.6, rate_ki: 3.0, rate_i_max: 3.0, fwd_ff: 1.5, turn_ff: 1.5,
+          fwd_diff_max: 0.9, turn_w_max: 2.0, turn_w_min: 0.6, front_k: 1.5,
+          front_v_min: 0.05}
     # fused: tiempo x velocidad, corregido con la pared de enfrente (sin encoders)
     # time:  solo tiempo x velocidad | ticks: encoders (/wheel_ticks)
     odometry: fused
@@ -178,7 +249,10 @@ navigation_node:
       # siguiente (>= 80 cm). Umbrales a mitad de camino. Verificar en la pista.
       # lateral menor a esto = hay pared; mayor = abertura para doblar. 0.60 (era 0.40):
       # con 0.40 veía la abertura antes de llegar al centro del cruce y doblaba antes
-      side_wall_max: 0.60
+      # 0.45 (era 0.60): en la pista (grabación mapa_1838) una pared al costado da
+      # 0.13-0.30 y una abertura 0.57-0.69. Con 0.60 tomaba aberturas como pared, creía
+      # estar en un callejón, daba media vuelta y volvía a entrar (4 veces seguidas).
+      side_wall_max: 0.45
       front_wall_max: 0.45           # frontal menor a esto en el centro de celda = hay pared
       front_stop: 0.20               # lo que lee el frontal con el robot centrado frente a una pared: MEDIR
       side_target: 0.20              # lectura lateral con el robot centrado (se reajusta sola con dos paredes)
@@ -204,16 +278,22 @@ navigation_node:
       # va a 0.15 cuando va a ~0.23 (y a 0.05 cuando va a ~0.19): se pasa de las celdas.
       # Si se cambian MOTOR_MIN_DUTY o MAX_WHEEL_SPEED_MS en config.h, cambiar acá.
       motor_min_frac: 0.587          # 600 / 1023
+      wheel_base: 0.15             # = WHEEL_BASE_M del firmware
+      turn_ratio: 0.5              # = TURN_RATIO del firmware (motor_driver.c)
       motor_max_speed: 0.29
       side_edge_margin: 0.02         # al abrirse una pared lateral el robot está a cell/2 + esto del centro anterior
     robot: {wheel_diameter: 0.065, encoder_ppr: 20}
     # turn 4.0: con el firmware (80 % mínimo para girar, 0.29 m/s al 100 %) da ~100 % de
     # potencia, como el panel de teleop al máximo. Con 1.2 (~85 %) en la pista se trababa
     # el 39 % del tiempo (51 % hacia la derecha) y giraba a 25°/s (grabación del 30/11).
-    speed: {linear: 0.15, turn: 4.0, backup: 0.08}
+    # linear: velocidad de avance; se cambia en vivo desde nav_monitor (0.05-0.40). Arriba
+    # de 0.29 (MAX_WHEEL_SPEED_MS) los motores ya van al 100 %: no va más rápido.
+    speed: {linear: 0.40, turn: 4.0, backup: 0.08}
     centering:
       k_heading: 4.0                 # con IMU: rad/s por rad de error de rumbo
       k_lateral: 6.0                 # con IMU: rad de corrección por m de desvío
+      k_lateral_d: 0.0               # término D lateral (rad por m/s); 0 = solo P (el rumbo ya amortigua)
+      wall_max: 0.40                 # lateral menor a esto = pared para CENTRARSE (side_wall_max es para doblar)
       max_correction_deg: 12.0
       align_rate: 0.15               # corrección de la deriva del giróscopo con las paredes
       align_max_error: 0.03
@@ -254,9 +334,17 @@ navigation_node:
     # Volver al inicio (RETURN) sigue usando el mapa.
     # straight_first: sin flecha sigue derecho mientras pueda; con pared adelante dobla
     # hacia 'hand' (con la regla de la mano pura doblaba en cada abertura a la derecha).
-    decision: {strategy: reactive, hand: right, straight_first: true,
+    # strategy vision (la que se usa): primero la cámara. En cada cruce sin flecha a la
+    # vista gira a mirar cada pasillo lateral abierto (quieto look_time s); con una
+    # flecha o el cubo, la sigue; sin nada, sale por el paso menos usado de ese cruce.
+    # Prioridades en cada cruce (vision): 1) la flecha del color buscado (la sigue aunque
+    # el lateral lea cerca del umbral: arrows.trust_side) 2) el cubo a la vista 3) mirar
+    # los pasillos con la cámara 4) sin flechas: regla de la mano 'hand' (derecha:
+    # derecha, derecho, izquierda), entre los pasos menos usados de ese cruce.
+    # straight_first true: derecho antes que la mano.
+    decision: {strategy: vision, look_time: 1.0, hand: right, straight_first: false,
                settle_time: 0.6, preference: [straight, right, left], pass_through: true,
-               explore_passes: 2}
+               explore_passes: 2, seek_lead: 0.22}
     # Flechas: cada detección con posición vota un rumbo para su celda; se usa el
     # más votado con al menos min_votes. Las imágenes tomadas hasta turn_guard s
     # después de terminar un giro se descartan (llegan con la orientación vieja).
@@ -264,14 +352,60 @@ navigation_node:
     # una vista de lejos vencía antes de llegar). min_confidence: ver mission_node.
     # max_dist: flechas más lejos que esto (m) no se ubican en el mapa: medidas por el
     # tamaño del recuadro caían en cualquier celda (la misión igual toma su color).
-    arrows: {timeout: 12.0, min_confidence: 0.1, min_votes: 2, turn_guard: 0.15,
+    # Servo de la cámara: en un cruce (strategy vision) gira la CÁMARA a mirar cada
+    # pasillo lateral en vez de girar el robot. pan_look_deg: cuánto gira (+/-);
+    # pan_arrow_tol_deg: una flecha solo vale con la cámara a 0 o ~90° (+/- esto);
+    # pan_settle: s quieta antes de creerle; pan_timeout: si en ese tiempo la cámara
+    # no llega, mira girando el robot (como antes).
+    # pan_min_deg / pan_max_deg: hasta dónde gira de cada lado. Con el frente en el servo
+    # 140 (de 0 a 180), a la izquierda llega solo 40°: ese costado se mira girando el robot.
+    camera: {pan_look: true, pan_look_deg: 85.0, pan_arrow_tol_deg: 20.0, pan_settle: 0.3,
+             pan_timeout: 3.0, pan_min_deg: -90.0, pan_max_deg: 40.0}
+    arrows: {timeout: 12.0, min_confidence: 0.5, min_votes: 2, turn_guard: 0.15,
              max_dist: 1.5, wait: 1.5, ahead_y: 0.35}
     approach:
-      grasp_distance: 0.15           # x del cubo en base_link para que el brazo llegue
+      # mode side (el que se usa): agarre de COSTADO. Con la cámara al frente se acerca
+      # apuntando a que el cubo le pase por la derecha; a menos de side_handover m, la
+      # ESP avanza a pulsos hasta que el ultrasónico derecho lo mide entre side_min y
+      # side_max (medido: 8.5 cm), y la cámara girada a side_cam_pan (totalmente a la
+      # derecha: -90 en el panel = servo 0) tiene que verlo.
+      # mode front: agarre de frente con el frontal (use_front, us_*).
+      mode: side
+      side_target: 0.085
+      side_min: 0.075
+      side_max: 0.095
+      side_us_y: 0.07                # ultrasónico derecho: a esto del centro del robot (medir)
+      cube_half: 0.01                # mitad del cubo (medir)
+      # se corre de carril: paralelo al pasillo, a la distancia de la pared izquierda
+      # que deja el cubo a side_target del derecho (antes apuntaba a un punto al lado del
+      # cubo y llegaba en diagonal). k: rad de ángulo por m que le falta; ángulo máximo.
+      # El carril se calcula en un marco fijo del acercamiento (IMU + avance + cámara),
+      # no con las paredes (en zonas abiertas daba cualquier cosa).
+      side_k_lane: 5.0
+      side_max_angle_deg: 30.0
+      side_lane_tol: 0.04            # cubo cerca a menos de esto del carril: pasa a los pulsos
+      side_backoff_x: 0.55           # cubo cerca pero no a la derecha: retrocede hasta tenerlo a esto
+      side_backoffs: 2
+      side_blind: 4.0                # s siguiendo sin ver el cubo (con su posición estimada)
+      side_handover: 0.35
+      side_timeout: 20.0
+      side_cam_pan: -140.0           # respecto del frente (servo 140): servo 0
+      side_need_camera: true
+      side_cam_wait: 2.0
+      # Agarre con postura fija: con la cámara se alinea y se acerca; cuando el frontal
+      # lee menos de us_range, la ESP avanza a pulsitos hasta dejar el cubo entre us_min
+      # y us_max del ultrasónico frontal (medido: 6.0-6.5 cm). us_timeout: si no lo logra.
+      use_front: true
+      us_target: 0.063
+      us_min: 0.060
+      us_max: 0.065
+      us_range: 0.25
+      us_timeout: 15.0
+      grasp_distance: 0.15           # x del cubo en base_link para que el brazo llegue (use_front false)
       tolerance: 0.03                # 1 cm era imposible con >= 60 % de potencia mínima
       overshoot_max: 0.05            # pasarse hasta 5 cm también vale (el brazo llega): no retrocede
       target_max_x: 0.9              # 'veo el cubo' solo si está adelante, a menos de esto...
-      target_max_y: 0.15             # ...y alineado (si no, sigue explorando hacia su celda)
+      target_max_y: 0.30             # ...y en el mismo pasillo (si no, sigue explorando hacia su celda)
       kp: 1.0
       max_speed: 0.06
       fresh: 0.5                     # una detección más vieja que esto no se usa

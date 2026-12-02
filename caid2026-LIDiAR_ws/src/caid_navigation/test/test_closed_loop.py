@@ -21,7 +21,8 @@ import pytest
 rclpy = pytest.importorskip('rclpy')
 msgs = pytest.importorskip('caid_interfaces.msg')
 
-from caid_navigation.maze_physics import (  # noqa: E402,I100
+from caid_navigation.esp_motion import EspMotion  # noqa: E402,I100
+from caid_navigation.maze_physics import (  # noqa: E402
     DEFAULT_MAZE, imu_msg, Maze, MAZE_8X8, Robot)
 from caid_navigation.navigation_node import NavigationNode, Phase  # noqa: E402
 from std_msgs.msg import Float32MultiArray                       # noqa: E402
@@ -48,13 +49,27 @@ LONG_CORRIDORS = [
 class _Capture:
     def __init__(self):
         self.last = None
+        self.new = None
 
     def publish(self, msg):
-        self.last = msg
+        self.last = self.new = msg
+
+    def take(self):
+        m, self.new = self.new, None
+        return m
+
+    def get_subscription_count(self):
+        return 0
 
 
-def run_closed_loop(passages, seed=0, imu=True, overrides=None, t_max=400.0, robot_kw=None):
-    """Explora y vuelve. Devuelve un dict con el resultado (no hace asserts)."""
+def run_closed_loop(passages, seed=0, imu=True, overrides=None, t_max=400.0, robot_kw=None,
+                    esp=False):
+    """
+    Explora y vuelve. Devuelve un dict con el resultado (no hace asserts).
+
+    esp=True: el firmware nuevo, con el control de movimiento en la ESP (esp_motion =
+    motion.c): la navegación manda /motion/cmd y la ESP cierra los lazos.
+    """
     if not rclpy.ok():
         rclpy.init()
     maze = Maze(passages, cell=CONFIG['cell'])
@@ -64,14 +79,21 @@ def run_closed_loop(passages, seed=0, imu=True, overrides=None, t_max=400.0, rob
     node._now = lambda: clock[0]
     node._phase_t0 = node._last_loop_t = 0.0
     node.cmd_pub = _Capture()
+    node.motion_pub = _Capture()
     node.status_pub = _Capture()
     node.tf_pub = None
     for k, v in {**CONFIG, **(overrides or {})}.items():
         setattr(node, k, v)
+    fw = None
+    if esp:
+        node.on_esp = True
+        fw = EspMotion()
 
     def spin(until, t_limit):
         next_loop = clock[0]
         while clock[0] < t_limit:
+            if fw is not None:
+                robot.run_esp(fw)
             robot.step(0.005)
             clock[0] = robot.t
             us, im = robot.poll()
@@ -79,11 +101,20 @@ def run_closed_loop(passages, seed=0, imu=True, overrides=None, t_max=400.0, rob
                 node._on_us(Float32MultiArray(data=us))
             if im is not None:
                 node._on_imu(imu_msg(*im))
+                if fw is not None:
+                    node._on_motion_state(Float32MultiArray(data=fw.state))
             if clock[0] >= next_loop:
                 next_loop += 1.0 / node.rate
                 node._loop()
-                tw = node.cmd_pub.last
-                robot.cmd = (tw.linear.x, tw.angular.z) if tw is not None else (0.0, 0.0)
+                if fw is None:
+                    tw = node.cmd_pub.last
+                    robot.cmd = (tw.linear.x, tw.angular.z) if tw is not None else (0.0, 0.0)
+                else:
+                    m, tw = node.motion_pub.take(), node.cmd_pub.take()
+                    if m is not None:
+                        fw.command(list(m.data), robot.t)
+                    if tw is not None:
+                        fw.set_twist(tw.linear.x, tw.angular.z, robot.t)
             if robot.collided:
                 return 'choque'
             if until():
@@ -108,7 +139,7 @@ def run_closed_loop(passages, seed=0, imu=True, overrides=None, t_max=400.0, rob
         'missing': maze.cells - explored, 'wrong_edges': node_edges - true_edges,
         'robot_cell': robot.cell(), 'node_cell': node.cell_xy,
         'yaw_err': math.degrees(_heading_err(robot, node)),
-        'speed_scale': node.speed_scale}
+        'speed_scale': node.speed_scale, 'esp_used': node._esp_was_alive}
     node.destroy_node()
     return result
 
@@ -171,6 +202,58 @@ def test_maze_8x8(seed, robot_kw, speed_scale):
                            robot_kw=robot_kw, t_max=1200.0))
 
 
+@pytest.mark.parametrize('seed', range(3))
+def test_maze_with_esp_control(seed):
+    """Firmware nuevo: rumbo, centrado y giros en la ESP (/motion/cmd)."""
+    r = run_closed_loop(DEFAULT_MAZE, seed=seed, esp=True)
+    assert r['esp_used'], r
+    _check(r)
+
+
+def test_esp_control_strong_drift_and_crosstalk():
+    """
+    Robot que tira para un lado y ultrasónicos con eco cruzado.
+
+    Un lado empuja mucho más, el robot gira la mitad de lo pedido y los ultrasónicos
+    reciben ecos de otro sensor el 5 % de las veces (TRIG compartido).
+
+    El lazo de giro de la ESP mide con el giróscopo y corrige lo que los motores no
+    hacen; el filtro de saltos del firmware saca los ecos cruzados.
+    """
+    r = run_closed_loop(DEFAULT_MAZE, seed=7, esp=True, overrides={'speed_scale': 0.8},
+                        robot_kw={'drift': 0.6, 'turn_gain': 0.5, 'speed_gain': 0.75,
+                                  'imu_bias_dps': 1.0, 'crosstalk': 0.05})
+    assert r['esp_used'], r
+    _check(r)
+
+
+@pytest.mark.parametrize('seed', range(2))
+def test_maze_8x8_with_esp_control(seed):
+    r = run_closed_loop(MAZE_8X8, seed=seed, esp=True, overrides={'speed_scale': 0.9},
+                        t_max=1200.0)
+    assert r['esp_used'], r
+    _check(r)
+
+
+def test_long_corridors_with_esp_control():
+    r = run_closed_loop(LONG_CORRIDORS, seed=10, esp=True, overrides={'speed_scale': 0.9})
+    assert r['esp_used'], r
+    _check(r)
+
+
+def test_esp_control_at_max_speed_keeps_the_map():
+    """
+    A 0.40 m/s pedidos la ESP baja el avance para poder corregir el rumbo.
+
+    Sin descontarlo, la odometría sumaba de más: mapa estirado con pasillos que no
+    existen y no volvía al inicio.
+    """
+    r = run_closed_loop(DEFAULT_MAZE, seed=0, esp=True,
+                        overrides={'v_cruise': 0.40, 'speed_scale': 0.9})
+    assert r['esp_used'], r
+    _check(r)
+
+
 def test_front_spike_in_corridor_does_not_turn_back():
     """
     Un pico falso del frontal (0.15 s a 0.05 m) en medio de un pasillo libre.
@@ -228,6 +311,13 @@ def test_front_spike_in_corridor_does_not_turn_back():
 if __name__ == '__main__':
     for name, passages in (('laberinto', DEFAULT_MAZE), ('pasillos largos', LONG_CORRIDORS),
                            ('8x8', MAZE_8X8)):
+        for seed in range(3):
+            r = run_closed_loop(passages, seed=seed, overrides={'speed_scale': 0.9},
+                                t_max=1200.0, esp=True)
+            print(f'{name:16s} ESP        seed={seed}: explorar={r["explore"]:8s} '
+                  f'volver={r["back"]:8s} t={r["t_total"]:6.1f}s '
+                  f'faltan={len(r["missing"])} aristas_falsas={len(r["wrong_edges"])} '
+                  f'error_rumbo={r["yaw_err"]:+.1f}°')
         for imu in (True, False):
             # las dos variantes con la velocidad medida (0.9 contra 0.85 real); sin IMU,
             # además con el tiempo de giro calibrado: 90° / (1.2 rad/s x 0.7 que gira de verdad)

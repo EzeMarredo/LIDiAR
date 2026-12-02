@@ -113,6 +113,13 @@ class YoloDetector:
             self.input_name = inp.name
             shp = inp.shape                       # [1, 3, H, W] (fijo en el export)
             self.imgsz = int(shp[2]) if isinstance(shp[2], int) else (imgsz or 640)
+            # primera inferencia en vacío: con CUDA la primera tarda segundos (carga de
+            # kernels) y, si es la del primer cuadro, las imágenes siguientes llegan viejas
+            try:
+                self.sess.run(None, {self.input_name: np.zeros(
+                    (1, 3, self.imgsz, self.imgsz), np.float32)})
+            except Exception:  # noqa: B902
+                pass
             meta = self.sess.get_modelmeta().custom_metadata_map
             if 'names' in meta:                   # Ultralytics guarda las clases en el ONNX
                 try:

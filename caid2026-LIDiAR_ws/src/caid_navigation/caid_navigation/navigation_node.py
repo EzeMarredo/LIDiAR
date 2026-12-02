@@ -33,6 +33,14 @@ El IMU mide el rumbo θ y los ultrasónicos el desvío lateral e = (izq − der)
 el término de rumbo amortigua y el lateral lleva al centro, sin derivar señales
 ruidosas. Con paredes a la vista, la corrección promedio también corrige θ_ref
 (la deriva del giróscopo): ver _steer().
+Control en la ESP (control.on_esp): con el firmware nuevo, el lazo de rumbo, el
+centrado, el giro hasta un rumbo y el freno con la pared de adelante corren en la
+ESP32 a 100 Hz con sus propios sensores (motion.c; sin el retardo ni los huecos del
+WiFi), con un lazo de velocidad de giro medido por el giroscopo que corrige lo que
+los motores no hacen. Este nodo manda órdenes de alto nivel por /motion/cmd
+("avanzá a v con este rumbo", "girá hasta este rumbo") y lee /motion/state. Si la
+ESP no publica /motion/state (firmware viejo) o no hay IMU, todo sigue como antes
+por /cmd_vel. Las ganancias de la ESP salen de este nodo (sección esp del yaml).
 Flechas: la cámara ve hasta ~0.9 m, o sea 2 celdas adelante, así que una flecha
 vista no es necesariamente de la celda donde está el robot. Si percepción manda
 la posición de la flecha (position_valid), se ubica en la grilla: la flecha está
@@ -52,13 +60,14 @@ import math
 
 from caid_interfaces.msg import (ArrowDetection, ArrowDetectionArray, CubeDetection,
                                  NavCommand, NavStatus)
+from caid_navigation import esp_motion
 from geometry_msgs.msg import TransformStamped, Twist
-from rcl_interfaces.msg import ParameterDescriptor
+from rcl_interfaces.msg import ParameterDescriptor, SetParametersResult
 import rclpy
 from rclpy.node import Node
 from rclpy.qos import qos_profile_sensor_data
 from sensor_msgs.msg import Imu
-from std_msgs.msg import Float32MultiArray, Int32MultiArray, String
+from std_msgs.msg import Float32, Float32MultiArray, Int32MultiArray, String
 from tf2_ros import TransformBroadcaster
 
 DXY = ((0, 1), (1, 0), (0, -1), (-1, 0))          # rumbo 0..3 -> paso en la grilla
@@ -66,6 +75,7 @@ START = (0, 0)
 FIRST_CELL = (0, 1)
 REL = {'straight': 0, 'right': 1, 'left': -1}
 REL_NAME = {0: 'recto', 1: 'derecha', -1: 'izquierda', 2: 'media vuelta'}
+WAIT = 'wait'               # decisión: todavía no (mirando con la cámara)
 ARROW_REL = {ArrowDetection.FORWARD: 0, ArrowDetection.LEFT: -1,
              ArrowDetection.RIGHT: 1, ArrowDetection.BACK: 2}
 
@@ -159,6 +169,9 @@ class NavigationNode(Node):
         # Velocidad real ~ max_speed * PWM: con min_frac 0.6, pedir 0.05 o 0.15 da
         # casi lo mismo. 0 = proporcional (firmware sin potencia mínima).
         self.motor_min_frac = float(self._p('odom.motor_min_frac', 0.0))
+        # firmware: distancia entre ruedas y "turn > turn_ratio·v" = modo giro en el lugar
+        self.wheel_base = float(self._p('odom.wheel_base', 0.15))
+        self.fw_turn_ratio = float(self._p('odom.turn_ratio', 0.5))
         self.motor_max_speed = float(self._p('odom.motor_max_speed', 0.29))
         self.edge_margin = float(self._p('odom.side_edge_margin', 0.02))
 
@@ -175,6 +188,13 @@ class NavigationNode(Node):
         self.max_corr = math.radians(float(self._p('centering.max_correction_deg', 12.0)))
         self.align_rate = float(self._p('centering.align_rate', 0.15))
         self.align_max_e = float(self._p('centering.align_max_error', 0.03))
+        # pared lateral para CENTRARSE (distinto de maze.side_wall_max, que es para ver
+        # aberturas): con 0.60 tomaba como pared lo que veía de reojo en un cruce y
+        # se tiraba contra la esquina
+        self.center_wall = float(self._p('centering.wall_max', 0.40))
+        self.k_lat_d = float(self._p('centering.k_lateral_d', 0.0))
+        self._lat_prev = None                           # (t, e) de la lectura anterior
+        self._lat_rate = 0.0                            # de/dt [m/s], filtrado
 
         self.turn_mode = str(self._p('turn.mode', 'imu'))              # imu | time | ticks
         self.turn_tol = math.radians(float(self._p('turn.tolerance_deg', 2.0)))
@@ -205,11 +225,42 @@ class NavigationNode(Node):
         self.us_fresh = float(self._p('decision.us_fresh', 0.5))   # s de antigüedad máxima
         # reactive: en cada cruce decide con lo que ve (cubo > flecha > regla de la
         # mano), sin depender del mapa. map: exploración por mapa de celdas (anterior).
-        self.reactive = str(self._p('decision.strategy', 'map')) == 'reactive'
+        strategy = str(self._p('decision.strategy', 'map'))
+        # vision: primero la cámara. En cada cruce sin flecha conocida gira a mirar
+        # cada pasillo lateral antes de elegir; sin nada a la vista, el paso menos
+        # usado (Trémaux). reactive: regla de la mano. Las dos sin depender del mapa.
+        self.vision = strategy == 'vision'
+        self.reactive = strategy in ('reactive', 'vision')
+        self.look_time = float(self._p('decision.look_time', 1.0))
+        self._look = None               # cruce en curso: {'cell', 'todo', 'opts', 'back'}
+        self._look_after_turn = False
+        # Servo de la cámara (gira izquierda-derecha): en un cruce se gira la cámara
+        # para mirar los pasillos laterales en vez de girar el robot entero
+        self.pan_look = bool(self._p('camera.pan_look', True))
+        self.pan_look_deg = float(self._p('camera.pan_look_deg', 85.0))
+        self.pan_arrow_tol = float(self._p('camera.pan_arrow_tol_deg', 20.0))
+        self.pan_settle = float(self._p('camera.pan_settle', 0.3))
+        self.pan_timeout = float(self._p('camera.pan_timeout', 3.0))
+        # hasta dónde gira la cámara de cada lado (el servo no está centrado en 90: un
+        # lado llega menos). Un pasillo que no se alcanza a mirar se mira girando el robot.
+        self.pan_min = float(self._p('camera.pan_min_deg', -90.0))
+        self.pan_max = float(self._p('camera.pan_max_deg', 90.0))
+        self.pan_deg = 0.0              # ángulo actual de la cámara (+ = izquierda)
+        self._pan_t = None              # último /camera/pan/state
+        self._pan_moved_t = -1e9        # última vez que la cámara se movió
+        self._pan_cmd = None
+        self._pan_cmd_t = -1e9
+        self._pan_failed = False
+        self.taken = {}                 # (celda, rumbo absoluto) -> veces que salió por ahí
         self.hand = str(self._p('decision.hand', 'right'))            # right | left
         # sin flecha: true = sigue derecho mientras pueda y dobla (hacia 'hand') solo
         # con pared adelante; false = regla de la mano (dobla en cada abertura de ese lado)
         self.straight_first = bool(self._p('decision.straight_first', False))
+        # tras un callejón sin salida: avanzando, al abrirse un costado se centra
+        # en la abertura (seek_lead m más) y dobla ahí
+        self.seek_lead = float(self._p('decision.seek_lead', 0.22))
+        self._seek_side = False
+        self._side_seen_at = None
         self.preference = [REL[s] for s in
                            self._p('decision.preference', ['straight', 'right', 'left'])]
 
@@ -225,6 +276,9 @@ class NavigationNode(Node):
         self.arrow_min_conf = float(self._p('arrows.min_confidence', 0.6))
         self.arrow_min_votes = int(self._p('arrows.min_votes', 2))
         self.arrow_turn_guard = float(self._p('arrows.turn_guard', 0.15))   # s tras un giro
+        # una flecha que apunta a un costado que el sensor da cerrado por poco: si ese
+        # lateral lee más que esto (m), se le cree a la flecha (no hay pared pegada)
+        self.arrow_trust_side = float(self._p('arrows.trust_side', 0.35))
 
         self.grasp_x = float(self._p('approach.grasp_distance', 0.15))
         self.app_tol = float(self._p('approach.tolerance', 0.01))
@@ -238,6 +292,87 @@ class NavigationNode(Node):
         self.app_fresh = float(self._p('approach.fresh', 0.5))
         self.app_lost = float(self._p('approach.lost_timeout', 2.0))
         self.cube_min_conf = float(self._p('approach.min_confidence', 0.5))
+        # Agarre con postura fija: el cubo tiene que quedar a us_min..us_max del
+        # ultrasónico frontal. Con la cámara se alinea y se acerca; cuando el frontal lee
+        # menos de us_range, ajuste fino con el frontal (en la ESP, a pulsos).
+        self.app_us = bool(self._p('approach.use_front', False))
+        self.app_us_target = float(self._p('approach.us_target', 0.063))
+        self.app_us_min = float(self._p('approach.us_min', 0.060))
+        self.app_us_max = float(self._p('approach.us_max', 0.065))
+        self.app_us_range = float(self._p('approach.us_range', 0.25))
+        self.app_us_timeout = float(self._p('approach.us_timeout', 15.0))
+        self._app_us_t0 = None
+        # Agarre de COSTADO (approach.mode: side): con la cámara al frente se acerca
+        # apuntando a que el cubo le pase por la derecha; cerca, la ESP avanza a pulsos
+        # hasta que el ultrasónico derecho lo mide a side_min..side_max, y la cámara
+        # girada a la derecha (side_cam_pan) confirma que lo ve. Ahí APPROACH_DONE.
+        self.app_mode = str(self._p('approach.mode', 'front'))         # front | side
+        # distancia de agarre al ultrasónico derecho (OJO: no es maze.side_target, la
+        # lectura lateral con el robot centrado; antes se pisaban y el centrado creía
+        # que centrado era estar a 8.5 cm de la pared)
+        self.side_target_us = float(self._p('approach.side_target', 0.085))
+        self.side_min = float(self._p('approach.side_min', 0.075))
+        self.side_max = float(self._p('approach.side_max', 0.095))
+        self.side_us_y = float(self._p('approach.side_us_y', 0.07))   # ultrasónico derecho
+        self.cube_half = float(self._p('approach.cube_half', 0.01))
+        self.side_handover = float(self._p('approach.side_handover', 0.35))
+        self.side_timeout = float(self._p('approach.side_timeout', 20.0))
+        self.side_cam_pan = float(self._p('approach.side_cam_pan', -90.0))
+        self.side_need_cam = bool(self._p('approach.side_need_camera', True))
+        self.side_cam_wait = float(self._p('approach.side_cam_wait', 2.0))
+        self.side_pulse = float(self._p('approach.side_pulse', 0.12))     # s por pulso
+        self.side_max_pulses = int(self._p('approach.side_max_pulses', 60))
+        self.side_front_min = float(self._p('approach.side_front_min', 0.08))
+        self._side_phase = None         # None (cámara) | 'creep' | 'confirm'
+        self._side_t = 0.0
+        self._side_cam_t = None
+        self._side_pulse = None         # pulsos: {'end', 'mark', 'n', 'dir', 'near', 'yaw'}
+        # pared adelante mientras se acerca con la cámara: retrocede y vuelve a apuntar
+        self.side_front_guard = float(self._p('approach.side_front_guard', 0.15))
+        self.side_backoffs = int(self._p('approach.side_backoffs', 2))
+        # cubo perdido de vista estando a menos de esto (m): sigue con los pulsos
+        self.side_lost_close = float(self._p('approach.side_lost_close', 0.60))
+        self._side_backoff_n = 0
+        self._side_track_pan = None     # la cámara sigue al cubo mientras se acerca
+        # Ponerse de costado PARALELO: en vez de apuntar a un punto al lado del cubo
+        # (llegaba en diagonal), se corre de carril: va paralelo al pasillo a la
+        # distancia de la pared izquierda que deja el cubo a side_target del derecho.
+        self.side_k_lane = float(self._p('approach.side_k_lane', 5.0))   # rad por m
+        self.side_max_ang = math.radians(float(self._p('approach.side_max_angle_deg', 30.0)))
+        # retrocede hasta tener el cubo a esto (m) para poder correrse de carril
+        self.side_backoff_x = float(self._p('approach.side_backoff_x', 0.55))
+        self.side_lane_tol = float(self._p('approach.side_lane_tol', 0.04))
+        self.side_blind = float(self._p('approach.side_blind', 4.0))   # s sin ver el cubo
+        # Marco fijo del acercamiento: origen donde empezó, x a lo largo de psi. La pose
+        # del robot sale del IMU y del avance; la del cubo, de la cámara. (Antes el carril
+        # se medía con la pared izquierda: en zonas abiertas daba cualquier cosa.)
+        self._sf = None
+        self._side_backoff_wall = False
+        self._us_count = 0              # lecturas ultrasónicas recibidas
+
+        # ---------- control en la ESP (/motion/cmd) ----------
+        self.on_esp = bool(self._p('control.on_esp', False))
+        self.esp_state_timeout = float(self._p('control.state_timeout', 0.6))
+        # ganancias que se mandan a la ESP: las que ya existen acá (centering, turn) se
+        # reusan; las propias del lazo de la ESP van en esp.*
+        shared = {'k_heading': self.k_head, 'k_lateral': self.k_lat,
+                  'max_correction_deg': math.degrees(self.max_corr), 'dead_zone': self.dead,
+                  'center_wall': self.center_wall, 'align_rate': self.align_rate,
+                  'align_max_error': self.align_max_e, 'w_max': self.w_max,
+                  'turn_kp': self.turn_kp, 'turn_tol_deg': math.degrees(self.turn_tol),
+                  'turn_stop_lead': self.stop_lead}
+        self.esp_params = {}
+        for name, default in esp_motion.PARAMS_DEFAULT:
+            if name == 'side_target':
+                continue                    # el aprendido (self.side_target)
+            self.esp_params[name] = float(self._p(f'esp.{name}', shared.get(name, default)))
+        self._esp_req = None            # orden de este ciclo: [modo, ...]
+        self._esp_key = None            # (fase, inicio de fase, modo): otra = seq nuevo
+        self._esp_seq = 0
+        self._esp_state = None          # (t, [seq, modo, estado, ...]) de /motion/state
+        self._esp_params_t = -1e9
+        self._esp_stop_ticks = 0
+        self._esp_was_alive = False
 
         self.publish_tf = bool(self._p('tf.publish', True))
         self.map_frame = str(self._p('tf.map_frame', 'map'))
@@ -258,7 +393,8 @@ class NavigationNode(Node):
         self._reanchors = 0                             # veces que se perdió
         self.hand_now = self.hand                       # mano en uso (cambia en una isla)
         self.loop_seen = set()                          # (celda, rumbo) decididos sin flecha
-        self.react_arrows = {}                          # color -> (t, rumbo absoluto)
+        # color -> (t, rumbo absoluto, y en base_link, rumbo del robot al verla)
+        self.react_arrows = {}
         self._last_opened = []
         self._inside_start = False
         self._avoid_next = set()                        # rel a evitar en la próxima decisión
@@ -272,6 +408,8 @@ class NavigationNode(Node):
         self._prev_e = None
         self._prev_t = 0.0
         self.ticks = None                               # (izq, der) pulsos acumulados
+        self._ticks_first = None                        # primera lectura de los encoders
+        self._ticks_alive = False                       # alguna vez cambiaron
         self._last_ticks = None
         self.yaw = self.yaw_rate = 0.0                  # último dato del IMU
         self.imu_status = 0
@@ -302,6 +440,11 @@ class NavigationNode(Node):
 
         # ---------- ROS ----------
         self.cmd_pub = self.create_publisher(Twist, '/cmd_vel', 10)
+        self.motion_pub = self.create_publisher(Float32MultiArray, '/motion/cmd', 10)
+        self.create_subscription(Float32MultiArray, '/motion/state', self._on_motion_state,
+                                 qos_profile_sensor_data)
+        self.pan_pub = self.create_publisher(Float32, '/camera/pan/command', 10)
+        self.create_subscription(Float32, '/camera/pan/state', self._on_pan_state, 10)
         self.status_pub = self.create_publisher(NavStatus, '/navigation/status', 10)
         # mapa en JSON para el panel nav_monitor (caid_teleop)
         self.map_pub = self.create_publisher(String, '/navigation/map', 10)
@@ -320,9 +463,35 @@ class NavigationNode(Node):
         self.create_timer(0.1, self._publish_status)
         self.create_timer(0.5, self._publish_map)
 
+        # en vivo (panel nav_monitor o ros2 param set): velocidad de avance
+        self.add_on_set_parameters_callback(self._on_set_params)
+
         self.get_logger().info(
             f'navigation_node listo (celda {self.cell} m, odometría {self.odom_mode}, '
-            f'giros por {self.turn_mode}, pasar de largo por pasillos: {self.pass_through})')
+            f'giros por {self.turn_mode}, pasar de largo por pasillos: {self.pass_through}, '
+            f'control en la ESP: {self.on_esp})')
+
+    V_LIN_RANGE = (0.05, 0.40)      # m/s: speed.linear que se acepta en vivo
+
+    def _on_set_params(self, params):
+        for p in params:
+            if p.name == 'speed.linear':
+                try:
+                    v = float(p.value)
+                except (TypeError, ValueError):
+                    return SetParametersResult(successful=False, reason='tiene que ser un número')
+                lo, hi = self.V_LIN_RANGE
+                if not lo <= v <= hi:
+                    return SetParametersResult(successful=False,
+                                               reason=f'fuera de rango ({lo}-{hi} m/s)')
+        for p in params:
+            if p.name == 'speed.linear':
+                self.v_cruise = float(p.value)
+                # la escala de velocidad aprendida es para la velocidad de antes: se
+                # vuelve a medir sola con la próxima pared (odom.adapt_speed_scale)
+                self._front_prev = None
+                self.get_logger().info(f'velocidad de avance: {self.v_cruise:.2f} m/s')
+        return SetParametersResult(successful=True)
 
     # ================= helpers =================
     def _p(self, name, default):
@@ -359,6 +528,8 @@ class NavigationNode(Node):
         self.hand_now = getattr(self, 'hand', 'right')
         self.turn_fails = {}        # (celda, rumbo) -> giros trabados hacia ahí
         self.outside = set()        # celdas que resultaron afuera del laberinto
+        self.walls = set()          # pasos que los sensores vieron cerrados (para volver)
+        self._pan_failed = False
 
     def _start(self, phase):
         self.phase = phase
@@ -379,7 +550,29 @@ class NavigationNode(Node):
     def _open_neighbors(self, cell):
         return [n for n in (step(cell, h) for h in range(4)) if edge(cell, n) in self.edges]
 
-    def _bfs(self, start, is_goal):
+    def _hopeful_neighbors(self, cell):
+        """
+        Vecinos para volver cuando el mapa no tiene camino.
+
+        Navegando por flechas la celda estimada se corre y el mapa queda cortado
+        (o un "trabado" falso cerró el único paso): volver decía "no conozco un
+        camino" con el inicio a la vista. Acá vale cualquier paso entre celdas
+        recorridas que los sensores no hayan visto cerrado; si al final hay pared,
+        el robot frena contra ella, la anota y busca otro.
+        """
+        out = []
+        for n in (step(cell, h) for h in range(4)):
+            e = edge(cell, n)
+            if e in self.edges:
+                out.append(n)
+            elif (e not in self.walls and n in self.visited and n != START
+                    and cell != START and n not in self.outside
+                    and cell not in self.outside):
+                out.append(n)
+        return out
+
+    def _bfs(self, start, is_goal, neighbors=None):
+        neighbors = neighbors or self._open_neighbors
         prev = {start: None}
         q = deque([start])
         while q:
@@ -390,7 +583,7 @@ class NavigationNode(Node):
                     path.append(c)
                     c = prev[c]
                 return path[::-1]
-            for n in self._open_neighbors(c):
+            for n in neighbors(c):
                 if n not in prev:
                     prev[n] = c
                     q.append(n)
@@ -422,6 +615,128 @@ class NavigationNode(Node):
         return (self.imu_status == 2 and self.imu_t is not None
                 and self._now() - self.imu_t <= self.imu_timeout)
 
+    def _esp_alive(self):
+        """La ESP tiene el control nuevo (publica /motion/state) y llegó hace poco."""
+        return (self.on_esp and self._esp_state is not None
+                and self._now() - self._esp_state[0] <= self.esp_state_timeout)
+
+    def _esp_ready(self):
+        """Se puede delegar el movimiento a la ESP (con IMU y rumbo de referencia)."""
+        return self._esp_alive() and self._imu_ok() and self.yaw_target is not None
+
+    def _esp_request(self, mode, *args):
+        """Orden de este ciclo para /motion/cmd. Devuelve su número de secuencia."""
+        key = (self.phase, self._phase_t0, mode)
+        if key != self._esp_key:
+            self._esp_key = key
+            self._esp_seq += 1
+        self._esp_req = [float(self._esp_seq), float(mode)] + [float(a) for a in args]
+        return self._esp_seq
+
+    def _esp_fwd(self, v, lateral, align=False, front_stop=0.0):
+        flags = ((esp_motion.FLAG_LATERAL if lateral else 0)
+                 | (esp_motion.FLAG_ALIGN if align else 0))
+        yaw = math.atan2(math.sin(self.yaw_target), math.cos(self.yaw_target))
+        return self._esp_request(esp_motion.FWD, v, yaw, front_stop, flags)
+
+    def _on_motion_state(self, msg):
+        if len(msg.data) >= 3:
+            self._esp_state = (self._now(), list(msg.data))
+            if self.on_esp and not self._esp_was_alive:
+                self._esp_was_alive = True
+                self.get_logger().info('La ESP tiene el control de movimiento (/motion/state): '
+                                       'rumbo, centrado y giros corren en la ESP')
+
+    def _publish_motion(self, tw):
+        """Publica la orden del ciclo en /motion/cmd (y, quieto, las ganancias)."""
+        req = self._esp_req
+        if req is None:
+            if tw.linear.x == 0.0 and tw.angular.z == 0.0:
+                self._esp_request(esp_motion.STOP)
+            else:                           # sin IMU: lazo abierto, como /cmd_vel
+                self._esp_request(esp_motion.VEL, tw.linear.x, tw.angular.z)
+            req = self._esp_req
+        stopped = int(req[1]) == esp_motion.STOP
+        self._esp_stop_ticks = self._esp_stop_ticks + 1 if stopped else 0
+        now = self._now()
+        # Las ganancias van en otro mensaje del mismo tópico. La ESP guarda solo el
+        # último mensaje sin leer: se mandan en lugar de un STOP con el robot ya
+        # frenado (nunca en lugar de una orden de movimiento).
+        if self._esp_stop_ticks >= 3 and now - self._esp_params_t >= 1.0:
+            self._esp_params_t = now
+            vals = [self.side_target if n == 'side_target' else self.esp_params[n]
+                    for n in esp_motion.PARAM_NAMES]
+            self.motion_pub.publish(Float32MultiArray(
+                data=[0.0, float(esp_motion.PARAMS)] + vals))
+            return
+        self.motion_pub.publish(Float32MultiArray(data=req))
+
+    # ---------- servo de la cámara ----------
+    def _on_pan_state(self, msg):
+        deg, now = float(msg.data), self._now()
+        if self._pan_t is not None and abs(deg - self.pan_deg) > 0.5:
+            self._pan_moved_t = now
+        self.pan_deg, self._pan_t = deg, now
+
+    def _pan_alive(self):
+        return self._pan_t is not None and self._now() - self._pan_t <= 1.0
+
+    def _pan_usable(self):
+        """Se puede mirar los pasillos girando la cámara (en vez del robot)."""
+        return self.vision and self.pan_look and self._pan_alive() and not self._pan_failed
+
+    def _set_pan(self, deg):
+        """Pide un ángulo a la cámara (solo si cambia, o si no llegó en 1 s)."""
+        now = self._now()
+        if (deg != self._pan_cmd or (now - self._pan_cmd_t > 1.0
+                                     and abs(self.pan_deg - deg) > 3.0)):
+            self._pan_cmd, self._pan_cmd_t = deg, now
+            self.pan_pub.publish(Float32(data=float(deg)))
+
+    def _pan_ready(self, deg):
+        """La cámara llegó al ángulo y está quieta hace pan_settle s."""
+        return (self._pan_alive() and abs(self.pan_deg - deg) <= 3.0
+                and self._now() - self._pan_moved_t >= self.pan_settle)
+
+    def _pan_look_step(self):
+        """
+        Mirando un pasillo con la cámara girada: True mientras hay que esperar.
+
+        Espera que la cámara llegue al ángulo y mira look_time s; después saca ese
+        pasillo de la lista y deja que la decisión siga (el próximo pasillo, o elegir).
+        """
+        lk = self._look
+        if lk is None or lk.get('pan_dir') is None or lk.get('found') is not None:
+            return False
+        now = self._now()
+        if (not self._pan_ready(lk['pan_deg']) and self._pan_alive()
+                and self._pan_moved_t > lk['pan_t0']       # se movió (no es un servo muerto)
+                and now - lk['pan_t0'] > 0.5 and now - self._pan_moved_t >= self.pan_settle
+                and abs(self.pan_deg - lk['pan_deg']) > 3.0):
+            # la cámara se quedó quieta antes de llegar: el servo no da para ese lado
+            if abs(self.pan_deg) >= 90.0 - self.pan_arrow_tol:
+                lk['pan_deg'] = self.pan_deg        # llega lo suficiente: se usa así
+            else:
+                lk['robot_look'] = lk['pan_dir']    # ese costado se mira girando el robot
+                lk['pan_dir'] = None
+                self.get_logger().info('la cámara no llega a mirar ese pasillo: giro el robot')
+                return False
+        if not self._pan_ready(lk['pan_deg']):
+            if now - lk['pan_t0'] > self.pan_timeout:
+                self._pan_failed = True
+                lk['pan_dir'] = None
+                self.get_logger().warn('la cámara no gira (sin respuesta del servo): miro '
+                                       'los pasillos girando el robot')
+                return False
+            return True
+        if lk.get('pan_seen_t') is None:
+            lk['pan_seen_t'] = now
+        if now - lk['pan_seen_t'] < self.look_time:
+            return True
+        lk['todo'] = [d for d in lk['todo'] if d != lk['pan_dir']]
+        lk['pan_dir'] = None
+        return False
+
     def _yaw_now(self):
         """
         Yaw estimado en este instante.
@@ -435,8 +750,8 @@ class NavigationNode(Node):
     def _lateral_error(self):
         """Desvío lateral [m] (> 0: más cerca de la derecha) y si se ven las dos paredes."""
         l, r = self.left, self.right
-        lw = l is not None and l < self.side_wall
-        rw = r is not None and r < self.side_wall
+        lw = l is not None and l < self.center_wall
+        rw = r is not None and r < self.center_wall
         if lw and rw:
             return (l - r) / 2.0, True
         # con una sola pared se usa la distancia que da estar centrado (side_target)
@@ -452,6 +767,7 @@ class NavigationNode(Node):
             return
         self.front, self.left, self.right = [d if d >= 0.0 else None for d in msg.data[:3]]
         self._us_t = self._now()
+        self._us_count += 1
         self._us_hist.append((self.front, self.left, self.right))
         f, prev = self.front, self._front_raw_prev
         if f is not None and prev is not None and abs(f - prev) <= self.front_jump:
@@ -460,6 +776,15 @@ class NavigationNode(Node):
             self._front_steady = 0
         self._front_raw_prev = f
         self._learn_side_target()
+        e, _ = self._lateral_error()
+        t = self._us_t
+        if e is None:
+            self._lat_prev, self._lat_rate = None, 0.0
+        else:
+            if self._lat_prev is not None and 0.0 < t - self._lat_prev[0] < 0.5:
+                rate = (e - self._lat_prev[1]) / (t - self._lat_prev[0])
+                self._lat_rate += 0.5 * (rate - self._lat_rate)
+            self._lat_prev = (t, e)
         self._update_centering()
         if self.odom_mode == 'fused':
             self._front_fix()
@@ -497,9 +822,9 @@ class NavigationNode(Node):
         """
         l, r = self.left, self.right
         if (self.learn_side and self.phase == Phase.MOVE and l is not None and r is not None
-                and l < self.side_wall and r < self.side_wall):
+                and l < self.center_wall and r < self.center_wall):
             c = (l + r) / 2.0
-            if 0.02 < c < self.side_wall:
+            if 0.02 < c < self.center_wall:
                 self.side_target += 0.1 * (c - self.side_target)
 
     def _front_trusted(self):
@@ -526,11 +851,31 @@ class NavigationNode(Node):
             return True
         return abs(self._yaw_now() - self.yaw_target) <= self.front_max_yaw
 
+    def _esp_v_cap(self):
+        """
+        Avance máximo que deja la ESP mientras corrige el rumbo (control en la ESP).
+
+        A velocidad alta los dos lados van casi al 100 %: para poder girar, motion.c baja
+        el avance a MAX_WHEEL_SPEED - |giro|·wheel_base/2 (mínimo 30 %). El giro que
+        manda está en /motion/state. Sin descontarlo, la odometría sumaba de más y el
+        mapa se estiraba.
+        """
+        st = self._esp_state[1] if self._esp_alive() else None
+        if st is None or len(st) < 7 or int(st[1]) != esp_motion.FWD:
+            return None
+        vm = self.motor_max_speed
+        u = abs(float(st[6])) * self.wheel_base / 2.0
+        return max(vm - u, 0.3 * vm)
+
     def _motor_speed(self, v):
         """Velocidad que da el firmware para un comando v (sin speed_scale), con signo."""
         a = abs(v)
         if a < 1e-3:
             return 0.0
+        cap = self._esp_v_cap()
+        if cap is not None and a > cap:
+            a = cap
+            v = math.copysign(cap, v)
         if self.motor_min_frac <= 0.0:
             return v
         vm = self.motor_max_speed
@@ -624,6 +969,13 @@ class NavigationNode(Node):
             self.ticks = ((d[0] + d[2]) / 2.0, (d[1] + d[3]) / 2.0)
         elif len(d) >= 2:                       # [izq, der]
             self.ticks = (d[0], d[1])
+        if self.ticks is not None and not self._ticks_alive:
+            # encoders sin conectar publican [0, 0, 0, 0] siempre: con eso "no avanza"
+            # y daba trabado a los 1.5 s en cualquier pasillo largo
+            if self._ticks_first is None:
+                self._ticks_first = self.ticks
+            elif self.ticks != self._ticks_first:
+                self._ticks_alive = True
 
     def _on_arrows(self, msg):
         if self.phase == Phase.TURN:        # la dirección relativa cambia mientras gira
@@ -634,6 +986,14 @@ class NavigationNode(Node):
         stamp = msg.header.stamp.sec + msg.header.stamp.nanosec * 1e-9
         if stamp and stamp < self._turn_end_t + self.arrow_turn_guard:
             return
+        q = 0                           # cámara girada: cuartos de vuelta a la izquierda
+        if self._pan_alive():
+            if stamp and stamp < self._pan_moved_t + self.pan_settle:
+                return                  # imagen con la cámara girando
+            q = int(round(self.pan_deg / 90.0))
+            if abs(self.pan_deg - 90.0 * q) > self.pan_arrow_tol:
+                return                  # en diagonal: no se sabe a qué pared mira
+        lk = self._look
         for a in msg.arrows:
             rel = ARROW_REL.get(a.direction)
             color = a.color.strip().lower()
@@ -643,13 +1003,16 @@ class NavigationNode(Node):
                 continue
             if rel is None or not color or a.confidence < self.arrow_min_conf:
                 continue
-            abs_dir = (self.heading + rel) % 4
+            abs_dir = (self.heading - q + rel) % 4
+            if (lk is not None and lk.get('pan_dir') is not None and q != 0
+                    and (not self.target or color == self.target)):
+                lk['found'] = (lk['pan_dir'], color)    # flecha en el pasillo que se mira
             if self.reactive:
                 # se guarda la última vista de cada color: vale para el próximo cruce
                 if (not a.position_valid
                         or math.hypot(a.position.x, a.position.y) <= self.arrow_max_dist):
                     y = a.position.y if a.position_valid else None
-                    self.react_arrows[color] = (self._now(), abs_dir, y)
+                    self.react_arrows[color] = (self._now(), abs_dir, y, self.heading)
                 continue
             if a.position_valid and math.hypot(a.position.x, a.position.y) > self.arrow_max_dist:
                 continue                    # muy lejos para ubicarla (la misión sí la usa)
@@ -706,6 +1069,9 @@ class NavigationNode(Node):
             self._start(Phase.HOLD)
         elif m == NavCommand.APPROACH:
             self.mode = m
+            self._app_us_t0 = None
+            self._side_phase, self._side_cam_t, self._side_pulse = None, None, None
+            self._side_backoff_n, self._side_track_pan, self._sf = 0, None, None
             self.status, self.detail = NavStatus.APPROACHING, f'acercándome al cubo {self.target}'
             self._start(Phase.APPROACH)
         elif m in (NavCommand.EXPLORE, NavCommand.RETURN, NavCommand.GOTO):
@@ -777,13 +1143,32 @@ class NavigationNode(Node):
             if e is not None:
                 if abs(e) < self.dead:
                     e = 0.0
-                corr = max(-self.max_corr, min(self.max_corr, self.k_lat * e))
+                # término D (centering.k_lateral_d): velocidad con que se acerca a la pared
+                de = self._lat_rate if self.k_lat_d else 0.0
+                corr = max(-self.max_corr, min(self.max_corr, self.k_lat * e + self.k_lat_d * de))
                 if align and abs(e) < self.align_max_e:
                     # con una sola pared, e depende de side_target (aprendido): la mitad
                     rate = self.align_rate if both else 0.5 * self.align_rate
                     self.yaw_target += rate * corr * dt
         w = self.k_head * (self.yaw_target + corr - self._yaw_now())
         return max(-self.w_max, min(self.w_max, w))
+
+    def _w_out(self, w, v):
+        """
+        Giro a mandar avanzando, compensando el firmware.
+
+        El firmware lleva cada rueda de su potencia mínima (60 %) a 100 %: la
+        diferencia entre ruedas, que es lo que hace girar, queda multiplicada por
+        (1 − motor_min_frac) ≈ 0.41. El robot corregía con el 41 % de lo pedido y
+        se iba contra las paredes. Además, si turn > turn_ratio·v el firmware pasa
+        a "giro en el lugar" (otra potencia mínima): se limita para no cruzarlo.
+        """
+        if self.motor_min_frac > 0.0:
+            w /= (1.0 - self.motor_min_frac)
+        if self.wheel_base > 0.0 and abs(v) > 1e-3:
+            w_lim = 0.95 * self.fw_turn_ratio * abs(v) * 2.0 / self.wheel_base
+            w = max(-w_lim, min(w_lim, w))
+        return w
 
     def _loop(self):
         t = self._now()
@@ -803,7 +1188,22 @@ class NavigationNode(Node):
             self.get_logger().info(self.detail)
             self._start(Phase.HOLD)
 
+        # la cámara la maneja la navegación mientras tiene una orden (quieta, la deja
+        # para el operador): adelante, salvo mirando un pasillo
+        if self._pan_alive() and self.vision and self.pan_look and self.mode in (
+                NavCommand.EXPLORE, NavCommand.APPROACH, NavCommand.RETURN, NavCommand.GOTO):
+            lk = self._look
+            looking = lk is not None and lk.get('pan_dir') is not None and \
+                lk.get('found') is None
+            if self.mode == NavCommand.APPROACH and self._side_phase in ('creep', 'confirm'):
+                self._set_pan(self.side_cam_pan)     # agarre de costado: cámara a la derecha
+            elif self.mode == NavCommand.APPROACH and self._side_track_pan is not None:
+                self._set_pan(self._side_track_pan)  # sigue al cubo mientras se acerca
+            else:
+                self._set_pan(lk['pan_deg'] if looking else 0.0)
+
         tw = Twist()
+        self._esp_req = None
         if self._link_pause(dt):
             pass                        # sin datos de la ESP32: quieto (tw = 0)
         elif self.phase == Phase.MOVE:
@@ -820,7 +1220,15 @@ class NavigationNode(Node):
         if tw.linear.x != self._v_cmd:
             self._v_steady_since = t
         self._v_cmd = tw.linear.x
-        self.cmd_pub.publish(tw)        # siempre, incluso ceros: watchdog de la ESP32
+        # siempre, incluso ceros: watchdog de la ESP32
+        if self._esp_alive():
+            self._publish_motion(tw)
+        else:
+            if self._esp_was_alive:
+                self._esp_was_alive = False
+                self.get_logger().warn('La ESP dejó de publicar /motion/state: control por '
+                                       '/cmd_vel desde la PC')
+            self.cmd_pub.publish(tw)
         self._publish_tf()
 
     def _link_pause(self, dt):
@@ -871,6 +1279,14 @@ class NavigationNode(Node):
         los encoders. Sin ninguno de los dos no se puede saber y se confía.
         """
         now = self._now()
+        last, self._stall_last = getattr(self, '_stall_last', None), now
+        if (self._prog_t is not None and last is not None
+                and (self._us_t is None or now - self._us_t > 0.25)):
+            # el WiFi entrega en ráfagas: sin lecturas nuevas el frontal queda
+            # congelado y "no avanza". Ese rato no cuenta (en la pista daba trabado
+            # en pasillos libres justo antes de cada corte de datos).
+            self._prog_t += now - last
+            return False
         f = self.front
         f_ok = f is not None and f < self.front_odom_max
         d = (self._v_cmd > 0.0) - (self._v_cmd < 0.0)   # +1 adelante, -1 atrás
@@ -886,7 +1302,7 @@ class NavigationNode(Node):
             moved = d * (self._prog_front - f) > self.stall_dist
         elif f_ok:
             moved = True                        # recién empieza a ver la pared
-        elif self.ticks is not None:
+        elif self.ticks is not None and self._ticks_alive:
             self._prog_ticks += abs(dticks)
             moved = self._prog_ticks >= self.stall_ticks
         else:
@@ -908,6 +1324,8 @@ class NavigationNode(Node):
         ahead = step(self.cell_xy, self.heading)
         e = edge(self.cell_xy, ahead)
         self.edges.discard(e)
+        if e in self.blocked:
+            self.walls.add(e)                   # segunda vez: al volver tampoco se prueba
         self.blocked.add(e)
         self.detail = f'trabado ({why}): retrocedo y busco otro camino'
         self.get_logger().warn(f'celda {self.cell_xy}: {self.detail}')
@@ -918,6 +1336,7 @@ class NavigationNode(Node):
     def _start_nudge(self):
         """Destrabe: retrocede stall.backup (si no puede, avanza) y vuelve a decidir."""
         self._nudge, self._nudge_try = True, 0
+        self._look_after_turn = False
         self.offset = self.stall_backup         # BACKUP lleva el avance a 0: retrocede esto
         self._start(Phase.BACKUP)
         return Twist()
@@ -931,10 +1350,49 @@ class NavigationNode(Node):
             return -1
         return 0
 
+    def _side_opening(self):
+        """+1 si se abrió el costado derecho, -1 el izquierdo, 0 ninguno (3 lecturas)."""
+        last = list(self._us_hist)[-3:]
+        if len(last) < 3:
+            return 0
+        for side, i in ((1, 2), (-1, 1)):
+            if all(h[i] is None or h[i] > self.side_wall for h in last):
+                return side
+        return 0
+
+    def _seek_step(self):
+        """Saliendo de un callejón: dobla en la primera abertura lateral, centrado."""
+        side = self._side_opening()
+        if not side:
+            self._side_seen_at = None
+            return None
+        if self._side_seen_at is None or self._side_seen_at[1] != side:
+            self._side_seen_at = (self.offset, side)
+            return None
+        if self.offset - self._side_seen_at[0] < self.seek_lead:
+            return None
+        self._seek_side, self._side_seen_at = False, None
+        if self.offset >= self.cell / 2.0:
+            prev = self.cell_xy
+            self.cell_xy = step(prev, self.heading)
+            self.edges.add(edge(prev, self.cell_xy))
+            self.visited.add(self.cell_xy)
+        self.edges.add(edge(self.cell_xy, self._neighbor(side)))
+        self.offset = 0.0
+        self.detail = 'salgo del callejón por la abertura del costado'
+        self.get_logger().info(
+            f'celda {self.cell_xy} rumbo {self.heading}: {REL_NAME[side]} ({self.detail})')
+        self._begin_turn(side)
+        return Twist()
+
     def _step_move(self, dt, dticks):
         if self._stalled(dticks):
             return self._recover(f'no avanza hace {self.stall_time:.1f} s')
         self.offset += self._dist_step(dt, dticks)
+        if self._seek_side:
+            tw = self._seek_step()
+            if tw is not None:
+                return tw
         f = self.front
         if f is not None and f <= self.front_stop and self._front_trusted():
             return self._arrive(by_wall=True)
@@ -954,7 +1412,11 @@ class NavigationNode(Node):
             v = min(v, max(0.05, 1.5 * (f - self.front_stop)))   # frena al acercarse a una pared
         tw = Twist()
         tw.linear.x = v
-        tw.angular.z = self._steer(dt, align=True)
+        if self._esp_ready():
+            # rumbo, centrado, deriva del giróscopo y freno con la pared: en la ESP
+            self._esp_fwd(v, lateral=True, align=True, front_stop=self.front_stop)
+        else:
+            tw.angular.z = self._w_out(self._steer(dt, align=True), v)
         return tw
 
     def _arrive(self, by_wall):
@@ -976,6 +1438,7 @@ class NavigationNode(Node):
                 # la celda, el lateral "ve abierto" ese mismo paso, gira, choca de
                 # nuevo y daba vueltas en el lugar para siempre
                 self.blocked.add(edge(self.cell_xy, ahead))
+                self.walls.add(edge(self.cell_xy, ahead))
                 self.get_logger().warn(
                     f'Pared entre {self.cell_xy} y {ahead}: la saco del mapa')
 
@@ -1021,6 +1484,10 @@ class NavigationNode(Node):
 
     def _begin_turn(self, rel):
         self._turn_rel = rel
+        if self.reactive and not self._look_after_turn and not self.detail.startswith('flecha'):
+            # una flecha vista antes de doblar es de la pared de este pasillo, no de la
+            # próxima: guardada, se aplicaba en otra pared ("apunta a una pared")
+            self.react_arrows.clear()
         delta = math.pi if rel == 2 else -rel * math.pi / 2.0   # izquierda = yaw positivo
         if self.yaw_target is not None:
             self._turn_goal = self.yaw_target + delta
@@ -1057,6 +1524,12 @@ class NavigationNode(Node):
         else:
             self._turn_progress += dticks if self.turn_mode == 'ticks' else dt
             done = self._turn_progress >= self._turn_total()
+        if self._turn_by_imu and self._esp_ready():
+            # la ESP gira hasta el rumbo con su lazo y avisa cuando llegó
+            seq = self._esp_request(esp_motion.TURN, 0.0, self._turn_goal_wrapped(),
+                                    1.0 if self._turn_rel in (-1, 2) else -1.0)
+            st = self._esp_state[1]
+            done = int(st[0]) == seq and int(st[2]) == esp_motion.ST_DONE
 
         timed_out = False
         now = self._now()
@@ -1114,12 +1587,19 @@ class NavigationNode(Node):
             self._front_prev = None
             self._side_prev = [None, None]
             self.offset = 0.0
+            if self._look_after_turn:
+                self._look_after_turn = False
+                self._start(Phase.SETTLE)       # quieto mirando con la cámara
+                return Twist()
             self._start(Phase.MOVE)
             return Twist()
 
         tw = Twist()
         tw.angular.z = w
         return tw
+
+    def _turn_goal_wrapped(self):
+        return math.atan2(math.sin(self._turn_goal), math.cos(self._turn_goal))
 
     def _step_backup(self, dt, dticks):
         if self._stalled(dticks):
@@ -1156,10 +1636,26 @@ class NavigationNode(Node):
             # centro se corre hacia el medio; después el control de rumbo endereza.
             back = tw.linear.x < 0.0
             tw.angular.z = self.nudge_turn * (side if back else -side)
+            if self._esp_ready():
+                self._esp_request(esp_motion.VEL, tw.linear.x, tw.angular.z)   # arco a mano
+        elif self._esp_ready():
+            self._esp_fwd(tw.linear.x, lateral=False)
+            tw.angular.z = 0.0
         return tw
 
     def _step_approach(self, dt, dticks):
         now = self._now()
+        if self.app_mode == 'side':
+            return self._step_approach_side(dt, now)
+        if self.app_us:
+            f = self.front
+            if self._app_us_t0 is None and f is not None and f <= self.app_us_range \
+                    and self._front_trusted():
+                self._app_us_t0 = now
+                self.detail = f'cubo {self.target} cerca: ajuste fino con el frontal'
+                self.get_logger().info(f'{self.detail} ({f * 100:.1f} cm)')
+            if self._app_us_t0 is not None:
+                return self._step_approach_us(now)
         det = self.cubes.get(self.target)
         fresh = det is not None and now - det[0] <= self.app_fresh
 
@@ -1175,6 +1671,16 @@ class NavigationNode(Node):
 
         self.offset += self._dist_step(dt, dticks)
         e = det[1] - self.grasp_x
+        if self.app_us:
+            # la distancia final la da el frontal: con la cámara solo se acerca
+            v = max(0.0, min(self.app_vmax, self.app_kp * max(e, 0.05)))
+            tw = Twist()
+            tw.linear.x = v
+            if self._esp_ready():
+                self._esp_fwd(v, lateral=True)
+            else:
+                tw.angular.z = self._w_out(self._steer(dt), v)
+            return tw
         # Pasado un poco (e < 0) también vale: el brazo llega. Corregir hacia atrás
         # con el firmware (>= 60 % de potencia y empujón al 100 % al cambiar de
         # sentido) va y viene sin llegar nunca a 1 cm.
@@ -1191,7 +1697,234 @@ class NavigationNode(Node):
             return self._approach_end(False, f'no llego al cubo {self.target}: algo adelante')
         tw = Twist()
         tw.linear.x = v
-        tw.angular.z = self._steer(dt)  # la base del brazo compensa el corrimiento lateral
+        # la base del brazo compensa el corrimiento lateral
+        if self._esp_ready():
+            self._esp_fwd(v, lateral=v > 0.0)     # para atrás, centrarse va al revés
+        else:
+            tw.angular.z = self._w_out(self._steer(dt), v)
+        return tw
+
+    def _step_approach_side(self, dt, now):
+        """Agarre de costado: el cubo a side_min..side_max del ultrasónico derecho."""
+        det = self.cubes.get(self.target)
+        fresh = det is not None and now - det[0] <= self.app_fresh
+        tw = Twist()
+        f = self.front
+        self._side_odom(dt)
+        if fresh:
+            self._side_see_cube(det)
+        if self._side_phase == 'backoff':                 # retrocede para tener lugar
+            if self._side_backoff_wall:                  # por pared: hasta despegarse
+                done = f is not None and f >= 0.40
+            else:                                        # por el cubo: hasta tener lugar
+                rel = self._side_cube_rel()
+                done = rel is not None and rel[0] >= self.side_backoff_x
+            if now - self._side_t > 3.0 or done:
+                self._side_phase = None
+            else:
+                tw.linear.x = -self.v_backup
+                if self._esp_ready():
+                    psi = self._sf['psi']
+                    self._esp_request(esp_motion.FWD, -self.v_backup,
+                                      math.atan2(math.sin(psi), math.cos(psi)), 0.0, 0)
+                return tw
+        if self._side_phase is None:                      # 1) correrse de carril
+            rel = self._side_cube_rel()
+            last = det[0] if det is not None else self._phase_t0
+            if rel is None or (not fresh and now - max(last, self._phase_t0) > self.side_blind):
+                if rel is None and now - max(last, self._phase_t0) <= self.app_lost:
+                    return tw                             # todavía no lo ubicó: espera
+                return self._approach_end(False, f'perdí el cubo {self.target}')
+            x_c, y_c = rel
+            y_want = -(self.side_us_y + self.side_target_us + self.cube_half)
+            bearing = math.degrees(math.atan2(y_c, max(x_c - 0.07, 0.05)))
+            if self._side_track_pan is None or abs(bearing - self._side_track_pan) > 8.0:
+                self._side_track_pan = bearing if abs(bearing) > 10.0 else 0.0
+            if x_c <= self.side_handover:
+                if abs(y_c - y_want) <= self.side_lane_tol:
+                    self._side_phase, self._side_t = 'creep', now
+                    self.detail = (f'cubo {self.target} a la derecha: avanzo hasta '
+                                   f'tenerlo al costado')
+                    self.get_logger().info(f'{self.detail} (adelante {x_c:.2f} m, '
+                                           f'al costado {-y_c:.2f} m)')
+                else:
+                    # cerca pero no a la derecha (en la pista: justo adelante, iba derecho
+                    # contra él): retrocede para tener lugar para correrse de carril
+                    if not self._side_start_backoff(now, f'el cubo está cerca pero no a mi '
+                                                         f'derecha ({-y_c:.2f} m)'):
+                        return self._approach_end(False, f'no logro ponerme al costado del '
+                                                         f'cubo {self.target}')
+                    return tw
+            if self._side_phase is None:
+                if f is not None and f < self.side_front_guard and self._front_trusted():
+                    if not self._side_start_backoff(now, 'pared adelante', wall=True):
+                        return self._approach_end(False, f'pared adelante: no me puedo poner '
+                                                         f'al costado del cubo {self.target}')
+                    return tw
+                v = self.app_vmax
+                tw.linear.x = v
+                ang = self._side_lane_angle()
+                if self._esp_ready():
+                    yaw = self._sf['psi'] + ang
+                    self._esp_request(esp_motion.FWD, v, math.atan2(math.sin(yaw),
+                                                                    math.cos(yaw)), 0.0, 0)
+                else:
+                    tw.angular.z = self._w_out(max(-self.w_max, min(self.w_max,
+                                                                    self.k_head * ang)), v)
+                return tw
+        r = self.right
+        if self._side_phase == 'creep':                   # 2) a pulsos con el derecho
+            if now - self._side_t > self.side_timeout:
+                return self._approach_end(False, f'no aparece el cubo {self.target} al costado')
+            tw = self._side_creep(now)
+            if tw is not None:
+                return tw
+            self._side_phase, self._side_t, self._side_cam_t = 'confirm', now, None
+            where = '' if r is None else f' a {r * 100:.1f} cm'
+            self.get_logger().info(f'cubo {self.target} al costado{where}: lo miro con la cámara')
+        # 3) la cámara girada a la derecha tiene que verlo
+        if not self.side_need_cam or not self._pan_alive():
+            return self._approach_end(True, f'cubo {self.target} al costado')
+        if self._pan_ready(self.side_cam_pan):
+            if self._side_cam_t is None:
+                self._side_cam_t = now
+            if det is not None and det[0] >= self._side_cam_t and fresh:
+                where = '' if r is None else f' ({r * 100:.1f} cm del derecho)'
+                return self._approach_end(True, f'cubo {self.target} al costado{where}')
+        if now - self._side_t > self.side_cam_wait + 2.0:
+            return self._approach_end(False, f'no veo el cubo {self.target} con la cámara '
+                                             f'a la derecha')
+        return tw
+
+    def _side_start_backoff(self, now, why, wall=False):
+        if self._side_backoff_n >= self.side_backoffs:
+            return False
+        self._side_backoff_n += 1
+        self._side_backoff_wall = wall
+        self._side_phase, self._side_t = 'backoff', now
+        self.get_logger().info(f'acercándome al cubo: {why}; retrocedo y me corro de carril')
+        return True
+
+    def _side_odom(self, dt):
+        """Pose del robot en el marco del acercamiento (IMU + avance)."""
+        yaw = self._yaw_now() if self._imu_ok() else 0.0
+        if self._sf is None:
+            psi = yaw
+            if self.yaw_target is not None and abs(yaw - self.yaw_target) < 0.35:
+                psi = self.yaw_target                    # paralelo al pasillo
+            self._sf = {'psi': psi, 'px': 0.0, 'py': 0.0, 'cx': None, 'cy': None}
+            return
+        v = self._motor_speed(self._v_cmd) * self.speed_scale
+        d = yaw - self._sf['psi']
+        self._sf['px'] += v * math.cos(d) * dt
+        self._sf['py'] += v * math.sin(d) * dt
+
+    def _side_d(self):
+        yaw = self._yaw_now() if self._imu_ok() else 0.0
+        return yaw - self._sf['psi']
+
+    def _side_see_cube(self, det):
+        """El cubo visto por la cámara, en el marco del acercamiento (promediado)."""
+        sf, d = self._sf, self._side_d()
+        cx = sf['px'] + det[1] * math.cos(d) - det[2] * math.sin(d)
+        cy = sf['py'] + det[1] * math.sin(d) + det[2] * math.cos(d)
+        if sf['cx'] is None:
+            sf['cx'], sf['cy'] = cx, cy
+        else:
+            sf['cx'] += 0.3 * (cx - sf['cx'])
+            sf['cy'] += 0.3 * (cy - sf['cy'])
+
+    def _side_cube_rel(self):
+        """(x, y) del cubo respecto del robot (base_link), o None si no se ubicó."""
+        sf = self._sf
+        if sf is None or sf['cx'] is None:
+            return None
+        d = self._side_d()
+        dx, dy = sf['cx'] - sf['px'], sf['cy'] - sf['py']
+        return (dx * math.cos(d) + dy * math.sin(d), -dx * math.sin(d) + dy * math.cos(d))
+
+    def _side_lane_angle(self):
+        """Ángulo respecto de psi para ir por el carril que deja el cubo a la derecha."""
+        sf = self._sf
+        if sf is None or sf['cy'] is None:
+            return 0.0
+        y_want = -(self.side_us_y + self.side_target_us + self.cube_half)
+        py_des = sf['cy'] - y_want              # el robot a la izquierda del cubo
+        ang = self.side_k_lane * (py_des - sf['py'])
+        return max(-self.side_max_ang, min(self.side_max_ang, ang))
+
+    def _side_creep(self, now):
+        """
+        Pulsos cortos hasta que el ultrasónico derecho mida el cubo en la ventana.
+
+        Un pulso (avanzar side_pulse s, con el rumbo fijo), frenar y esperar tres
+        lecturas nuevas (la mediana del firmware), mirar el derecho. Si el cubo
+        apareció al costado y un pulso lo dejó atrás, vuelve de a pulsos. Devuelve
+        None cuando el derecho está en la ventana; si no, el Twist de este ciclo
+        (o termina el acercamiento con falla).
+        """
+        p = self._side_pulse
+        if p is None:
+            p = self._side_pulse = {'end': None, 'mark': self._us_count, 'n': 0, 'dir': 1,
+                                    'near': False, 'flips': 0,
+                                    'yaw': self._yaw_now() if self._imu_ok() else None}
+        tw = Twist()
+        if p['end'] is not None:                          # pulso en curso
+            if now < p['end']:
+                v = 0.05 * p['dir']
+                tw.linear.x = v
+                if self._esp_ready() and p['yaw'] is not None:
+                    yaw = math.atan2(math.sin(p['yaw']), math.cos(p['yaw']))
+                    self._esp_request(esp_motion.FWD, v, yaw, 0.0, 0)
+                return tw
+            p['end'], p['mark'] = None, self._us_count    # frena: lecturas nuevas
+            return tw
+        if self._us_count - p['mark'] < 3:
+            return tw                                     # esperando lecturas nuevas
+        r, f = self.right, self.front
+        if r is not None and self.side_min <= r <= self.side_max:
+            return None
+        near = r is not None and r <= self.side_max + 0.03
+        if p['near'] and not near and p['flips'] < 4:
+            p['dir'], p['flips'] = -p['dir'], p['flips'] + 1    # lo pasó: vuelve
+        p['near'] = p['near'] or near
+        if p['dir'] > 0 and f is not None and f < self.side_front_min:
+            return self._approach_end(False, f'pared adelante sin ver el cubo {self.target} '
+                                             f'al costado')
+        if p['n'] >= self.side_max_pulses:
+            return self._approach_end(False, f'no aparece el cubo {self.target} al costado')
+        p['n'] += 1
+        p['end'] = now + self.side_pulse
+        if self._sf is not None:
+            # paralelo, corrigiendo el carril (antes: el rumbo con que llegó)
+            p['yaw'] = self._sf['psi'] + (self._side_lane_angle() if p['dir'] > 0 else 0.0)
+        return tw
+
+    def _step_approach_us(self, now):
+        """Ajuste fino: el frontal entre us_min y us_max (postura de agarre fija)."""
+        f = self.front
+        lo, hi = self.app_us_min, self.app_us_max
+        if now - self._app_us_t0 > self.app_us_timeout:
+            if f is not None and lo - 0.01 <= f <= hi + 0.01:
+                return self._approach_end(True, f'cubo {self.target} a {f * 100:.1f} cm '
+                                                f'(casi en la ventana, se acabó el tiempo)')
+            return self._approach_end(False, f'no pude dejar el cubo {self.target} a '
+                                             f'{lo * 100:.1f}-{hi * 100:.1f} cm del frontal')
+        if self._esp_alive():
+            # la ESP avanza a pulsos y frena en la ventana
+            seq = self._esp_request(esp_motion.APPROACH, self.app_us_target, lo, hi)
+            st = self._esp_state[1]
+            if int(st[0]) == seq and int(st[2]) == esp_motion.ST_DONE:
+                where = '' if f is None else f' a {f * 100:.1f} cm'
+                return self._approach_end(True, f'cubo {self.target}{where} del frontal')
+            return Twist()
+        # sin la ESP nueva: despacio y frena en la ventana (puede pasarse un poco)
+        tw = Twist()
+        if f is None or not self._front_trusted():
+            return tw
+        if lo <= f <= hi:
+            return self._approach_end(True, f'cubo {self.target} a {f * 100:.1f} cm del frontal')
+        tw.linear.x = 0.05 if f > self.app_us_target else -0.05
         return tw
 
     def _approach_end(self, ok, detail):
@@ -1240,6 +1973,18 @@ class NavigationNode(Node):
             if behind not in self.blocked and not self.reactive:   # reactivo: atrás = afuera
                 self.edges.add(behind)
         self._inside_start = inside_start
+        if (self.reactive and at_start and not inside_start and self.heading == 0
+                and 0 not in opened):
+            # afuera frente a la entrada: la entrada está abierta por definición
+            # (con el frontal entre 30 y 45 cm daba "sin salida" y media vuelta)
+            opened.insert(0, 0)
+        if not at_start:
+            for rel in (0, 1, -1):
+                e = edge(self.cell_xy, self._neighbor(rel))
+                if rel in opened:
+                    self.walls.discard(e)
+                else:
+                    self.walls.add(e)
         self._last_opened = []
         for rel in opened:
             n = self._neighbor(rel)
@@ -1347,6 +2092,7 @@ class NavigationNode(Node):
         self.visited = {START, new}
         self.edges = {edge(new, back)}
         self.blocked, self.turn_fails, self.outside = set(), {}, set()
+        self.walls = set()
         self.arrows, self.arrow_votes, self.arrows_used = {}, {}, set()
         self.pending, self.cube_cells = {}, {}
         self._explore_pass = 1
@@ -1363,6 +2109,8 @@ class NavigationNode(Node):
             self.detail = 'en la zona de inicio' if goal == START else f'en la celda {goal}'
             return None
         route = self._bfs(cell, lambda c: c == goal)
+        if not route:
+            route = self._bfs(cell, lambda c: c == goal, self._hopeful_neighbors)
         if not route:
             self.mode = NavCommand.HOLD
             self.status = NavStatus.NO_ROUTE
@@ -1385,6 +2133,12 @@ class NavigationNode(Node):
             self._start(Phase.SETTLE)
             return
         self._waiting_us = False
+        if (self._look is not None and self.mode == NavCommand.EXPLORE
+                and self._look.get('pan_dir') is None
+                and self._now() - self._phase_t0 < self.settle_time + self.look_time):
+            return                      # mirando un pasillo: que la cámara vea flechas
+        if self.mode == NavCommand.EXPLORE and self._pan_look_step():
+            return                      # mirando un pasillo con la cámara girada
         if (self.reactive and self.mode == NavCommand.EXPLORE
                 and self.front is not None and self.front <= self.front_wall
                 and self._now() - self._unknown_arrow_t <= 1.0
@@ -1400,7 +2154,10 @@ class NavigationNode(Node):
             self._leave_outside()
             return
         opened = self._sense_cell()
-        self._execute(self._choose(), opened)
+        rel = self._choose()
+        if rel == WAIT:
+            return                      # empezó a mirar con la cámara: sigue en SETTLE
+        self._execute(rel, opened)
 
     def _looks_outside(self):
         """
@@ -1435,6 +2192,8 @@ class NavigationNode(Node):
 
     def _choose(self):
         if self.mode == NavCommand.EXPLORE:
+            if self.vision:
+                return self._decide_vision()
             return self._decide_reactive() if self.reactive else self._decide_explore()
         return self._decide_goto()
 
@@ -1485,7 +2244,7 @@ class NavigationNode(Node):
             # tiene enfrente al llegar al cruce): seguir derecho hasta esa pared aunque
             # pase por aberturas laterales; recién ahí doblar. Antes doblaba en el
             # primer cruce después de verla.
-            ahead = a[2] is None or abs(a[2]) <= self.arrow_ahead_y
+            ahead = self._arrow_ahead(a)
             if ahead:
                 self.detail = f'sigo hasta la pared de la flecha {color}'
                 return 0
@@ -1510,6 +2269,169 @@ class NavigationNode(Node):
         if junction:
             self.loop_seen.add(key)
         return self._hand_choice(opened)
+
+    def _arrow_same_view(self, a):
+        """El robot mira para el mismo lado que cuando vio la flecha."""
+        return len(a) < 4 or a[3] == self.heading
+
+    def _arrow_ahead(self, a):
+        """La flecha está adelante, en este pasillo (y la vio mirando para este lado)."""
+        return self._arrow_same_view(a) and (a[2] is None or abs(a[2]) <= self.arrow_ahead_y)
+
+    def _vision_seen(self, opened):
+        """Cubo buscado o flecha a la vista: el rel a seguir, o None."""
+        now = self._now()
+        det = self.cubes.get(self.target)
+        if det is not None and now - det[0] <= 1.0 and det[1] < 1.2:
+            side = -1 if det[2] > 0.2 else (1 if det[2] < -0.2 else 0)   # y > 0: izquierda
+            if side in opened:
+                self.detail = f'hacia el cubo {self.target}'
+                return side
+        for c in [c for c, v in self.react_arrows.items() if now - v[0] > self.arrow_timeout]:
+            self.react_arrows.pop(c)
+        color = self.target
+        if not color and self.react_arrows:
+            color = max(self.react_arrows, key=lambda c: self.react_arrows[c][0])
+        a = self.react_arrows.get(color) if color else None
+        if a is None:
+            return None
+        if 0 in opened and self._arrow_ahead(a):
+            self.detail = f'sigo hasta la pared de la flecha {color}'
+            return 0
+        if 0 in opened and not self._arrow_same_view(a):
+            # La vio antes de girar (p. ej. al mirar un pasillo): "adelante" era otro
+            # rumbo. Se va directo hacia donde apunta. Antes seguía derecho por el
+            # pasillo en que había quedado, para el lado contrario a la flecha.
+            rel = {0: 0, 1: 1, 2: 2, 3: -1}[(a[1] - self.heading) % 4]
+            if rel in opened or rel == 2:
+                self.react_arrows.pop(color, None)
+                self.detail = f'flecha {color} (vista antes de girar)'
+                return rel
+            return None
+        if 0 not in opened:
+            rel = {0: 0, 1: 1, 2: 2, 3: -1}[(a[1] - self.heading) % 4]
+            self.react_arrows.pop(color, None)
+            if rel in opened or rel == 2 or self._side_maybe_open(rel):
+                self.detail = f'flecha {color}'
+                return rel
+            self.get_logger().warn(f'la flecha {color} apunta a una pared: la ignoro')
+        return None
+
+    def _side_maybe_open(self, rel):
+        """
+        El costado rel (1 derecha, -1 izquierda) no tiene una pared pegada.
+
+        En la pista una flecha a la derecha se ignoraba ("apunta a una pared") porque el
+        lateral leía 0.57 m con el umbral de abertura en 0.60: si la flecha lo dice y
+        no hay pared cerca, se le cree a la flecha.
+        """
+        if rel not in (1, -1):
+            return False
+        d = self._us_median(2 if rel == 1 else 1)
+        if d is not None and d > self.arrow_trust_side:
+            self.get_logger().info(f'la flecha indica {REL_NAME[rel]} y ese lado lee '
+                                   f'{d:.2f} m: le creo a la flecha')
+            return True
+        return False
+
+    def _decide_vision(self):
+        """
+        Primero la cámara (decision.strategy: vision).
+
+            1. el cubo buscado o una flecha a la vista: seguirla (como reactive)
+            2. en un cruce sin nada a la vista: girar a mirar cada pasillo lateral
+               abierto (quieto look_time s) por si hay una flecha o el cubo
+            3. nada en ningún lado: el paso por el que menos salió de esta celda
+               (Trémaux: no repite el mismo camino), prefiriendo seguir derecho;
+               el de atrás (por donde vino) solo si no queda otro
+        """
+        self.status = NavStatus.EXPLORING
+        opened = [r for r in self._last_opened if r not in self._avoid_next]
+        self._avoid_next = set()
+
+        lk = self._look
+        if lk is not None and lk['cell'] != self.cell_xy:
+            lk = self._look = None
+        if lk is not None and lk.get('found') is not None:
+            # con la cámara girada se vio una flecha en ese pasillo: entrar y seguirla
+            # hasta su pared (como si se hubiera girado el robot a mirarla)
+            d, color = lk['found']
+            self._look = None
+            rel = {0: 0, 1: 1, 2: 2, 3: -1}[(d - self.heading) % 4]
+            a = self.react_arrows.get(color)
+            if a is not None:   # al doblar hacia ese pasillo, la flecha queda adelante
+                self.react_arrows[color] = (a[0], a[1], 0.0, (self.heading + rel) % 4)
+            self._look_after_turn = True    # no borrar la flecha al girar
+            self.detail = f'flecha {color} en el pasillo de la {REL_NAME[rel]}'
+            return rel
+        rel = self._vision_seen(opened)
+        if rel is not None:
+            self._look = None
+            return rel
+
+        if lk is None:
+            junction = len(opened) >= 2 or 0 not in opened
+            if not junction:
+                self.detail = 'sigo derecho'
+                return 0
+            absd = [(self.heading + r) % 4 for r in opened]
+            lk = self._look = {
+                'cell': self.cell_xy, 'start': self.heading,
+                'back': (self.heading + 2) % 4, 'opts': absd,
+                # la cámara ya mira adelante: se miran los costados abiertos
+                # (los que ya recorrió desde esta celda no hace falta mirarlos)
+                'todo': [d for d in absd if d != self.heading
+                         and not self.taken.get((self.cell_xy, d))],
+            }
+        else:
+            lk['todo'] = [d for d in lk['todo'] if d != self.heading]
+
+        if lk['todo']:
+            d = lk['todo'][0]
+            rel = {0: 0, 1: 1, 2: 2, 3: -1}[(d - self.heading) % 4]
+            pan_deg = max(self.pan_min, min(self.pan_max, -rel * self.pan_look_deg))
+            reach = abs(pan_deg) >= 90.0 - self.pan_arrow_tol and lk.get('robot_look') != d
+            if rel in (1, -1) and self._pan_usable() and reach:
+                # girar la cámara, no el robot (+ = izquierda)
+                lk.update(pan_dir=d, pan_deg=pan_deg,
+                          pan_t0=self._now(), pan_seen_t=None)
+                self._set_pan(lk['pan_deg'])
+                self.detail = f'giro la cámara a mirar el pasillo de la {REL_NAME[rel]}'
+                self.get_logger().info(f'celda {self.cell_xy}: {self.detail}')
+                return WAIT
+            lk['todo'].pop(0)
+            self._look_after_turn = True
+            self.detail = 'miro el pasillo por si hay una flecha'
+            return rel
+
+        # nada a la vista en ningún pasillo: regla de la mano (decision.hand; derecha =
+        # derecha, derecho, izquierda; con straight_first, derecho primero). Entre los
+        # pasos que menos usó desde este cruce: así no da vueltas para siempre alrededor
+        # de una isla (la primera vez dobla a la derecha; si ya salió por ahí, prueba otro)
+        opts = lk['opts'] or [lk['back']]
+        start = lk['start']
+        hand = 1 if self.hand_now == 'right' else -1
+        order = [0, hand, -hand] if self.straight_first else [hand, 0, -hand]
+        pref = {(start + r) % 4: i for i, r in enumerate(order)}
+        pref[lk['back']] = 3
+
+        def cost(d):
+            used = self.taken.get((self.cell_xy, d), 0)
+            if step(self.cell_xy, d) == START:
+                used += 100                     # salir por la entrada: solo si no queda otra
+            # a igual uso manda la mano, desde el rumbo con que llegó al cruce (antes
+            # ganaba el pasillo que tenía enfrente: como el izquierdo se mira girando el
+            # robot, terminaba doblando siempre a la izquierda)
+            return (used, pref[d])
+        best = min(opts, key=cost)
+        self._look = None
+        n = self.taken.get((self.cell_xy, best), 0)
+        mano = 'mano derecha' if hand > 0 else 'mano izquierda'
+        self.detail = (f'sin flechas: {mano}' if not n
+                       else f'sin flechas: {mano}, el paso menos usado ({n} veces)')
+        if not lk['opts']:
+            self.detail = 'sin salida: media vuelta'
+        return {0: 0, 1: 1, 2: 2, 3: -1}[(best - self.heading) % 4]
 
     def _hand_choice(self, opened):
         if self.straight_first:
@@ -1539,6 +2461,16 @@ class NavigationNode(Node):
         self.get_logger().info(
             f'celda {self.cell_xy} rumbo {self.heading} abiertos {opened}{usable}: '
             f'{REL_NAME[rel]} ({self.detail})')
+        # Callejón sin salida: la abertura por la que entró está atrás. Si al volver
+        # la odometría frena antes o después de ella, los laterales no la ven y daba
+        # media vuelta entre dos paredes una y otra vez (en la pista, 11 veces).
+        self._seek_side = (self.reactive and rel == 2 and not opened
+                           and self.cell_xy != START)
+        self._side_seen_at = None
+        if self.vision and not self._look_after_turn:
+            self._look = None
+            k = (self.cell_xy, (self.heading + rel) % 4)
+            self.taken[k] = self.taken.get(k, 0) + 1
         if rel == 0:
             self.offset = 0.0
             self._front_prev = None

@@ -14,7 +14,12 @@ tests de navegación en lazo cerrado. Modela lo que hace difícil la navegación
     menores a la banda muerta de 0,3 °/s. Rumbo envuelto en ±180° a 20 Hz, con
     retardo. imu_zupt=False: sin reestimar (como estaba el firmware antes).
   - Ultrasónicos HC-SR04: cono de ±8°, sin eco si la pared está muy oblicua
-    (reflexión especular), mediana de 3, ruido, 10 Hz y retardo.
+    (reflexión especular), ruido, 10 Hz y retardo. Como el firmware: filtro de
+    saltos (un salto vale si la lectura siguiente lo confirma) y mediana de 3.
+    crosstalk > 0: con esa probabilidad un sensor mide el eco de otro (TRIG
+    compartido; en la pista el derecho alternaba con lo que medía el izquierdo).
+  - Control de la ESP (esp_motion, = motion.c): run_esp() lo corre con los datos
+    del firmware (sin el retardo del WiFi) y sus salidas mueven los motores.
 
 Coordenadas: x, y en metros; centro de la celda (i, j) = (i * cell, j * cell).
 yaw = 0 apunta a +x, positivo antihorario. Rumbo 0 del laberinto = +y (yaw = 90°).
@@ -137,7 +142,7 @@ class Robot:
 
     def __init__(self, maze, seed=0, speed_gain=0.85, turn_gain=0.70, drift=0.10,
                  imu_bias_dps=0.3, imu_noise_dps=0.2, imu_latency=0.03,
-                 us_latency=0.05, us_noise=0.003, imu=True, imu_zupt=True):
+                 us_latency=0.05, us_noise=0.003, imu=True, imu_zupt=True, crosstalk=0.0):
         self.maze = maze
         self.rnd = random.Random(seed)
         self.x, self.y = maze.start[0] * maze.cell, maze.start[1] * maze.cell
@@ -156,6 +161,13 @@ class Robot:
         self.us_max_oblique = math.cos(math.radians(30.0))   # más oblicuo que esto: no vuelve
         self.us_noise, self.us_latency = us_noise, us_latency
         self.us_hist = [deque(maxlen=3) for _ in range(3)]
+        self.crosstalk = crosstalk
+        self.us_jf = [{'last': None, 'pending': None, 'confirms': 0, 'need': 1, 'holds': 0}
+                      for _ in range(3)]
+        self.fw_us = None                       # última lectura del firmware (sin WiFi)
+        self.fw_us_t = -1e9
+        self.fw_us_count = 0                    # mediciones terminadas (ultrasonic_cycles)
+        self._esp_t = 0.0
         self.us_queue = deque()                 # (t_entrega, lecturas)
         self._next_us = 0.0
 
@@ -240,9 +252,21 @@ class Robot:
         """
         if self.t >= self._next_us:
             self._next_us += 0.1
+            raw = [self._range(k) for k in range(3)]
+            if self.crosstalk > 0.0:
+                for k in range(3):
+                    if self.rnd.random() < self.crosstalk:
+                        raw[k] = raw[self.rnd.choice([j for j in range(3) if j != k])]
             for k in range(3):
-                self.us_hist[k].append(self._range(k))
+                jf = self.us_jf
+                xtalk = any(abs(raw[k] - raw[j]) < US_XTALK and (
+                    jf[j]['last'] is None or abs(raw[j] - jf[j]['last']) <= US_JUMP)
+                    for j in range(3) if j != k)
+                ok = _jump_accept(jf[k], raw[k], xtalk)
+                self.us_hist[k].append(raw[k] if ok else jf[k]['last'])
             reading = [sorted(h)[len(h) // 2] for h in self.us_hist]
+            self.fw_us, self.fw_us_t = list(reading), self.t
+            self.fw_us_count += 1
             self.us_queue.append((self.t + self.us_latency, reading))
         if self.imu and self.t >= self._next_imu:
             self._next_imu += self.imu_period
@@ -258,6 +282,52 @@ class Robot:
     def cell(self):
         c = self.maze.cell
         return (round(self.x / c), round(self.y / c))
+
+    def adjust_yaw(self, delta):
+        """Corrección del rumbo del IMU que hace el firmware (deriva vista con las paredes)."""
+        self.imu_yaw += delta
+
+    def run_esp(self, esp, period=0.01):
+        """Corre el control de la ESP (cada 10 ms, como el firmware) y mueve los motores."""
+        if self.t + 1e-9 < self._esp_t:
+            return
+        self._esp_t = self.t + period
+        imu = None
+        if self.imu:
+            imu = (math.atan2(math.sin(self.imu_yaw), math.cos(self.imu_yaw)), self.imu_gz)
+        us = self.fw_us if self.t - self.fw_us_t <= 0.3 else None
+        out = esp.step(self.t, period, imu, us, self.adjust_yaw, self.fw_us_count)
+        if out and out[0] == 'duty':            # pulso de APPROACH: potencia fija
+            out = (out[2] * 0.29 * out[1] / 1023.0, 0.0)
+        self.cmd = out
+        if abs(self.cmd[0]) > 1e-3 or abs(self.cmd[1]) > 1e-3:
+            self._t_motion = self.t             # el IMU no reestima el sesgo andando
+
+
+US_JUMP, US_CONFIRM, US_XTALK, US_MAX_HOLDS = 0.08, 0.04, 0.03, 3   # = ultrasonic.c
+
+
+def _jump_accept(f, d, xtalk=False):
+    """Filtro de saltos de ultrasonic.c: True si la lectura d se acepta."""
+    def reset():
+        f.update(last=d, pending=None, confirms=0, holds=0)
+    if f['last'] is None or abs(d - f['last']) <= US_JUMP:
+        reset()
+        return True
+    f['holds'] += 1
+    if f['holds'] > US_MAX_HOLDS:
+        reset()
+        return True
+    if f['pending'] is not None and abs(d - f['pending']) <= US_CONFIRM:
+        f['confirms'] += 1
+        if f['confirms'] >= f['need']:
+            reset()
+            return True
+    else:
+        f['confirms'] = 0
+        f['need'] = 2 if xtalk else 1
+    f['pending'] = d
+    return False
 
 
 def _segments_cross(p1, p2, q1, q2):

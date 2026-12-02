@@ -27,15 +27,20 @@
 #include "arm.h"
 #include "imu.h"
 #include "safety.h"
+#include "motion.h"
 
 static const char *TAG = "MAIN";
 
 // 1: mueve los servos solo, sin WiFi ni micro-ROS (diagnostico de hardware)
 #define ARM_SELFTEST 0
 
+// El ping bloquea el executor mientras espera: con 200 ms x 3 intentos, cada vez que
+// se perdia una respuesta los datos se cortaban ~0.45 s (en la grabacion del 30/11,
+// cada ~1.2 s): sin /cmd_vel el watchdog frenaba y la navegacion se pausaba.
+// Ahora: un intento corto por segundo y se da por caido tras varios fallos seguidos.
 #define PING_PERIOD_MS   1000   // cada cuanto se verifica que el agente siga vivo
-#define PING_TIMEOUT_MS  200
-#define PING_ATTEMPTS    3      // fallos seguidos antes de considerar el enlace caido
+#define PING_TIMEOUT_MS  100
+#define PING_FAILS_MAX   4      // fallos seguidos antes de considerar el enlace caido
 #define RSSI_PERIOD_MS   5000   // log de la intensidad de la senal WiFi
 #define TIMER_MS         50     // 20 Hz: IMU cada ciclo; ultrasonicos y ticks cada 2; rpm y brazo cada 4
 
@@ -49,7 +54,8 @@ static const char *TAG = "MAIN";
 // Todo en BEST EFFORT: con WiFi con perdidas, RELIABLE frena todo el canal hasta
 // reenviar el paquete perdido. En la PC, los suscriptores de estos topicos tienen
 // que ser best effort (qos_profile_sensor_data).
-// Son 5 publishers: colcon.meta tiene que tener RMW_UXRCE_MAX_PUBLISHERS >= 5.
+// Son 6 publishers y 4 suscripciones: app-colcon.meta (en esta carpeta) sube los
+// limites de micro-ROS (RMW_UXRCE_MAX_PUBLISHERS 6, RMW_UXRCE_MAX_SUBSCRIPTIONS 5).
 typedef enum {
     WAITING_AGENT,
     AGENT_AVAILABLE,
@@ -69,11 +75,13 @@ static rclc_executor_t     exec;
 static rcl_subscription_t sub_cmd_vel;
 static rcl_subscription_t sub_arm;
 static rcl_subscription_t sub_arm_enable;
+static rcl_subscription_t sub_motion;
 static rcl_publisher_t    pub_ultra;
 static rcl_publisher_t    pub_rpm;
 static rcl_publisher_t    pub_ticks;
 static rcl_publisher_t    pub_arm_state;
 static rcl_publisher_t    pub_imu;
+static rcl_publisher_t    pub_motion;
 
 static geometry_msgs__msg__Twist        msg_cmd_vel;     // m/s, rad/s
 static std_msgs__msg__Float32MultiArray msg_arm;         // [base, hombro, codo, pinza] grados
@@ -83,6 +91,8 @@ static std_msgs__msg__Float32MultiArray msg_ultra;       // [front, left, right]
 static std_msgs__msg__Float32MultiArray msg_rpm;         // [FL, FR, RL, RR] rpm
 static std_msgs__msg__Int32MultiArray   msg_ticks;       // [FL, FR, RL, RR] pulsos acumulados
 static sensor_msgs__msg__Imu            msg_imu;         // rumbo (yaw), giroscopo y acelerometro
+static std_msgs__msg__Float32MultiArray msg_motion_cmd;  // orden de movimiento (ver motion.h)
+static std_msgs__msg__Float32MultiArray msg_motion_state;
 
 static float   arm_buf[4];
 static float   arm_state_buf[4];
@@ -90,6 +100,8 @@ static float   ultra_buf[3];
 static float   rpm_buf[ENC_COUNT];
 static int32_t ticks_buf[ENC_COUNT];
 static char    imu_frame[] = IMU_FRAME_ID;
+static float   motion_cmd_buf[MOTION_CMD_MAX];
+static float   motion_state_buf[MOTION_STATE_LEN];
 
 static inline float cm_to_m(float cm)
 {
@@ -105,9 +117,13 @@ static inline int64_t now_ms(void)
 static void cmd_vel_cb(const void *in)
 {
     const geometry_msgs__msg__Twist *m = in;
-    safety_feed_watchdog();
-    imu_notify_cmd(m->linear.x, m->angular.z);
-    motors_set_twist(safety_filter_linear(m->linear.x), m->angular.z);
+    motion_set_twist(m->linear.x, m->angular.z);    // lazo abierto (teleop)
+}
+
+static void motion_cb(const void *in)
+{
+    const std_msgs__msg__Float32MultiArray *m = in;
+    motion_command(m->data.data, m->data.size);
 }
 
 static void arm_cb(const void *in)
@@ -157,6 +173,8 @@ static void timer_cb(rcl_timer_t *t, int64_t last)
     n++;
 
     publish_imu();                                          // 20 Hz
+    msg_motion_state.data.size = motion_get_state(motion_state_buf, MOTION_STATE_LEN);
+    rcl_publish(&pub_motion, &msg_motion_state, NULL);      // 20 Hz
 
     if (n % 2 == 0) {                                       // 10 Hz
         ultra_buf[0] = cm_to_m(ultrasonic_get_cm(US_FRONT));
@@ -222,11 +240,13 @@ static bool create_entities(void)
     sub_cmd_vel    = rcl_get_zero_initialized_subscription();
     sub_arm        = rcl_get_zero_initialized_subscription();
     sub_arm_enable = rcl_get_zero_initialized_subscription();
+    sub_motion     = rcl_get_zero_initialized_subscription();
     pub_ultra      = rcl_get_zero_initialized_publisher();
     pub_rpm        = rcl_get_zero_initialized_publisher();
     pub_ticks      = rcl_get_zero_initialized_publisher();
     pub_arm_state  = rcl_get_zero_initialized_publisher();
     pub_imu        = rcl_get_zero_initialized_publisher();
+    pub_motion     = rcl_get_zero_initialized_publisher();
 
     RCCHECK_RET(rclc_support_init_with_options(&support, 0, NULL, &init_opts, &alloc));
     support_ok = true;
@@ -239,6 +259,8 @@ static bool create_entities(void)
         ROSIDL_GET_MSG_TYPE_SUPPORT(std_msgs, msg, Float32MultiArray), "arm/command"));
     RCCHECK_RET(rclc_subscription_init_best_effort(&sub_arm_enable, &node,
         ROSIDL_GET_MSG_TYPE_SUPPORT(std_msgs, msg, Bool), "arm/enable"));
+    RCCHECK_RET(rclc_subscription_init_best_effort(&sub_motion, &node,
+        ROSIDL_GET_MSG_TYPE_SUPPORT(std_msgs, msg, Float32MultiArray), "motion/cmd"));
 
     // Salidas (best effort)
     RCCHECK_RET(rclc_publisher_init_best_effort(&pub_ultra, &node,
@@ -251,11 +273,15 @@ static bool create_entities(void)
         ROSIDL_GET_MSG_TYPE_SUPPORT(std_msgs, msg, Float32MultiArray), "arm/state"));
     RCCHECK_RET(rclc_publisher_init_best_effort(&pub_imu, &node,
         ROSIDL_GET_MSG_TYPE_SUPPORT(sensor_msgs, msg, Imu), "imu"));
+    RCCHECK_RET(rclc_publisher_init_best_effort(&pub_motion, &node,
+        ROSIDL_GET_MSG_TYPE_SUPPORT(std_msgs, msg, Float32MultiArray), "motion/state"));
 
     set_array(&msg_arm,       arm_buf,       4,         0);
     set_array(&msg_arm_state, arm_state_buf, 4,         4);
     set_array(&msg_ultra,     ultra_buf,     3,         3);
     set_array(&msg_rpm,       rpm_buf,       ENC_COUNT, ENC_COUNT);
+    set_array(&msg_motion_cmd,   motion_cmd_buf,   MOTION_CMD_MAX,   0);
+    set_array(&msg_motion_state, motion_state_buf, MOTION_STATE_LEN, MOTION_STATE_LEN);
     msg_ticks.data.data     = ticks_buf;
     msg_ticks.data.capacity = ENC_COUNT;
     msg_ticks.data.size     = ENC_COUNT;
@@ -263,13 +289,15 @@ static bool create_entities(void)
 
     RCCHECK_RET(rclc_timer_init_default2(&timer, &support, RCL_MS_TO_NS(TIMER_MS), timer_cb, true));
 
-    RCCHECK_RET(rclc_executor_init(&exec, &support.context, 4, &alloc));
+    RCCHECK_RET(rclc_executor_init(&exec, &support.context, 5, &alloc));
     RCCHECK_RET(rclc_executor_add_subscription(&exec, &sub_cmd_vel, &msg_cmd_vel,
                                                cmd_vel_cb, ON_NEW_DATA));
     RCCHECK_RET(rclc_executor_add_subscription(&exec, &sub_arm, &msg_arm,
                                                arm_cb, ON_NEW_DATA));
     RCCHECK_RET(rclc_executor_add_subscription(&exec, &sub_arm_enable, &msg_arm_enable,
                                                arm_enable_cb, ON_NEW_DATA));
+    RCCHECK_RET(rclc_executor_add_subscription(&exec, &sub_motion, &msg_motion_cmd,
+                                               motion_cb, ON_NEW_DATA));
     RCCHECK_RET(rclc_executor_add_timer(&exec, &timer));
 
     // Hora del agente para los timestamps de /imu (si falla, se publica igual)
@@ -290,9 +318,11 @@ static void destroy_entities(void)
     (void)rcl_publisher_fini(&pub_ticks, &node);
     (void)rcl_publisher_fini(&pub_arm_state, &node);
     (void)rcl_publisher_fini(&pub_imu, &node);
+    (void)rcl_publisher_fini(&pub_motion, &node);
     (void)rcl_subscription_fini(&sub_cmd_vel, &node);
     (void)rcl_subscription_fini(&sub_arm, &node);
     (void)rcl_subscription_fini(&sub_arm_enable, &node);
+    (void)rcl_subscription_fini(&sub_motion, &node);
     (void)rcl_timer_fini(&timer);
     (void)rclc_executor_fini(&exec);
     (void)rcl_node_fini(&node);
@@ -320,6 +350,7 @@ static void uros_task(void *arg)
 
     uros_state_t state = WAITING_AGENT;
     int64_t last_ping = 0, last_rssi = 0;
+    int ping_fails = 0;
 
     while (1) {
         switch (state) {
@@ -338,6 +369,7 @@ static void uros_task(void *arg)
                 ESP_LOGI(TAG, "micro-ROS conectado (domain %d, best effort)", CAID_ROS_DOMAIN_ID);
                 state = AGENT_CONNECTED;
                 last_ping = now_ms();
+                ping_fails = 0;
             } else {
                 destroy_entities();
                 state = WAITING_AGENT;
@@ -347,7 +379,9 @@ static void uros_task(void *arg)
         case AGENT_CONNECTED:
             if (now_ms() - last_ping >= PING_PERIOD_MS) {
                 last_ping = now_ms();
-                if (rmw_uros_ping_agent(PING_TIMEOUT_MS, PING_ATTEMPTS) != RMW_RET_OK) {
+                if (rmw_uros_ping_agent(PING_TIMEOUT_MS, 1) == RMW_RET_OK) {
+                    ping_fails = 0;
+                } else if (++ping_fails >= PING_FAILS_MAX) {
                     ESP_LOGW(TAG, "Se perdio el agente: reconectando...");
                     state = AGENT_DISCONNECTED;
                     break;
@@ -357,7 +391,7 @@ static void uros_task(void *arg)
             break;
 
         case AGENT_DISCONNECTED:
-            motors_set_twist(0.0f, 0.0f);       // por las dudas (el watchdog tambien frena)
+            motion_stop();                      // por las dudas (el watchdog tambien frena)
             destroy_entities();
             state = WAITING_AGENT;
             break;
@@ -422,7 +456,8 @@ void app_main(void)
     return;          // no arranca WiFi ni micro-ROS
 #endif
 
-    safety_init();   // prioridad 10, independiente de micro-ROS
+    motion_init();   // unica tarea que maneja los motores (prioridad 10, sin micro-ROS)
+    safety_init();
 
     ESP_ERROR_CHECK(uros_network_interface_initialize());
     esp_wifi_set_ps(WIFI_PS_NONE);   // sin ahorro de energia: menos latencia en micro-ROS

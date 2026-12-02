@@ -6,6 +6,22 @@ Publica
     /camera/image_raw/compressed  sensor_msgs/CompressedImage     el JPEG tal cual llega
                                   (liviano para grabar rosbags y para el dataset de YOLO)
     /camera/camera_info           sensor_msgs/CameraInfo          calibración de Zhang
+    /camera/pan/state             std_msgs/Float32   ángulo actual estimado de la cámara [°]
+                                  (+ = izquierda, 0 = adelante), 20 Hz
+    /camera/joint_states          sensor_msgs/JointState  camera_pan_joint, para la TF
+                                  (joint_state_publisher lo toma por source_list)
+
+Escucha
+    /camera/pan/command           std_msgs/Float32   ángulo pedido [°] (+ = izquierda)
+
+Imagen dada vuelta (image.rotate180, se cambia en vivo, p. ej. desde nav_monitor): gira
+la imagen 180° en el sensor (vflip y hmirror invertidos respecto de sensor.*). Así una
+cámara montada al revés se ve derecha y las flechas mantienen su sentido.
+
+Servo de la cámara (gira izquierda-derecha): se manda por HTTP
+(/control?var=servo) y el firmware lo mueve con una rampa de pan.speed_dps; acá se
+estima el ángulo con la misma rampa (el servo no informa dónde está), así la TF
+de la cámara y las posiciones de cubos y flechas siguen valiendo con la cámara girada.
 
 Contrato con caid_perception (ver README_perception.md):
     header.frame_id = camera_optical_frame
@@ -17,6 +33,7 @@ Al conectarse (y en cada reconexión), aplica a la cámara los ajustes de
 configuración vive en caid_params.yaml y no hace falta re-flashear.
 """
 
+import math
 import os
 import threading
 import time
@@ -28,13 +45,15 @@ from caid_camera.calib_io import Calibration, load_calibration, scaled
 from caid_camera.mjpeg import MjpegReader
 import cv2
 import numpy as np
+from rcl_interfaces.msg import SetParametersResult
 import rclpy
 from rclpy.duration import Duration
 from rclpy.executors import ExternalShutdownException
 from rclpy.node import Node
 from rclpy.qos import qos_profile_sensor_data
 from rclpy.time import Time
-from sensor_msgs.msg import CameraInfo, CompressedImage, Image
+from sensor_msgs.msg import CameraInfo, CompressedImage, Image, JointState
+from std_msgs.msg import Float32
 
 
 def resolve_path(path: str) -> str:
@@ -88,15 +107,137 @@ class CameraNode(Node):
         # ESP32-CAM se reinicia (brownout, corte) vuelven a los valores del firmware.
         # Por eso se reaplican en CADA conexión al stream, no solo al arrancar el nodo.
         # Con la orientación es crítico: una imagen espejada invierte las flechas.
-        self.reader = MjpegReader(
-            self.url, logger=self.get_logger(),
-            on_connect=lambda: self._apply_sensor_settings(names, values))
-        self.reader.start()
         self._running = True
+        # ---------- servo de la cámara ----------
+        self.pan_enabled = bool(self.declare_parameter('pan.enabled', True).value)
+        self.pan_center = float(self.declare_parameter('pan.center_deg', 90.0).value)
+        self.rotate180 = bool(self.declare_parameter('image.rotate180', False).value)
+        self._sensor = dict(zip(names, values)) if len(names) == len(values) else {}
+        self.pan_sign = float(self.declare_parameter('pan.sign', 1.0).value)
+        self.pan_limit = float(self.declare_parameter('pan.limit_deg', 90.0).value)
+        self.pan_speed = float(self.declare_parameter('pan.speed_dps', 180.0).value)
+        self.pan_joint = str(self.declare_parameter('pan.joint', 'camera_pan_joint').value)
+        self._pan_limits()
+        self.add_on_set_parameters_callback(self._on_set_params)
+        self._pan_lock = threading.Lock()
+        self._pan_target = 0.0          # pedido [°]
+        self._pan_sent = None           # último que la cámara aceptó
+        self._pan_goal = 0.0            # hacia donde gira la estimación
+        self._pan_est = 0.0             # ángulo estimado ahora [°]
+        self._pan_t = time.time()
+        self._pan_event = threading.Event()
+        if self.pan_enabled:
+            self.pub_pan = self.create_publisher(Float32, '/camera/pan/state', 10)
+            self.pub_js = self.create_publisher(JointState, '/camera/joint_states', 10)
+            self.create_subscription(Float32, '/camera/pan/command', self._on_pan, 10)
+            self.create_timer(0.05, self._pan_tick)
+            threading.Thread(target=self._pan_sender, daemon=True).start()
+            self._pan_event.set()           # al arrancar: mirar adelante
+
+        def on_connect():
+            self._apply_sensor_settings(names, values)
+            if self.rotate180:
+                self._apply_rotation()
+            if self.pan_enabled:            # la ESP32-CAM pudo reiniciarse: servo al centro
+                with self._pan_lock:
+                    self._pan_sent = None
+                self._pan_event.set()
+        self.reader = MjpegReader(self.url, logger=self.get_logger(), on_connect=on_connect)
+        self.reader.start()
         self._worker = threading.Thread(target=self._loop, daemon=True)
         self._worker.start()
         self._last_frames, self._last_t = 0, time.time()
         self.create_timer(5.0, self._report)
+
+    # ------------------------------------------------------------ servo de la cámara
+    def _pan_limits(self):
+        """El servo va de 0 a 180: con el frente corrido (p. ej. 50) un lado llega menos."""
+        ends = sorted(((0.0 - self.pan_center) * self.pan_sign,
+                       (180.0 - self.pan_center) * self.pan_sign))
+        self.pan_min = max(-self.pan_limit, ends[0])
+        self.pan_max = min(self.pan_limit, ends[1])
+
+    def _on_set_params(self, params):
+        for p in params:
+            if p.name in ('pan.center_deg', 'pan.sign'):
+                # calibración en vivo (nav_monitor: "ESTE ES EL FRENTE")
+                if p.name == 'pan.center_deg':
+                    self.pan_center = float(p.value)
+                else:
+                    self.pan_sign = 1.0 if float(p.value) >= 0.0 else -1.0
+                self._pan_limits()
+                with self._pan_lock:
+                    self._pan_sent = None           # reenviar con el centro nuevo
+                self._pan_event.set()
+                self.get_logger().info(f'cámara: frente = servo {self.pan_center:.0f}°, '
+                                       f'gira de {self.pan_min:+.0f}° a {self.pan_max:+.0f}°')
+            if p.name == 'image.rotate180':
+                self.rotate180 = bool(p.value)
+                threading.Thread(target=self._apply_rotation, daemon=True).start()
+        return SetParametersResult(successful=True)
+
+    def _apply_rotation(self):
+        """Aplica vflip y hmirror según sensor.* e image.rotate180 (180°: los dos al revés)."""
+        flip = 1 if self.rotate180 else 0
+        for name in ('vflip', 'hmirror'):
+            val = int(self._sensor.get(name, 0)) ^ flip
+            q = urllib.parse.urlencode({'var': name, 'val': val})
+            try:
+                with urllib.request.urlopen(f'{self.control_url}/control?{q}', timeout=2.0) as r:
+                    r.read()
+            except Exception as e:  # noqa: B902
+                self.get_logger().warn(f'no se pudo dar vuelta la imagen ({name}): {e}')
+                return
+        self.get_logger().info(f'imagen {"girada 180°" if self.rotate180 else "normal"}')
+
+    def _on_pan(self, msg):
+        deg = float(msg.data)
+        if not math.isfinite(deg):
+            return
+        deg = max(self.pan_min, min(self.pan_max, deg))   # lo que el servo puede
+        with self._pan_lock:
+            self._pan_target = deg
+        self._pan_event.set()
+
+    def _pan_sender(self):
+        """Manda el ángulo pedido por HTTP (en otro hilo: no traba el nodo)."""
+        while self._running:
+            self._pan_event.wait(timeout=1.0)
+            self._pan_event.clear()
+            with self._pan_lock:
+                target, sent = self._pan_target, self._pan_sent
+            if sent is not None and abs(target - sent) < 0.5:
+                continue
+            servo = int(round(self.pan_center + self.pan_sign * target))
+            q = urllib.parse.urlencode({'var': 'servo', 'val': max(0, min(180, servo))})
+            try:
+                with urllib.request.urlopen(f'{self.control_url}/control?{q}', timeout=1.0) as r:
+                    r.read()
+                with self._pan_lock:
+                    self._advance_pan(time.time())
+                    self._pan_sent = self._pan_goal = target
+            except Exception as e:  # noqa: B902
+                self.get_logger().warn(f'servo de la cámara: {e}', throttle_duration_sec=5.0)
+                time.sleep(0.5)
+                self._pan_event.set()           # reintenta
+
+    def _advance_pan(self, now):
+        """Estimación del ángulo: la rampa del firmware (pan.speed_dps) hacia el pedido."""
+        step = self.pan_speed * max(0.0, now - self._pan_t)
+        d = self._pan_goal - self._pan_est
+        self._pan_est += max(-step, min(step, d))
+        self._pan_t = now
+
+    def _pan_tick(self):
+        with self._pan_lock:
+            self._advance_pan(time.time())
+            est = self._pan_est
+        self.pub_pan.publish(Float32(data=float(est)))
+        js = JointState()
+        js.header.stamp = self.get_clock().now().to_msg()
+        js.name = [self.pan_joint]
+        js.position = [math.radians(est)]
+        self.pub_js.publish(js)
 
     # ------------------------------------------------------------ ajustes del sensor
     def _apply_sensor_settings(self, names, values):

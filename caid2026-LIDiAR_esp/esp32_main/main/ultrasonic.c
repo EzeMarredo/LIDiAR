@@ -1,3 +1,4 @@
+#include <math.h>
 #include <stdbool.h>
 #include "ultrasonic.h"
 #include "config.h"
@@ -31,6 +32,13 @@
 #ifndef US_MIN_CM
 #define US_MIN_CM       2.0f     // el HC-SR04 no mide menos: un pulso mas corto es ruido
 #endif
+#ifndef US_JUMP_CM
+#define US_JUMP_CM      8.0f
+#endif
+#ifndef US_CONFIRM_CM
+#define US_CONFIRM_CM   4.0f
+#endif
+#define US_MAX_HOLDS    3        // saltos sin confirmar seguidos: se acepta el ultimo igual
 
 #define US_DEBUG        1        // 1: imprime los anchos crudos de eco 1 vez por segundo
 #define MAX_SAMPLES     9
@@ -47,6 +55,60 @@ static volatile uint32_t s_width_us[US_COUNT];
 static volatile bool     s_done[US_COUNT];
 static volatile uint8_t  s_edges[US_COUNT];
 static volatile float    s_dist[US_COUNT] = { -1.0f, -1.0f, -1.0f };
+static volatile int64_t  s_stamp_us = 0;     // fin del ultimo ciclo de medicion
+static volatile uint32_t s_cycles = 0;       // ciclos de medicion terminados
+
+// ---------- filtro de saltos (eco cruzado entre sensores, ecos sueltos) ----------
+// Con el TRIG compartido los tres sensores emiten a la vez y uno puede recibir el
+// eco de otro: en la pista el derecho alternaba entre su pared (1.24 m) y lo que
+// media el izquierdo (0.67 m), y la mediana de 3 no lo saca (alterna ella tambien).
+// Una lectura que salta mas de US_JUMP_CM respecto de la ultima aceptada queda
+// "pendiente": vale recien si la siguiente cae a menos de US_CONFIRM_CM de ella
+// (un cambio real, como una abertura, se repite; un eco cruzado alterna). Retrasa
+// los cambios reales un ciclo (~65 ms). Un salto que ademas coincide con lo que
+// midio OTRO sensor en el mismo disparo (la firma del eco cruzado) necesita dos
+// confirmaciones. Si salta US_MAX_HOLDS veces seguidas sin confirmarse (girando
+// rapido, todo cambia), se acepta igual para no quedar viejo.
+#define US_XTALK_CM     3.0f     // "coincide con otro sensor"
+
+typedef struct {
+    float last;      // ultima aceptada [cm], < 0 = ninguna
+    float pending;   // salto esperando confirmacion [cm], < 0 = ninguno
+    int   confirms;  // lecturas que lo confirmaron
+    int   need;      // confirmaciones necesarias (1, o 2 si parece eco cruzado)
+    int   holds;     // lecturas rechazadas seguidas
+} jump_filter_t;
+
+static void jump_reset(jump_filter_t *f, float cm)
+{
+    f->last = cm;
+    f->pending = -1.0f;
+    f->confirms = f->holds = 0;
+}
+
+// devuelve true si la lectura cm se acepta; xtalk: coincide con otro sensor
+static bool jump_accept(jump_filter_t *f, float cm, bool xtalk)
+{
+    if (f->last < 0.0f || fabsf(cm - f->last) <= US_JUMP_CM) {
+        jump_reset(f, cm);
+        return true;
+    }
+    if (++f->holds > US_MAX_HOLDS) {
+        jump_reset(f, cm);
+        return true;
+    }
+    if (f->pending >= 0.0f && fabsf(cm - f->pending) <= US_CONFIRM_CM) {
+        if (++f->confirms >= f->need) {
+            jump_reset(f, cm);
+            return true;
+        }
+    } else {
+        f->confirms = 0;
+        f->need = xtalk ? 2 : 1;
+    }
+    f->pending = cm;
+    return false;
+}
 
 static inline int read_level(gpio_num_t pin)
 {
@@ -93,6 +155,11 @@ static void us_task(void *arg)
     bool   valid[US_COUNT][MAX_SAMPLES] = { 0 };
     size_t k = 0;
     int64_t last_log = 0;
+    jump_filter_t jf[US_COUNT];
+    for (int i = 0; i < US_COUNT; i++) {
+        jump_reset(&jf[i], -1.0f);
+        jf[i].need = 1;
+    }
 
     while (1) {
         // 1. no disparar mientras algun sensor siga con el eco anterior
@@ -140,6 +207,24 @@ static void us_task(void *arg)
             } else {
                 valid[i][k] = false;                         // ni subio: sensor sin respuesta
             }
+        }
+
+        // filtro de saltos: necesita las lecturas de los tres sensores de este disparo
+        float cyc[US_COUNT];
+        for (int i = 0; i < US_COUNT; i++) cyc[i] = valid[i][k] ? hist[i][k] : -1.0f;
+        for (int i = 0; i < US_COUNT; i++) {
+            if (valid[i][k]) {
+                bool xtalk = false;
+                for (int j = 0; j < US_COUNT; j++) {
+                    // coincide con otro sensor que no esta saltando: eco cruzado probable
+                    if (j != i && cyc[j] >= 0.0f && fabsf(cyc[i] - cyc[j]) < US_XTALK_CM
+                            && (jf[j].last < 0.0f || fabsf(cyc[j] - jf[j].last) <= US_JUMP_CM))
+                        xtalk = true;
+                }
+                if (!jump_accept(&jf[i], hist[i][k], xtalk)) {
+                    hist[i][k] = jf[i].last;                 // salto sin confirmar: se
+                }                                            // repite la ultima aceptada
+            }
 
             float buf[MAX_SAMPLES];
             size_t n = 0;
@@ -148,6 +233,8 @@ static void us_task(void *arg)
             s_dist[i] = n ? median(buf, n) : -1.0f;
         }
         k = (k + 1) % samples;
+        s_stamp_us = esp_timer_get_time();
+        s_cycles++;
 
 #if US_DEBUG
         int64_t now = esp_timer_get_time();
@@ -200,4 +287,16 @@ float ultrasonic_get_cm(us_id_t id)
 {
     if (id >= US_COUNT) return -1.0f;
     return s_dist[id];
+}
+
+uint32_t ultrasonic_cycles(void)
+{
+    return s_cycles;
+}
+
+uint32_t ultrasonic_age_ms(void)
+{
+    int64_t t = s_stamp_us;
+    if (t == 0) return UINT32_MAX;
+    return (uint32_t)((esp_timer_get_time() - t) / 1000);
 }

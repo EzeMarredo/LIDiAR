@@ -14,6 +14,40 @@ Tópico del firmware: **`/imu`** (`sensor_msgs/Imu`, 20 Hz): rumbo en
 giro del robot sobre el piso en `angular_velocity.z` (+ = izquierda). Si no
 llega, la navegación gira por tiempo (`turn.time_90`) y avisa.
 
+## Control de movimiento en la ESP (firmware con `motion.c`)
+
+Con `control.on_esp: true` (por defecto en `caid_params.yaml`) y el firmware nuevo,
+los lazos rápidos corren en la ESP32 a 100 Hz con sus propios sensores:
+
+| Qué | Dónde estaba | Dónde está | Por qué |
+|---|---|---|---|
+| Rumbo + centrado entre paredes | PC, 20 Hz, datos por WiFi | ESP, 100 Hz | sin el retardo ni los huecos del WiFi (en la pista: cortes de 0,45 s cada 1,2 s) |
+| Velocidad de giro real | no se medía (lazo abierto) | PI sobre el giróscopo | en la pista el robot pedía girar al máximo y no giraba: el integrador sube hasta que gira |
+| Giro de 90°/180° | PC, frena por predicción con datos viejos | ESP, frena con el giro medido en el momento | más preciso, no se queda trabado por falta de potencia |
+| Deriva del giróscopo con las paredes | PC (corría el rumbo objetivo) | ESP (corrige el rumbo del IMU) | el `/imu` que ve la PC ya viene corregido |
+| Freno con la pared de adelante | PC | ESP (y la PC igual decide la celda) | frena con la lectura fresca |
+| Celdas, mapa, decisiones, flechas, cubos | PC | PC | necesitan la cámara y el mapa |
+
+La navegación manda por `/motion/cmd` "avanzá a v con este rumbo" o "girá hasta
+este rumbo" y lee `/motion/state` (cuándo terminó el giro). Si la ESP no publica
+`/motion/state` (firmware viejo) o no hay IMU, sigue como antes por `/cmd_vel`
+(lo avisa en el log). Las ganancias se ajustan en `caid_params.yaml` (secciones
+`centering`, `turn` y `esp`) **sin reflashear**: la navegación se las manda a la
+ESP cada vez que el robot está quieto.
+
+Ajuste en la pista (con `monitor:=true` se ve el giro que manda la ESP):
+
+| Síntoma | Mirar |
+|---|---|
+| Avanzando oscila de lado a lado | bajar `esp.rate_kp` / `esp.rate_ki`, o `centering.k_lateral` |
+| Tarda en corregir cuando se tuerce | subir `esp.rate_ki` (3 → 5) |
+| Giros en el lugar lentos | subir `esp.turn_w_max` (si el robot no llega, el integrador ya manda el 100 %) |
+| Se pasa en los giros | subir `turn.stop_lead`; bajar `esp.turn_w_max` |
+| Frena corto en los giros | bajar `turn.stop_lead` |
+
+Simulación: `sim_robot` corre la misma lógica (`caid_navigation/esp_motion.py`,
+copia de `motion.c`) y `test_closed_loop.py` prueba los dos modos.
+
 ## 1. Cableado del MPU6050 (GY-521)
 
 | GY-521 | ESP32 |

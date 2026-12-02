@@ -10,6 +10,9 @@ La ESP32 no toma decisiones: ejecuta lo que le pide la PC, informa lo que mide y
 
 | Cambio | Detalle |
 |---|---|
+| **Control de movimiento en la ESP** | `motion.c` + tópicos nuevos `/motion/cmd` y `/motion/state` (los de antes no cambian). Rumbo, centrado, giros y freno con la pared corren a 100 Hz en la placa. Límites de micro-ROS en `app-colcon.meta` (6/5): recompilar la librería. Detalle en `README.md` |
+| **Ultrasónicos: eco cruzado** | Filtro de saltos antes de la mediana: una lectura que salta recién vale si la siguiente la confirma (dos veces si coincide con lo que mide otro sensor) |
+| **Ping sin bloquear** | Un intento de 100 ms por segundo; antes cortaba los datos ~0,45 s cada ~1,2 s con WiFi flojo |
 | **`/wheel_ticks`** | Nuevo tópico con los pulsos **acumulados** de cada encoder. Lo usa `caid_navigation` para contar celdas y girar 90° |
 | **Freno frontal a 5 cm** | `FRONT_STOP_CM` bajó de 15 a 5 cm. En pasillos de 32 cm, el robot tiene que llegar a ~7 cm de la pared para quedar en el centro de la celda |
 | **WiFi sin ahorro de energía** | `esp_wifi_set_ps(WIFI_PS_NONE)`. Con el ahorro activado, los paquetes llegaban con 100–300 ms de retraso y el watchdog frenaba al robot sin motivo |

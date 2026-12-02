@@ -18,6 +18,10 @@
        ~0.9 m: solo con ~0 rad su altura da 0.11 m (con 0.35 daba -0.2 m y la percepción
        descartaba todos los cubos). Medir: cubo a distancia conocida, /perception/cube -->
   <xacro:property name="cam_pitch" value="0.0"/>
+  <!-- servo de la cámara (gira izquierda-derecha): eje vertical en (cam_x, 0, cam_z);
+       la lente está cam_pan_r adelante del eje (TODO: medir). +rad = a la izquierda -->
+  <xacro:property name="cam_pan_r" value="0.0"/>
+  <xacro:property name="cam_pan_limit" value="2.5"/>   <!-- servo: frente en 140, de 0 a 180 -->
   <!-- Brazo -->
   <xacro:property name="arm_x" value="0.02"/>    <!-- TODO - posición base del brazo -->
   <xacro:property name="l1" value="0.05"/>       <!-- TODO - base giratoria -> eje hombro -->
@@ -104,10 +108,19 @@
       <material name="negro"/>
     </visual>
   </link>
-  <joint name="camera_joint" type="fixed">
+  <!-- servo de la cámara: el ángulo lo publica caid_camera en /camera/joint_states -->
+  <link name="camera_pan_link"/>
+  <joint name="camera_pan_joint" type="revolute">
     <parent link="base_link"/>
+    <child link="camera_pan_link"/>
+    <origin xyz="${cam_x} 0 ${cam_z}" rpy="0 0 0"/>
+    <axis xyz="0 0 1"/>
+    <limit lower="${-cam_pan_limit}" upper="${cam_pan_limit}" effort="1.0" velocity="3.2"/>
+  </joint>
+  <joint name="camera_joint" type="fixed">
+    <parent link="camera_pan_link"/>
     <child link="camera_link"/>
-    <origin xyz="${cam_x} 0 ${cam_z}" rpy="0 ${cam_pitch} 0"/>
+    <origin xyz="${cam_pan_r} 0 0" rpy="0 ${cam_pitch} 0"/>
   </joint>
 
   <!-- Frame óptico estilo OpenCV - z adelante, x derecha, y abajo -->

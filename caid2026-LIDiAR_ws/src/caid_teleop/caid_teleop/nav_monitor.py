@@ -5,11 +5,22 @@ Panel de la navegación autónoma del Armadillo (CAID 2026), estilo teleop_gui.
 Muestra lo que hace el robot solo: cámara con las detecciones, mapa del laberinto
 que arma la navegación (celdas, paredes, flechas, cubos, dónde cree que está),
 estado de la misión y de la navegación con el motivo de cada decisión, lo que
-manda a los motores (/cmd_vel), ultrasónicos e IMU, y un registro de eventos.
+manda a los motores (/cmd_vel o, con el control en la ESP, /motion/cmd y lo que la
+ESP manda de verdad según /motion/state), ultrasónicos e IMU, y un registro de eventos.
 
 Desde el panel se arranca y se frena la misión, o se le dan órdenes sueltas a la
 navegación (explorar, volver, frenar). No publica /cmd_vel: se puede usar con la
 navegación corriendo (a diferencia de teleop_gui).
+
+En vivo: velocidad de avance de la navegación (parámetro speed.linear de
+navigation_node) y modo del brazo de la misión (arm_mode de mission_node: AUTOMÁTICO
+= agarra y suelta solo; MANUAL = el robot espera al operador frente al cubo y en el
+inicio). Se cambian con ros2 param set por debajo: se pueden mover en cualquier momento
+(el modo del brazo, no con el brazo trabajando).
+
+Brazo (panel BRAZO): mueve los servos (/arm/command, /arm/enable). Con la misión en
+arm_mode manual, el robot se queda quieto frente al cubo (y en el inicio con el
+cubo) hasta que el operador aprieta LISTO o NO PUDE (/mission/manual_done).
 
 Uso (con caid.launch.xml corriendo, o directamente con monitor:=true):
     ros2 run caid_teleop nav_monitor
@@ -35,9 +46,11 @@ from geometry_msgs.msg import Twist
 import numpy as np
 import rclpy
 from rclpy.node import Node
+from rclpy.parameter import Parameter, parameter_value_to_python
+from rclpy.parameter_client import AsyncParameterClient
 from rclpy.qos import qos_profile_sensor_data, QoSProfile, ReliabilityPolicy
 from sensor_msgs.msg import CompressedImage, Image, Imu
-from std_msgs.msg import Empty, Float32MultiArray, String
+from std_msgs.msg import Bool, Empty, Float32, Float32MultiArray, String
 
 try:
     from PIL import Image as PILImage, ImageTk
@@ -60,6 +73,13 @@ MIS_NAMES = {0: 'IDLE', 1: 'EXPLORAR', 2: 'ACERCARSE', 3: 'AGARRAR', 4: 'LLEVAR'
 MIS_COLORS = {0: MUTED, 1: CYAN, 2: YELLOW, 3: ORANGE, 4: CYAN, 5: ORANGE, 6: CYAN,
               7: GREEN, 255: RED}
 CUBE_COLORS = {'red': '#ff3b3b', 'green': '#2ee86b', 'blue': '#3b8bff', '': MUTED}
+# brazo: [base, hombro, codo, pinza] en grados de servo. Límites = los del firmware
+# (arm.c); posturas = poses.home y gripper.* de manipulation_node en caid_params.yaml
+# Base: 0 = derecha; entre 65 y 120 tapa la ESP32-CAM: el firmware lo lleva al borde
+# (solo 90 vale). Hombro 70 arriba / 160 abajo, codo 30 arriba / 70 abajo.
+ARM_JOINTS = (('BASE', 0, 170), ('HOMBRO', 70, 160), ('CODO', 30, 70), ('PINZA', 85, 150))
+ARM_HOME = [90.0, 70.0, 70.0, 150.0]
+GRIPPER_OPEN, GRIPPER_CLOSED = 150.0, 85.0
 HEADING_NAMES = ['adentro (N)', 'derecha (E)', 'afuera (S)', 'izquierda (O)']
 ARROW_DIR = {0: 'adelante', 1: 'izquierda', 2: 'derecha', 3: 'atrás', 255: '?'}
 
@@ -78,6 +98,8 @@ class MonitorNode(Node):
         self.mis = None                   # MissionState
         self.map = None                   # dict del JSON de /navigation/map
         self.cmd = (0.0, 0.0)
+        self.motion = (0, 0.0)            # /motion/cmd: (modo, v)
+        self.motion_w = 0.0               # /motion/state: giro que manda la ESP
         self.cube = None                  # (t, CubeDetection)
         self.arrows = (0.0, [])
         self.img = {'debug': None, 'raw': None}    # fuente -> (t, n, datos)
@@ -86,6 +108,8 @@ class MonitorNode(Node):
         self.create_subscription(Float32MultiArray, '/ultrasonic', self._on_us, qos)
         self.create_subscription(Imu, '/imu', self._on_imu, qos)
         self.create_subscription(Twist, '/cmd_vel', self._on_cmd, 10)
+        self.create_subscription(Float32MultiArray, '/motion/cmd', self._on_motion, 10)
+        self.create_subscription(Float32MultiArray, '/motion/state', self._on_motion_state, qos)
         self.create_subscription(NavStatus, '/navigation/status', self._on_nav, 10)
         self.create_subscription(String, '/navigation/map', self._on_map, 10)
         self.create_subscription(MissionState, '/mission/state', self._on_mis, 10)
@@ -101,6 +125,21 @@ class MonitorNode(Node):
         self.pub_nav = self.create_publisher(NavCommand, '/navigation/command', 10)
         self.pub_start = self.create_publisher(Empty, '/mission/start', 10)
         self.pub_stop = self.create_publisher(Empty, '/mission/stop', 10)
+        self.pub_arm = self.create_publisher(Float32MultiArray, '/arm/command', 10)
+        self.pub_arm_en = self.create_publisher(Bool, '/arm/enable', 10)
+        self.pub_manual = self.create_publisher(Bool, '/mission/manual_done', 10)
+        # parámetros en vivo de otros nodos
+        self.params = {'nav': AsyncParameterClient(self, 'navigation_node'),
+                       'mis': AsyncParameterClient(self, 'mission_node'),
+                       'cam': AsyncParameterClient(self, 'camera_node')}
+        self.param_val = {}               # ('nav', 'speed.linear') -> valor conocido
+        self.param_events = deque()       # textos para el registro del panel
+        self.create_timer(2.0, self._poll_params)
+        self.arm_state = None
+        self.create_subscription(Float32MultiArray, '/arm/state', self._on_arm_state, qos)
+        self.pub_pan = self.create_publisher(Float32, '/camera/pan/command', 10)
+        self.pan = None
+        self.create_subscription(Float32, '/camera/pan/state', self._on_pan, 10)
 
     # ------------------------------------------------ callbacks
     def _mark(self, key):
@@ -124,6 +163,36 @@ class MonitorNode(Node):
         with self.lock:
             self.cmd = (msg.linear.x, msg.angular.z)
             self._mark('cmd')
+
+    def _on_motion(self, msg):
+        d = msg.data
+        if len(d) < 2 or int(round(d[1])) == 9:      # 9: paquete de ganancias
+            return
+        with self.lock:
+            mode = int(round(d[1]))
+            v = float(d[2]) if mode in (1, 2) and len(d) > 2 else 0.0
+            self.motion = (mode, v)
+            if mode == 1 and len(d) > 3:
+                self.motion_w = float(d[3])
+            self._mark('motion')
+
+    def _on_motion_state(self, msg):
+        if len(msg.data) >= 7:
+            with self.lock:
+                if self.motion[0] != 1:
+                    self.motion_w = float(msg.data[6])
+                self._mark('mstate')
+
+    def _on_pan(self, msg):
+        with self.lock:
+            self.pan = float(msg.data)
+            self._mark('pan')
+
+    def _on_arm_state(self, msg):
+        if len(msg.data) >= 4:
+            with self.lock:
+                self.arm_state = [float(x) for x in msg.data[:4]]
+                self._mark('arm')
 
     def _on_nav(self, msg):
         with self.lock:
@@ -167,7 +236,9 @@ class MonitorNode(Node):
     def snapshot(self):
         with self.lock:
             return {'t': dict(self.t), 'nav': self.nav, 'mis': self.mis, 'map': self.map,
-                    'cmd': self.cmd, 'cube': self.cube, 'arrows': self.arrows,
+                    'cmd': self.cmd, 'motion': self.motion, 'motion_w': self.motion_w,
+                    'cube': self.cube, 'arrows': self.arrows, 'arm': self.arm_state,
+                    'pan': self.pan, 'params': dict(self.param_val),
                     'us': list(self.us_hist), 'imu': list(self.imu_hist)}
 
     def image(self, source):
@@ -191,6 +262,58 @@ class MonitorNode(Node):
 
     def mission_stop(self):
         self.pub_stop.publish(Empty())
+
+    def send_arm(self, angles):
+        self.pub_arm.publish(Float32MultiArray(data=[float(a) for a in angles]))
+
+    def arm_enable(self, on):
+        self.pub_arm_en.publish(Bool(data=bool(on)))
+
+    def send_pan(self, deg):
+        self.pub_pan.publish(Float32(data=float(deg)))
+
+    # ---------- parámetros en vivo ----------
+    def _poll_params(self):
+        for key, names in (('nav', ['speed.linear']), ('mis', ['arm_mode']),
+                           ('cam', ['pan.center_deg', 'pan.sign', 'image.rotate180'])):
+            cli = self.params[key]
+            if not cli.services_are_ready():
+                continue
+            fut = cli.get_parameters(names)
+            fut.add_done_callback(lambda f, k=key, n=names: self._got_params(k, n, f))
+
+    def _got_params(self, key, names, fut):
+        try:
+            values = fut.result().values
+        except Exception:  # noqa: B902
+            return
+        with self.lock:
+            for n, v in zip(names, values):
+                self.param_val[(key, n)] = parameter_value_to_python(v)
+
+    def set_param(self, key, name, value):
+        cli = self.params[key]
+        if not cli.services_are_ready():
+            self.param_events.append((f'{name}: el nodo no responde (¿está corriendo?)', 'err'))
+            return
+        fut = cli.set_parameters([Parameter(name, value=value)])
+
+        def done(f):
+            try:
+                r = f.result().results[0]
+            except Exception as e:  # noqa: B902
+                self.param_events.append((f'{name}: error ({e})', 'err'))
+                return
+            if r.successful:
+                with self.lock:
+                    self.param_val[(key, name)] = value
+                self.param_events.append((f'{name} = {value}', 'ok'))
+            else:
+                self.param_events.append((f'{name} no se cambió: {r.reason}', 'warn'))
+        fut.add_done_callback(done)
+
+    def manual_done(self, ok):
+        self.pub_manual.publish(Bool(data=bool(ok)))
 
 
 def image_to_pil(msg):
@@ -520,6 +643,14 @@ class App:
                     fg=BG).pack(side='left', expand=True, fill='x', padx=(0, 4))
         flat_button(row, '■  STOP MISIÓN', self.mission_stop, color=RED,
                     fg='white').pack(side='left', expand=True, fill='x')
+        rm = tk.Frame(p, bg=PANEL)
+        rm.pack(fill='x', pady=(6, 0))
+        tk.Label(rm, text='BRAZO', bg=PANEL, fg=MUTED, font=(SANS, 9, 'bold')).pack(side='left')
+        self.arm_mode_btn = {}
+        for mode, text in (('auto', 'AUTOMÁTICO'), ('manual', 'MANUAL (operador)')):
+            b = flat_button(rm, text, lambda m=mode: self.set_arm_mode(m))
+            b.pack(side='left', expand=True, fill='x', padx=(4, 0))
+            self.arm_mode_btn[mode] = b
 
         q = panel(col, 'NAVEGACIÓN SUELTA (sin misión)', CYAN)
         q.pack(fill='x', pady=(8, 0))
@@ -532,6 +663,20 @@ class App:
                            fg=CUBE_COLORS[c], selectcolor=PANEL2, activebackground=PANEL,
                            font=(SANS, 9, 'bold'), highlightthickness=0).pack(side='left')
         self.reset_map = tk.BooleanVar(value=True)
+        rv = tk.Frame(q, bg=PANEL)
+        rv.pack(side='bottom', fill='x', pady=(6, 0))
+        tk.Label(rv, text='VELOCIDAD m/s', bg=PANEL, fg=MUTED,
+                 font=(SANS, 9, 'bold')).pack(side='left')
+        self.v_var = tk.DoubleVar(value=0.40)
+        sc = tk.Scale(rv, from_=0.05, to=0.40, orient='horizontal', variable=self.v_var,
+                      resolution=0.01, showvalue=True, bg=PANEL, fg=FG, troughcolor=TROUGH,
+                      highlightthickness=0, bd=0, font=(MONO, 8),
+                      command=lambda _v: self._speed_changed())
+        sc.pack(side='left', fill='x', expand=True)
+        self.v_now = tk.Label(rv, text='nav: —', bg=PANEL, fg=MUTED, font=(MONO, 9))
+        self.v_now.pack(side='left', padx=(6, 0))
+        self._v_job = None
+        self._v_touched = 0.0
         tk.Checkbutton(r1, text='borrar mapa', variable=self.reset_map, bg=PANEL, fg=FG,
                        selectcolor=PANEL2, activebackground=PANEL, font=(SANS, 9),
                        highlightthickness=0).pack(side='right')
@@ -542,6 +687,8 @@ class App:
             side='left', expand=True, fill='x', padx=4)
         flat_button(r2, 'QUIETO', self.nav_hold, color=ORANGE, fg=BG).pack(
             side='left', expand=True, fill='x')
+
+        self._build_arm(col)
 
         s = panel(col, 'SENSORES', GREEN)
         s.pack(fill='both', expand=True, pady=(8, 0))
@@ -567,6 +714,179 @@ class App:
     def mission_stop(self):
         self.node.mission_stop()
         self.log('■ STOP misión', 'warn')
+
+    # ---------------------------------------------------- brazo
+    def _build_arm(self, col):
+        a = panel(col, 'BRAZO Y CÁMARA', YELLOW)
+        a.pack(fill='x', pady=(8, 0))
+        self.arm_wait = tk.Label(a, text='', bg=PANEL, fg=ORANGE, font=(SANS, 11, 'bold'),
+                                 anchor='w')
+        self.arm_wait.pack(fill='x')
+        # Ángulos escritos a mano (no sliders: arrastrar manda decenas de posiciones
+        # intermedias). Se mandan recién con MOVER o Enter, y solo si son válidos.
+        self.arm_vars, self.arm_boxes = [], []
+        self._arm_synced = False
+        grid = tk.Frame(a, bg=PANEL)
+        grid.pack(fill='x')
+        for i, (name, lo, hi) in enumerate(ARM_JOINTS):
+            tk.Label(grid, text=name, anchor='w', bg=PANEL, fg=MUTED,
+                     font=(SANS, 9, 'bold')).grid(row=i, column=0, sticky='w')
+            v = tk.StringVar(value=f'{ARM_HOME[i]:.0f}')
+            box = tk.Spinbox(grid, from_=lo, to=hi, increment=1, textvariable=v, width=6,
+                             font=(MONO, 11), justify='right', bg=PANEL2, fg=FG,
+                             insertbackground=FG, buttonbackground=PANEL2, relief='flat')
+            box.grid(row=i, column=1, padx=4, pady=1)
+            box.bind('<Return>', lambda _e: self._arm_move())
+            hint = f'{lo}-{hi}°' + ('  (65-120 solo 90)' if name == 'BASE' else '')
+            tk.Label(grid, text=hint, anchor='w', bg=PANEL, fg=MUTED,
+                     font=(MONO, 8)).grid(row=i, column=2, sticky='w')
+            self.arm_vars.append(v)
+            self.arm_boxes.append(box)
+        flat_button(grid, '▶ MOVER\nBRAZO', self._arm_move, color=YELLOW, fg=BG).grid(
+            row=0, column=3, rowspan=4, sticky='nsew', padx=(6, 0))
+        grid.columnconfigure(2, weight=1)
+        r = tk.Frame(a, bg=PANEL)
+        r.pack(fill='x', pady=(4, 0))
+        tk.Label(r, text='CÁMARA', anchor='w', bg=PANEL, fg=MUTED,
+                 font=(SANS, 9, 'bold')).pack(side='left')
+        # como antes: grados respecto del servo en 90 (+ izquierda); 50 = al frente
+        self.pan_var = tk.StringVar(value='50')
+        self.pan_box = tk.Spinbox(r, from_=-90, to=90, increment=5, textvariable=self.pan_var,
+                                  width=6, font=(MONO, 11), justify='right', bg=PANEL2, fg=FG,
+                                  insertbackground=FG, buttonbackground=PANEL2, relief='flat')
+        self.pan_box.pack(side='left', padx=4)
+        self.pan_box.bind('<Return>', lambda _e: self._pan_send())
+        tk.Label(r, text='-90..90° (50 = al frente)', bg=PANEL, fg=MUTED,
+                 font=(MONO, 8)).pack(side='left')
+        flat_button(r, 'GIRAR', self._pan_send).pack(side='right')
+        r = tk.Frame(a, bg=PANEL)
+        r.pack(fill='x', pady=(2, 0))
+        self.rot_btn = flat_button(r, '⟲ GIRAR IMAGEN 180°', self._rotate_image)
+        self.rot_btn.pack(side='left', fill='x', expand=True)
+        tk.Label(r, text='si la cámara se ve al revés', bg=PANEL, fg=MUTED,
+                 font=(MONO, 8)).pack(side='left', padx=(6, 0))
+        self.arm_now = tk.Label(a, text='servos: —', bg=PANEL, fg=MUTED, font=(MONO, 9),
+                                anchor='w')
+        self.arm_now.pack(fill='x', pady=(2, 4))
+        r1 = tk.Frame(a, bg=PANEL)
+        r1.pack(fill='x')
+        for text, cmd in (('ACTIVAR', lambda: self._arm_on(True)),
+                          ('SOLTAR', lambda: self._arm_on(False)),
+                          ('HOME', self._arm_home),
+                          ('ABRIR', lambda: self._gripper(GRIPPER_OPEN)),
+                          ('CERRAR', lambda: self._gripper(GRIPPER_CLOSED))):
+            flat_button(r1, text, cmd).pack(side='left', expand=True, fill='x', padx=1)
+        r2 = tk.Frame(a, bg=PANEL)
+        r2.pack(fill='x', pady=(6, 0))
+        flat_button(r2, '✓  LISTO', lambda: self._manual(True), color=GREEN, fg=BG).pack(
+            side='left', expand=True, fill='x', padx=(0, 4))
+        flat_button(r2, '✗  NO PUDE', lambda: self._manual(False), color=RED,
+                    fg='white').pack(side='left', expand=True, fill='x')
+
+    def _speed_changed(self):
+        # se manda cuando el slider deja de moverse (vale también para la misión)
+        self._v_touched = time.time()
+        if self._v_job is not None:
+            self.root.after_cancel(self._v_job)
+        self._v_job = self.root.after(300, self._speed_send)
+
+    def _speed_send(self):
+        self._v_job = None
+        self.node.set_param('nav', 'speed.linear', round(float(self.v_var.get()), 2))
+
+    def set_arm_mode(self, mode):
+        self.node.set_param('mis', 'arm_mode', mode)
+        self.log(f'→ misión: brazo {"AUTOMÁTICO" if mode == "auto" else "MANUAL"}')
+
+    def _cam_center(self):
+        par = self.node.snapshot()['params']
+        c = par.get(('cam', 'pan.center_deg'))
+        sg = par.get(('cam', 'pan.sign'))
+        return (140.0 if c is None else float(c)), (1.0 if sg is None else float(sg))
+
+    def _pan_send(self):
+        try:
+            deg = float(self.pan_var.get().replace(',', '.'))
+        except ValueError:
+            self.pan_box.config(bg='#5a1a1a')
+            self.log(f'cámara: "{self.pan_var.get()}" no es un número', 'err')
+            return
+        if not -90.0 <= deg <= 90.0:
+            self.pan_box.config(bg='#5a1a1a')
+            self.log(f'cámara: {deg:.0f}° fuera de -90..90', 'err')
+            return
+        self.pan_box.config(bg=PANEL2)
+        center, sign = self._cam_center()
+        # la casilla es respecto del servo en 90; camera_node, respecto del frente
+        self.node.send_pan((90.0 + deg - center) * sign)
+        self.log(f'cámara → {deg:+.0f}°')
+
+    def _rotate_image(self):
+        cur = self.node.snapshot()['params'].get(('cam', 'image.rotate180'))
+        new = not bool(cur)
+        self.node.set_param('cam', 'image.rotate180', new)
+        self.log(f'→ cámara: imagen {"girada 180°" if new else "normal"}')
+
+    def _arm_angles(self):
+        """Ángulos escritos, validados; None (y la casilla en rojo) si alguno no sirve."""
+        out, bad = [], []
+        for i, ((name, lo, hi), v, box) in enumerate(zip(ARM_JOINTS, self.arm_vars,
+                                                         self.arm_boxes)):
+            try:
+                deg = float(v.get().replace(',', '.'))
+            except ValueError:
+                deg = None
+            why = None
+            if deg is None:
+                why = f'"{v.get()}" no es un número'
+            elif not lo <= deg <= hi:
+                why = f'{deg:.0f}° fuera de {lo}-{hi}'
+            elif i == 0 and 65.0 < deg < 120.0 and abs(deg - 90.0) > 0.5:
+                why = f'{deg:.0f}° tapa la cámara (entre 65 y 120 solo 90)'
+            box.config(bg='#5a1a1a' if why else PANEL2)
+            if why:
+                bad.append(f'{name.lower()}: {why}')
+            out.append(deg)
+        if bad:
+            self.log('brazo: no se mueve — ' + '; '.join(bad), 'err')
+            return None
+        return out
+
+    def _arm_move(self):
+        angles = self._arm_angles()
+        if angles is not None:
+            self._arm_send(angles)
+            self.log('brazo → ' + ' / '.join(f'{a:.0f}' for a in angles)
+                     + '  (base / hombro / codo / pinza)')
+
+    def _arm_send(self, angles, again=True):
+        # dos veces: best effort hasta la ESP32
+        self.node.send_arm(angles)
+        if again:
+            self.root.after(300, lambda: self._arm_send(angles, False))
+
+    def _arm_on(self, on):
+        if on:
+            angles = self._arm_angles()      # cualquier comando activa los servos
+            if angles is None:
+                return
+            self._arm_send(angles)
+        else:
+            self.node.arm_enable(False)
+        self.log(f'brazo: servos {"activos" if on else "sueltos"}')
+
+    def _arm_home(self):
+        for v, a in zip(self.arm_vars, ARM_HOME):
+            v.set(f'{a:.0f}')
+        self._arm_move()
+
+    def _gripper(self, deg):
+        self.arm_vars[3].set(f'{deg:.0f}')
+        self._arm_move()
+
+    def _manual(self, ok):
+        self.node.manual_done(ok)
+        self.log(f'→ misión: operador {"LISTO" if ok else "NO PUDE"}', 'ok' if ok else 'warn')
 
     def nav_explore(self):
         color, reset = self.nav_color.get(), self.reset_map.get()
@@ -638,14 +958,49 @@ class App:
                 self.log(f'MISIÓN  {name}: {mis.detail}',
                          'err' if mis.state == 255 else 'ok' if mis.state == 7 else 'mis')
 
+        arm = snap['arm'] if fresh('arm') else None
+        while self.node.param_events:
+            text, tag = self.node.param_events.popleft()
+            self.log(f'parámetro: {text}', tag)
+        par = snap['params']
+        v = par.get(('nav', 'speed.linear'))
+        self.v_now.config(text='nav: —' if v is None else f'nav: {v:.2f}')
+        if v is not None and now - self._v_touched > 3.0 and abs(self.v_var.get() - v) > 1e-3:
+            self.v_var.set(v)                          # lo cambió otro: el slider lo sigue
+        rot = par.get(('cam', 'image.rotate180'))
+        self.rot_btn.config(bg=ORANGE if rot else PANEL2, fg=BG if rot else FG,
+                            text='⟲ IMAGEN GIRADA 180° (volver)' if rot else '⟲ GIRAR IMAGEN 180°')
+        mode = par.get(('mis', 'arm_mode'))
+        for m, b in self.arm_mode_btn.items():
+            on = m == mode
+            b.config(bg=(GREEN if m == 'auto' else ORANGE) if on else PANEL2,
+                     fg=BG if on else FG)
+        pan = snap['pan'] if fresh('pan') else None
+        txt = 'servos: ' + ('—' if arm is None else '  '.join(f'{a:.0f}°' for a in arm))
+        center, sign = self._cam_center()
+        txt += '   cámara: ' + ('—' if pan is None else f'{center + pan * sign - 90.0:+.0f}°')
+        self.arm_now.config(text=txt)
+        if arm is not None:
+            if not self._arm_synced:                 # casillas = donde está el brazo
+                self._arm_synced = True
+                for v, a in zip(self.arm_vars, arm):
+                    v.set(f'{a:.0f}')
+        mis = snap['mis']
+        waiting = mis is not None and mis.state in (3, 5) and 'MANUAL' in mis.detail
+        self.arm_wait.config(text='▶ LA MISIÓN ESPERA AL OPERADOR: mover el brazo y apretar '
+                                  'LISTO' if waiting else '')
+
         v, w = snap['cmd'] if fresh('cmd') else (0.0, 0.0)
+        if fresh('motion') and snap['t'].get('motion', 0.0) >= snap['t'].get('cmd', 0.0):
+            v, w = snap['motion'][1], snap['motion_w']      # control en la ESP
         self.g_v.set(v)
         self.g_w.set(w)
         self.sonar.update(snap['us'])
         self.imu_strip.update(snap['imu'], self.yaw_offset)
 
         ages = []
-        for key, name in (('us', 'US'), ('imu', 'IMU'), ('cmd', 'cmd_vel'),
+        cmd_key = ('motion', 'motion') if fresh('motion') else ('cmd', 'cmd_vel')
+        for key, name in (('us', 'US'), ('imu', 'IMU'), cmd_key,
                           ('nav', 'nav'), ('map', 'mapa'), ('mis', 'misión')):
             t = snap['t'].get(key)
             ages.append(f'{name} ' + ('—' if t is None else f'{clamp(now - t, 0, 99):.1f}s'))

@@ -272,3 +272,26 @@ Mientras ejecuta la acción, el nodo está esperando que el brazo llegue. Con el
 ## 6. Parámetros
 
 Se cargan desde `caid_bringup/config/caid_params.yaml`, bajo `manipulation_node: ros__parameters:`. Calibrar = editar el yaml y reiniciar el nodo, sin tocar
+## Agarre frontal con postura fija (`grasp.mode: pose`, el que se usa)
+
+Ángulos de servo en orden **base, hombro, codo, pinza** (medidos en el robot):
+
+| | Base | Hombro | Codo | Pinza |
+|---|---|---|---|---|
+| Rango | 0 (der.) – 170 (izq.), **sin 65–120** salvo 90 | 70 (arriba) – 160 (abajo) | 30 (arriba) – 70 (abajo) | 85 (cerrada) – 150 (abierta) |
+| Inicial (`poses.home`) | 90 | 70 | 70 | 150 |
+| Agarre (`poses.grasp`) | 90 | 120 | 70 | 150 → 85 |
+
+Entre 65 y 120 la base tapa la ESP32-CAM: el firmware lleva esos ángulos al borde,
+salvo 90 (al frente; con hombro y codo arriba la pinza pasa por encima de la cámara).
+
+1. La navegación deja el cubo a **6.0–6.5 cm del ultrasónico frontal** (con la cámara
+   se acerca; el ajuste fino lo hace la ESP a pulsos: `approach.use_front`).
+2. Si la pinza no está abierta, la abre primero.
+3. Base, hombro y codo **de a un servo por vez** (`motion.order`) hasta `poses.grasp`.
+4. Cierra la pinza (85) y vuelve a `poses.carry`.
+
+Llevar (`poses.carry`): 90, 70, 70 con la pinza cerrada (85). Dejar (`poses.place`):
+baja a 90, 120, 70 de a un servo con la pinza cerrada, abre a 150 y vuelve a la inicial.
+`verify.enabled: false` hasta medir `verify.roi` (zona de la imagen donde se ve el cubo
+en la pinza); si no, todo agarre se da por fallido.

@@ -1,4 +1,19 @@
-"""Nodo de manipulación: acción PickPlace para el brazo 3GDL del Armadillo."""
+"""
+Nodo de manipulación: acción PickPlace para el brazo 3GDL del Armadillo.
+
+Agarre (grasp.mode):
+    pose  postura fija (poses.grasp): el robot se acerca hasta que el cubo queda a la
+          distancia de agarre del ultrasónico frontal (navegación) y el brazo baja
+          siempre al mismo lugar. Secuencia: si la pinza está cerrada la abre; mueve
+          base, hombro y codo de a UN servo por vez (motion.order) hasta poses.grasp;
+          cierra la pinza; vuelve a poses.carry.
+    ik    cinemática inversa al punto que da la percepción (necesita la geometría
+          del brazo medida).
+Todos los movimientos de varias articulaciones van de a un servo por vez si
+motion.sequential (así el brazo no se traba). Base: los ángulos dentro de
+base.keepout (tapan la ESP32-CAM) se rechazan, salvo los de base.allowed (90: al
+frente, con el brazo arriba pasa por encima de la cámara).
+"""
 
 import threading
 import time
@@ -59,6 +74,17 @@ class ManipulationNode(Node):
         self.pose_home = self._plist('poses.home', [90.0, 150.0, 30.0])
         self.pose_carry = self._plist('poses.carry', [90.0, 120.0, 60.0])
         self.pose_place = self._plist('poses.place', [90.0, 100.0, 80.0])
+        self.pose_grasp = self._plist('poses.grasp', [90.0, 120.0, 70.0])
+        self.grasp_mode = str(self._p('grasp.mode', 'ik'))           # pose | ik
+        self.sequential = bool(self._p('motion.sequential', True))
+        order = [str(j) for j in self._p('motion.order', list(JOINTS))]
+        self.order = [JOINTS.index(j) for j in order if j in JOINTS]
+        # al volver (levantar con el cubo): primero sube y después gira la base, para no
+        # barrer la cámara con el brazo abajo
+        back = [str(j) for j in self._p('motion.order_return', ['shoulder', 'elbow', 'base'])]
+        self.order_return = [JOINTS.index(j) for j in back if j in JOINTS]
+        self.base_keepout = self._plist('base.keepout', [0.0, 0.0])  # [lo, hi]; vacío = no
+        self.base_allowed = self._plist('base.allowed', [90.0])
 
         self.approach_height = float(self._p('approach_height', 0.04))
         self.grasp_z_offset = float(self._p('grasp_z_offset', 0.01))  # mitad del cubo de 20 mm
@@ -167,6 +193,8 @@ class ManipulationNode(Node):
 
     # ---------- secuencias ----------
     def _do_pick(self, gh, target):
+        if self.grasp_mode == 'pose':
+            return self._do_pick_pose(gh)
         if not target.header.frame_id:
             return False, 'PICK necesita target con frame_id'
         p = self._to_arm_frame(target)
@@ -196,6 +224,41 @@ class ManipulationNode(Node):
         self._move_joints(gh, self.pose_home)
         return False, 'no pude verificar el agarre'
 
+    def _do_pick_pose(self, gh):
+        """Agarre frontal con la postura fija (el cubo ya está a distancia de agarre)."""
+        for pose in (self.pose_grasp, self.pose_carry):
+            self._check_pose(pose)
+        for attempt in range(1, self.max_attempts + 1):
+            self._open_if_closed(gh)
+            self._feedback(gh, f'intento {attempt}: bajando a la postura de agarre')
+            self._move_joints(gh, self.pose_grasp)
+            self._feedback(gh, 'cerrando pinza')
+            self._set_gripper(gh, self.gripper_closed)
+            self._feedback(gh, 'levantando')
+            self._move_joints(gh, self.pose_carry, self.order_return)
+            self._feedback(gh, 'verificando')
+            if self._verify(gh):
+                return True, f'cubo agarrado (intento {attempt})'
+            self.get_logger().warn(f'Intento {attempt}: no veo el cubo en la pinza')
+        self._set_gripper(gh, self.gripper_open)
+        self._move_joints(gh, self.pose_home, self.order_return)
+        return False, 'no pude verificar el agarre'
+
+    def _open_if_closed(self, gh):
+        """Antes de agarrar: si la pinza no está abierta, abrirla primero."""
+        st = self._arm_state
+        now = st[3] if st is not None else self._gripper_deg
+        if abs(now - self.gripper_open) > self.tol:
+            self._feedback(gh, 'la pinza estaba cerrada: la abro')
+            self._set_gripper(gh, self.gripper_open)
+
+    def _check_pose(self, pose):
+        """Rechaza una postura con la base donde tapa la cámara (base.keepout)."""
+        lo, hi = (self.base_keepout + [0.0, 0.0])[:2]
+        b = pose[0]
+        if hi > lo and lo < b < hi and all(abs(b - a) > 0.5 for a in self.base_allowed):
+            raise MotionError(f'base a {b:.0f}°: tapa la cámara (zona {lo:.0f}-{hi:.0f}°)')
+
     def _do_place(self, gh, target):
         if target.header.frame_id:
             p = self._to_arm_frame(target)
@@ -203,6 +266,7 @@ class ManipulationNode(Node):
             self._feedback(gh, 'yendo sobre la bandeja')
             self._move_joints(gh, above)
         else:
+            self._check_pose(self.pose_place)
             self._feedback(gh, 'yendo a pose fija de depósito')
             self._move_joints(gh, self.pose_place)
         self._feedback(gh, 'soltando')
@@ -242,7 +306,21 @@ class ManipulationNode(Node):
         msg.data = [float(v) for v in (*self._joints_deg, self._gripper_deg)]
         self.cmd_pub.publish(msg)
 
-    def _move_joints(self, gh, joints_deg):
+    def _move_joints(self, gh, joints_deg, order=None):
+        """Lleva base, hombro y codo a joints_deg; de a un servo si motion.sequential."""
+        if not self.sequential:
+            self._move_to(gh, joints_deg)
+            return
+        for i in (order or self.order):
+            if abs(self._joints_deg[i] - joints_deg[i]) > 0.5 or (
+                    self._arm_state is not None
+                    and abs(self._arm_state[i] - joints_deg[i]) > self.tol):
+                step = list(self._joints_deg)
+                step[i] = joints_deg[i]
+                self._move_to(gh, step)
+        self._move_to(gh, joints_deg)
+
+    def _move_to(self, gh, joints_deg):
         self._joints_deg = list(joints_deg)
         self._send()
         start = time.monotonic()

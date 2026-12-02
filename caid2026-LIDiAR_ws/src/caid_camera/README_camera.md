@@ -37,3 +37,27 @@ ros2 run caid_camera fake_esp32cam --images fotos/
 ros2 run caid_camera camera_node --ros-args \
   -p url:=http://127.0.0.1:8081/stream -p control_url:=http://127.0.0.1:8080
 ```
+
+## Servo de la cámara (gira izquierda-derecha)
+
+Firmware (`esp32_cam`): `/control?var=servo&val=<0..180>`, GPIO13 directo a la señal
+del servo (está debajo de la cámara: no se cruza en la imagen). Gira
+con una rampa de `SERVO_SPEED_DPS` (180 °/s) y `/status` informa `servo` y `servo_target`.
+
+`camera_node`:
+
+| Tópico | Tipo | |
+|---|---|---|
+| `/camera/pan/command` | `std_msgs/Float32` | ángulo pedido en grados, + = izquierda, 0 = adelante |
+| `/camera/pan/state` | `std_msgs/Float32` | ángulo estimado ahora (misma rampa que el firmware), 20 Hz |
+| `/camera/joint_states` | `sensor_msgs/JointState` | `camera_pan_joint` del URDF: la TF de la cámara gira con el servo |
+
+Así las posiciones de cubos y flechas (percepción, en `base_link`) siguen valiendo con
+la cámara girada. La navegación (strategy `vision`) gira la cámara para mirar los
+pasillos laterales de cada cruce en vez de girar el robot. A mano: slider CÁMARA en
+`nav_monitor` o SERVO CÁMARA en `teleop_gui`.
+
+**Calibrar** (`caid_params.yaml`, `camera_node`): `pan.center_deg` = valor del servo
+con la cámara mirando derecho al frente; `pan.sign: -1.0` si al pedir +30 la cámara
+gira a la derecha. En el URDF `cam_pan_r` (lente adelante del eje del servo) queda en
+0: el servo está justo debajo de la cámara.

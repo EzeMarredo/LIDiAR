@@ -60,7 +60,9 @@ static float          s_yaw = 0.0f;
 #define STILL_MAX_DPS     2.0f        // mas giro que esto no es sesgo: lo estan moviendo a mano
 #define BIAS_TAU_S        0.5f
 static float          s_bias_z = 0.0f;           // sesgo residual del giro vertical [deg/s]
-static volatile int64_t s_last_motion_us = 0;
+// ms (32 bits: se escribe desde otras tareas y en el ESP32 una escritura de 32 bits
+// es atomica; con 64 bits la tarea del IMU podia leer la mitad vieja)
+static volatile uint32_t s_last_motion_ms = 0;
 
 static inline float wrap_pi(float a)
 {
@@ -262,7 +264,8 @@ static void imu_task(void *arg)
         float wz = (gb[0] * s_up[0] + gb[1] * s_up[1] + gb[2] * s_up[2]) * IMU_YAW_SIGN
                    - s_bias_z;
         float wz_int;
-        if (now - s_last_motion_us > STILL_AFTER_US && fabsf(wz) < STILL_MAX_DPS) {
+        uint32_t now_ms = (uint32_t)(now / 1000);
+        if (now_ms - s_last_motion_ms > STILL_AFTER_US / 1000 && fabsf(wz) < STILL_MAX_DPS) {
             s_bias_z += wz * dt / BIAS_TAU_S;           // quieto: lo que mide es sesgo
             wz_int = 0.0f;
         } else {
@@ -308,6 +311,19 @@ void imu_reset_yaw(void)
 void imu_notify_cmd(float v, float w)
 {
     if (fabsf(v) > 1e-3f || fabsf(w) > 1e-3f) {
-        s_last_motion_us = esp_timer_get_time();
+        imu_notify_motion();
     }
+}
+
+void imu_notify_motion(void)
+{
+    s_last_motion_ms = (uint32_t)(esp_timer_get_time() / 1000);
+}
+
+void imu_adjust_yaw(float delta_rad)
+{
+    portENTER_CRITICAL(&s_mux);
+    s_yaw = wrap_pi(s_yaw + delta_rad);
+    s_data.yaw = s_yaw;
+    portEXIT_CRITICAL(&s_mux);
 }

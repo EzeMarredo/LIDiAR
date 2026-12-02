@@ -1,4 +1,5 @@
 #include <math.h>
+#include <stdbool.h>
 #include "motor_driver.h"
 #include "config.h"
 #include "driver/ledc.h"
@@ -9,7 +10,9 @@
 
 #define MOTOR_MODE     LEDC_HIGH_SPEED_MODE
 #define MOTOR_TIMER    LEDC_TIMER_0
-#define MOTOR_FREQ_HZ  500   // PWM bajo: mas fuerza en los motorreductores con el L9110S
+#ifndef MOTOR_PWM_FREQ_HZ
+#define MOTOR_PWM_FREQ_HZ  500               // config.h
+#endif
 #define MOTOR_DEBUG    0     // 1: imprime velocidades y potencia en cada cmd_vel (pruebas)
 
 // Valores por defecto si no estan en config.h
@@ -73,7 +76,7 @@ void motors_init(void)
     timer.speed_mode      = MOTOR_MODE;
     timer.duty_resolution = LEDC_TIMER_10_BIT;
     timer.timer_num       = MOTOR_TIMER;
-    timer.freq_hz         = MOTOR_FREQ_HZ;
+    timer.freq_hz         = MOTOR_PWM_FREQ_HZ;   // 10 bits: hasta ~78 kHz con este reloj
     timer.clk_cfg         = LEDC_AUTO_CLK;
     ESP_ERROR_CHECK(ledc_timer_config(&timer));
 
@@ -82,8 +85,9 @@ void motors_init(void)
         s_state[i].dir = 0;
         s_state[i].kick_until_us = 0;
     }
-    ESP_LOGI(TAG, "4 motores inicializados (min avance %d, min giro %d, empujon %d por %d ms)",
-             MOTOR_MIN_DUTY, MOTOR_MIN_DUTY_TURN, MOTOR_KICK_DUTY, MOTOR_KICK_MS);
+    ESP_LOGI(TAG, "4 motores inicializados (PWM %d Hz, min avance %d, min giro %d, "
+             "empujon %d por %d ms)", MOTOR_PWM_FREQ_HZ, MOTOR_MIN_DUTY, MOTOR_MIN_DUTY_TURN,
+             MOTOR_KICK_DUTY, MOTOR_KICK_MS);
 }
 
 void motor_set(motor_id_t id, uint32_t duty, motor_dir_t dir)
@@ -133,18 +137,9 @@ static uint32_t set_wheel(motor_id_t id, float speed_ms, uint32_t min_duty)
     return duty;
 }
 
-void motors_set_twist(float v, float w)
+void motors_set_sides(float vl, float vr, bool turning)
 {
-    // traccion diferencial: las dos ruedas de cada lado reciben la misma velocidad
-    float turn = w * WHEEL_BASE_M / 2.0f;
-    float vl = v - turn;
-    float vr = v + turn;
-
-    // girando en el lugar (o curva muy cerrada): el 4WD arrastra las ruedas de
-    // costado y necesita mas potencia minima que para avanzar
-    bool turning = fabsf(w) > 1e-3f && fabsf(turn) > TURN_RATIO * fabsf(v);
     uint32_t min_duty = turning ? MOTOR_MIN_DUTY_TURN : MOTOR_MIN_DUTY;
-
 #if MOTOR_LEFT_INVERT
     vl = -vl;                               // lado izquierdo montado al reves
 #endif
@@ -157,12 +152,40 @@ void motors_set_twist(float v, float w)
     set_wheel(M_RR, vr, min_duty);
 
 #if MOTOR_DEBUG
-    ESP_LOGI(TAG, "v=%.2f w=%.2f %s -> izq=%.2f m/s (duty %lu)  der=%.2f m/s (duty %lu)",
-             v, w, turning ? "[giro]" : "", vl, (unsigned long)dl, vr, (unsigned long)dr);
+    ESP_LOGI(TAG, "%s izq=%.2f m/s (duty %lu)  der=%.2f m/s (duty %lu)",
+             turning ? "[giro]" : "", vl, (unsigned long)dl, vr, (unsigned long)dr);
 #else
     (void)dl;
     (void)dr;
 #endif
+}
+
+void motors_set_twist(float v, float w)
+{
+    // traccion diferencial: las dos ruedas de cada lado reciben la misma velocidad
+    float turn = w * WHEEL_BASE_M / 2.0f;
+
+    // girando en el lugar (o curva muy cerrada): el 4WD arrastra las ruedas de
+    // costado y necesita mas potencia minima que para avanzar
+    bool turning = fabsf(w) > 1e-3f && fabsf(turn) > TURN_RATIO * fabsf(v);
+    motors_set_sides(v - turn, v + turn, turning);
+}
+
+void motors_set_duty_all(uint32_t duty, int dir)
+{
+    // los cuatro a la misma potencia, sin empujon (pulsos cortos de acercamiento)
+    for (int i = 0; i < M_COUNT; i++) {
+        bool right = (i == M_FR || i == M_RR);
+        int d = dir;
+#if MOTOR_LEFT_INVERT
+        if (!right) d = -d;
+#endif
+#if MOTOR_RIGHT_INVERT
+        if (right) d = -d;
+#endif
+        motor_set((motor_id_t)i, dir ? duty : 0, d >= 0 ? MOTOR_FWD : MOTOR_BWD);
+        s_state[i].dir = (int8_t)d;
+    }
 }
 
 void motors_stop(void)

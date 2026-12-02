@@ -12,6 +12,8 @@ Entradas
     /perception/cube       caid_interfaces/CubeDetection  un mensaje por cubo visto
     /perception/arrows     caid_interfaces/ArrowDetectionArray  flechas confirmadas
     /perception/deposit    caid_interfaces/DepositDetection (opcional, deposit.use_detection)
+    /mission/manual_done   std_msgs/Bool                  arm_mode manual: el operador terminó
+                                                          con el brazo (true listo, false no pude)
 
 Depósito (canastos en la zona de inicio): por color, un punto [x, y, z] en
 base_link con el robot parado donde navegación lo deja al volver (AT_START).
@@ -19,8 +21,16 @@ Prioridad: detección del canasto (deposit.use_detection) > punto configurado
 (deposit.points.<color>) > postura fija poses.place de manipulation_node. Si
 el PLACE falla, la misión reintenta una vez con la postura fija.
 
+Brazo durante el recorrido (arm_hold.*): mientras el robot anda (explorar,
+acercarse, volver) el brazo queda en la posición inicial arm_hold.home (pinza abierta);
+llevando un cubo, en arm_hold.carry (pinza cerrada: no se suelta). Se mueve de a un
+servo por vez (base, hombro, codo, pinza) con /arm/state. Agarrando o dejando no se
+toca (lo maneja manipulation_node o el operador). Sin misión, si la navegación anda
+(órdenes sueltas desde el panel), también la posición inicial.
+
 Salidas
     /navigation/command    caid_interfaces/NavCommand     órdenes a navigation_node
+    /arm/command           std_msgs/Float32MultiArray     brazo durante el recorrido
     /pick_place            caid_interfaces/action/PickPlace (cliente) agarrar / soltar
     /mission/state         caid_interfaces/MissionState   estado (al cambiar y a 2 Hz)
 """
@@ -31,15 +41,17 @@ from typing import Dict, List, Optional
 from caid_interfaces.action import PickPlace
 from caid_interfaces.msg import (ArrowDetectionArray, CubeDetection, DepositDetection,
                                  MissionState, NavCommand, NavStatus)
-from caid_mission.mission_logic import Effect, Mission, MissionParams
+from caid_mission.mission_logic import (ACTIVE_NAV, APPROACH, DELIVER, DONE, Effect, ERROR,
+                                        EXPLORE, IDLE, Mission, MissionParams, RETURN)
 from geometry_msgs.msg import PointStamped
-from rcl_interfaces.msg import ParameterDescriptor
+from rcl_interfaces.msg import ParameterDescriptor, SetParametersResult
 import rclpy
 from rclpy.action import ActionClient
 from rclpy.executors import ExternalShutdownException
 from rclpy.node import Node
+from rclpy.qos import qos_profile_sensor_data
 from rclpy.time import Time
-from std_msgs.msg import Empty
+from std_msgs.msg import Bool, Empty, Float32MultiArray
 
 
 class MissionNode(Node):
@@ -70,6 +82,14 @@ class MissionNode(Node):
         delay = float(self.declare_parameter('autostart_delay', 3.0).value)
         rate = float(self.declare_parameter('rate_hz', 10.0).value)
 
+        self.arm_hold = bool(self.declare_parameter('arm_hold.enabled', True).value)
+        self.hold_home = [float(v) for v in self.declare_parameter(
+            'arm_hold.home', [90.0, 70.0, 70.0, 150.0], dyn).value]
+        self.hold_carry = [float(v) for v in self.declare_parameter(
+            'arm_hold.carry', [90.0, 70.0, 70.0, 85.0], dyn).value]
+        self._arm_state = None
+        self._hold_sent = (None, 0.0)       # (comando, t)
+
         self.m = Mission(p)
         self.cubes: Dict[str, CubeDetection] = {}      # última detección válida por color
         self.deposits: Dict[str, DepositDetection] = {}
@@ -85,17 +105,44 @@ class MissionNode(Node):
         self.create_subscription(DepositDetection, '/perception/deposit', self.on_deposit, 10)
         self.create_subscription(Empty, '/mission/start', lambda _m: self.start(), 10)
         self.create_subscription(Empty, '/mission/stop', self.on_stop, 10)
+        self.create_subscription(Bool, '/mission/manual_done', self.on_manual, 10)
+        self.pub_arm = self.create_publisher(Float32MultiArray, '/arm/command', 10)
+        self.create_subscription(Float32MultiArray, '/arm/state', self._on_arm_state,
+                                 qos_profile_sensor_data)
         self.arm = ActionClient(self, PickPlace, 'pick_place')
 
+        # arm_mode se puede cambiar en vivo (nav_monitor o ros2 param set), salvo con el
+        # brazo trabajando (GRASP / DEPOSIT)
+        self.add_on_set_parameters_callback(self._on_set_params)
         self.create_timer(1.0 / rate, self.on_tick)
         self.create_timer(0.5, self.publish_state)
         if autostart:
             self._autostart = self.create_timer(delay, self._do_autostart)
         self.get_logger().info(f'mission_node listo; estrategia {p.strategy}, '
                                f'cubos en el camino: {p.opportunistic}, orden {p.order}, '
+                               f'brazo: {p.arm_mode}, '
                                f'depósitos configurados: {sorted(self.deposit_points)}. '
                                f'Arranca con: ros2 topic pub --once /mission/start '
                                f'std_msgs/msg/Empty "{{}}"')
+
+    def _on_set_params(self, params):
+        for p in params:
+            if p.name != 'arm_mode':
+                continue
+            mode = str(p.value)
+            if mode not in ('auto', 'manual'):
+                return SetParametersResult(successful=False, reason='arm_mode: auto o manual')
+            if mode != self.m.p.arm_mode and self.m.state in (3, 5):     # GRASP, DEPOSIT
+                return SetParametersResult(
+                    successful=False, reason='el brazo está trabajando: cambiar después')
+        for p in params:
+            if p.name == 'arrow_stale':
+                self.m.p.arrow_stale = float(p.value)
+                self.get_logger().info(f'rastro perdido tras {self.m.p.arrow_stale:.0f} s')
+            if p.name == 'arm_mode' and str(p.value) != self.m.p.arm_mode:
+                self.m.p.arm_mode = str(p.value)
+                self.get_logger().info(f'brazo: {self.m.p.arm_mode}')
+        return SetParametersResult(successful=True)
 
     # ------------------------------------------------------------ tiempo
     def now(self) -> float:
@@ -113,6 +160,14 @@ class MissionNode(Node):
     def on_stop(self, _msg):
         self.get_logger().warn('STOP')
         self.apply(self.m.on_stop(self.now()))
+
+    def on_manual(self, msg: Bool):
+        if not self.m.waiting_operator():
+            self.get_logger().warn('aviso del operador ignorado: la misión no espera el brazo '
+                                   f'(arm_mode {self.m.p.arm_mode}, estado {self.m.state})')
+            return
+        self.get_logger().info(f'operador: {"listo" if msg.data else "no pude"}')
+        self.apply(self.m.on_manual(bool(msg.data), self.now()))
 
     def on_status(self, msg: NavStatus):
         t = Time.from_msg(msg.header.stamp).nanoseconds * 1e-9 or self.now()
@@ -139,6 +194,45 @@ class MissionNode(Node):
 
     def on_tick(self):
         self.apply(self.m.tick(self.now()))
+        self._hold_arm()
+
+    # ------------------------------------------------------------ brazo en el recorrido
+    def _on_arm_state(self, msg):
+        if len(msg.data) >= 4:
+            self._arm_state = [float(x) for x in msg.data[:4]]
+
+    def _hold_target(self):
+        if not self.arm_hold:
+            return None
+        s = self.m.state
+        if s in (EXPLORE, APPROACH, RETURN):
+            return self.hold_home
+        if s == DELIVER:
+            return self.hold_carry
+        if s in (IDLE, DONE, ERROR) and self.m.nav_state in ACTIVE_NAV:
+            return self.hold_home              # órdenes sueltas a la navegación
+        return None                            # agarrando / dejando: no se toca
+
+    def _hold_arm(self):
+        """Lleva el brazo a la postura del recorrido, de a un servo (base..pinza)."""
+        target = self._hold_target()
+        if target is None:
+            return
+        now = self.now()
+        cur = self._arm_state
+        cmd = list(target)
+        if cur is not None:
+            for j in range(4):
+                if abs(cur[j] - target[j]) > 3.0:
+                    # los anteriores ya llegaron; este va al objetivo; los demás quietos
+                    cmd = list(target[:j + 1]) + [float(round(c)) for c in cur[j + 1:]]
+                    break
+        last, t = self._hold_sent
+        # cada 0.3 s mientras se mueve; quieto en la postura, cada 1 s (best effort)
+        period = 1.0 if cmd == list(target) and cur is not None else 0.3
+        if cmd != last or now - t >= period:
+            self.pub_arm.publish(Float32MultiArray(data=[float(v) for v in cmd]))
+            self._hold_sent = (cmd, now)
 
     # ------------------------------------------------------------ efectos
     def apply(self, effects):
@@ -164,10 +258,15 @@ class MissionNode(Node):
 
     def send_pick(self, color: str):
         det = self.cubes.get(color)
-        if det is None:
-            self._action_failed('no hay detección del cubo para el PICK')
-            return
         goal = PickPlace.Goal(mode=PickPlace.Goal.PICK)
+        if det is None:
+            if self.m.p.grasp_need_cube:
+                self._action_failed('no hay detección del cubo para el PICK')
+                return
+            # postura fija: manipulation no usa el punto
+            self.get_logger().info(f'-> brazo: PICK {color} con la postura fija')
+            self._send_goal(goal)
+            return
         goal.target = PointStamped(header=det.header, point=det.position)
         self.get_logger().info(f'-> brazo: PICK {color} en ({det.position.x:.3f}, '
                                f'{det.position.y:.3f}, {det.position.z:.3f}) '

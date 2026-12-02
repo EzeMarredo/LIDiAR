@@ -21,14 +21,26 @@ Qué cubo buscar (strategy):
                    siguientes, y el próximo viaje arranca fijando el primer
                    color pendiente cuya flecha ya se vio.
     'fixed'        orden fijo de 'order' (comportamiento anterior).
+Rastro perdido (arrow_stale): con 'first_arrow', si pasan arrow_stale s explorando
+sin ver ninguna flecha del color fijado (se perdió una flecha, o el rastro era de
+otro lado), se suelta ese color: si mientras tanto se vio una flecha de otro color
+pendiente, pasa a ese; si no, sigue la próxima flecha o cubo que vea, de cualquier
+color. El color no se saltea: si vuelve a ver una flecha suya, lo retoma.
 Cubo en el camino (opportunistic): si mientras explora aparece, confirmado en
 varios cuadros y a menos de opp_max_range, un cubo de OTRO color pendiente, lo
 agarra, lo entrega y después retoma el color fijado. En distancia es un empate
 con dejarlo para después (3 d(S,X) + d(X,Y) + d(Y,S) en los dos casos) y gana
 en riesgo: el cubo está a la vista ahora.
 
+Brazo (arm_mode):
+    'auto'    agarrar y soltar con manipulation_node (/pick_place).
+    'manual'  todo lo demás autónomo, el brazo lo maneja un operador: al quedar el
+              cubo a distancia de agarre (y al llegar al inicio con el cubo) el robot
+              se queda quieto esperando que el operador avise por /mission/manual_done
+              (true = listo, false = no pude). Ver on_manual.
+
 Entradas (eventos):  on_start, on_stop, on_nav_status, on_cube, on_arrow,
-                     on_action_done, tick
+                     on_action_done, on_manual, tick
 Salidas (efectos):   lista de Effect que el nodo ROS ejecuta (publicar NavCommand,
                      mandar un goal de /pick_place, cancelarlo)
 
@@ -95,6 +107,8 @@ class MissionParams:
     # es la misma flecha (llega a ~10 mensajes por segundo).
     switch_margin: int = 2
     arrow_gap: float = 3.0
+    # s explorando sin ver flechas del color fijado antes de soltarlo (0 = nunca)
+    arrow_stale: float = 60.0
     # watchdogs por estado (s); 0 = sin límite
     explore_timeout: float = 240.0
     approach_timeout: float = 30.0
@@ -104,11 +118,18 @@ class MissionParams:
     # agarre: esperar a que el robot quede quieto y llegue una detección nueva
     grasp_settle: float = 0.4
     grasp_wait: float = 2.0
+    # el agarre espera ver el cubo con la cámara. False: con la postura fija (agarre de
+    # costado o frontal) el que dice dónde está el cubo es el ultrasónico (navegación);
+    # de cerca la cámara puede no verlo y no se agarraba nunca.
+    grasp_need_cube: bool = True
     cube_fresh: float = 0.5
     # tiempo total de la prueba (0 = sin límite) y margen para volver al inicio
     time_limit: float = 0.0
     return_margin: float = 60.0
     stale_grace: float = 1.5           # ver docstring del módulo
+    # brazo: 'auto' (manipulation_node) | 'manual' (operador; ver on_manual)
+    arm_mode: str = 'auto'
+    manual_timeout: float = 0.0        # s esperando al operador (0 = sin límite)
 
 
 @dataclass
@@ -148,6 +169,8 @@ class Mission:
         self.pick_sent = False
         self.action_busy = False
         self.carrying = False
+        self._color_seen = None            # para saber desde cuándo está fijado el color
+        self.color_since = 0.0
         self.log: List[Tuple[float, str]] = []
 
     # ================= eventos =================
@@ -246,6 +269,10 @@ class Mission:
             if nav_state == APPROACH_DONE:
                 self.t_approach_done = t
                 self.pick_sent = False
+                if self.manual:
+                    self._set(GRASP, t, f'AGARRE MANUAL: agarrá el cubo {self.color} con el '
+                                        f'brazo y avisá (listo / no pude)')
+                    return []
                 self._set(GRASP, t, f'esperando detección del cubo {self.color}')
                 return self.tick(t)
             if nav_state == APPROACH_FAILED:
@@ -253,9 +280,13 @@ class Mission:
         elif s in (DELIVER, RETURN):
             if nav_state == AT_START:
                 if s == DELIVER:
+                    self.deposit_attempts = 0
+                    if self.manual:
+                        self._set(DEPOSIT, t, f'DEPÓSITO MANUAL: dejá el cubo {self.color} en '
+                                              f'su canasto y avisá (listo)')
+                        return [Effect('nav', NAV_HOLD)]
                     self._set(DEPOSIT, t, f'dejando el cubo {self.color}')
                     self.action_busy = True
-                    self.deposit_attempts = 0
                     return [Effect('place', color=self.color)]
                 self._set(DONE, t, self._summary())
                 return [Effect('nav', NAV_HOLD)]
@@ -263,6 +294,32 @@ class Mission:
                 self._set(ERROR, t, 'navegación no conoce un camino al inicio')
                 return [Effect('nav', NAV_HOLD)]
         return []
+
+    @property
+    def manual(self) -> bool:
+        return self.p.arm_mode == 'manual'
+
+    def waiting_operator(self) -> bool:
+        """El robot está quieto esperando que el operador mueva el brazo."""
+        return self.manual and self.state in (GRASP, DEPOSIT)
+
+    def on_manual(self, ok: bool, t: float) -> List[Effect]:
+        """
+        El operador terminó con el brazo (modo manual).
+
+        En GRASP: ok = tiene el cubo (lo lleva al inicio); no = no pudo (otro
+        acercamiento o saltea el color, como un agarre automático fallido).
+        En DEPOSIT: ok = lo dejó; no = no pudo dejarlo (se cuenta igual como
+        entregado: el cubo ya está en el inicio) y sigue con el próximo color.
+        """
+        if not self.waiting_operator():
+            return []
+        if self.state == GRASP:
+            return self.on_action_done(ok, 'el operador no pudo agarrarlo', t)
+        if not ok:
+            self._note(t, f'el operador no pudo dejar el cubo {self.color} (sigo igual)')
+        self.deposit_attempts = self.p.deposit_retries      # sin reintento automático
+        return self.on_action_done(True, 'dejado por el operador', t)
 
     def on_action_done(self, ok: bool, msg: str, t: float) -> List[Effect]:
         self.action_busy = False
@@ -301,6 +358,21 @@ class Mission:
             self._set(RETURN, t, 'se acaba el tiempo: vuelvo al inicio')
             return eff + [self._nav(NAV_RETURN, t)]
 
+        if self.waiting_operator():
+            # el operador tiene el tiempo que necesite (o manual_timeout)
+            if self.p.manual_timeout > 0 and t - self.t_state > self.p.manual_timeout:
+                self._note(t, 'el operador no avisó a tiempo')
+                return self.on_manual(self.state == DEPOSIT, t)
+            return []
+
+        if s == GRASP and not self.pick_sent and not self.p.grasp_need_cube:
+            if t - self.t_approach_done >= self.p.grasp_settle:
+                self.pick_sent = True
+                self.action_busy = True
+                self.detail = f'agarrando el cubo {self.color}'
+                return [Effect('pick', color=self.color)]
+            return []
+
         if s == GRASP and not self.pick_sent:
             seen = self.cube_seen.get(self.color)
             ready = t - self.t_approach_done >= self.p.grasp_settle
@@ -314,6 +386,11 @@ class Mission:
                 self._note(t, f'no veo el cubo {self.color} después de acercarme')
                 return self._grasp_failed(t)
             return []
+
+        if s == EXPLORE:
+            eff = self._check_stale(t)
+            if eff:
+                return eff
 
         timeout = {EXPLORE: self.p.explore_timeout, APPROACH: self.p.approach_timeout,
                    GRASP: self.p.grasp_timeout, DELIVER: self.p.deliver_timeout,
@@ -378,6 +455,34 @@ class Mission:
         self._set(APPROACH, t, f'acercándome al cubo {self.color} '
                                f'(intento {self.grasp_attempts})')
         return [self._nav(NAV_APPROACH, t, self.color)]
+
+    def _check_stale(self, t: float) -> List[Effect]:
+        """Rastro perdido: el color fijado no muestra flechas hace arrow_stale s."""
+        if self.color != self._color_seen:          # cambió sin pasar por _set
+            self._color_seen, self.color_since = self.color, t
+        if (self.p.arrow_stale <= 0 or self.p.strategy != 'first_arrow' or not self.color
+                or self.carrying or self.resume is not None):
+            return []
+        last = max(self.arrow_last.get(self.color, -1e9), self.color_since)
+        if t - last <= self.p.arrow_stale:
+            return []
+        old = self.color
+        # otro color pendiente con una flecha vista después de la última del fijado
+        others = [(self.arrow_last[c], c) for c in self.remaining
+                  if c != old and self.arrow_last.get(c, -1e9) > last]
+        if others:
+            self.color = max(others)[1]
+            self._note(t, f'sin flechas {old} hace {t - last:.0f} s: sigo las flechas '
+                          f'{self.color} (vistas después)')
+        else:
+            self.color = ''
+            self._note(t, f'sin flechas {old} hace {t - last:.0f} s: sigo la próxima flecha '
+                          f'o cubo que vea, de cualquier color')
+        self.explore_attempts = 1
+        self._color_seen, self.color_since = self.color, t
+        self._set(EXPLORE, t, f'sigo las flechas {self.color}' if self.color
+                  else 'perdí el rastro: sigo la primera flecha o cubo que vea')
+        return [self._nav(NAV_EXPLORE, t, self.color)]
 
     def _keep_looking(self, t: float, why: str) -> List[Effect]:
         """persist: otra vuelta de exploración con el mismo objetivo (no se saltea)."""
@@ -444,6 +549,8 @@ class Mission:
 
     def _set(self, state: int, t: float, detail: str):
         self.state, self.t_state, self.detail = state, t, detail
+        if self.color != self._color_seen:          # desde cuándo sigue este color
+            self._color_seen, self.color_since = self.color, t
         self._note(t, f'{STATE_NAMES[state]}: {detail}')
 
     def _note(self, t: float, text: str):

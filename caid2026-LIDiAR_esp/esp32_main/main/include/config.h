@@ -32,6 +32,12 @@
 #define MOTOR_KICK_DUTY      1023   // 100 %: "empujon" al arrancar o cambiar de sentido
 #define MOTOR_KICK_MS        100    // duracion del empujon [ms]
 
+// Frecuencia del PWM de los motores. Era 500 Hz; a 10 kHz el L9110S anda bien (probado
+// por otros equipos) y el motor recibe una corriente mas pareja. OJO: MOTOR_MIN_DUTY,
+// MOTOR_MIN_DUTY_TURN y MAX_WHEEL_SPEED_MS se midieron a 500 Hz: volver a medirlos
+// (ver README.md, "Cambio de frecuencia del PWM").
+#define MOTOR_PWM_FREQ_HZ   10000
+
 #define WHEEL_BASE_M        0.15f   // distancia entre ruedas izq-der (medir)
 #define MAX_WHEEL_SPEED_MS  0.29f   // velocidad real al 100 % (medida con el encoder FR)
 
@@ -56,6 +62,12 @@
 #define US_MAX_CM           300
 #define US_CYCLE_MS         60      // un disparo cada 60 ms (recomendado por el HC-SR04)
 #define US_SAMPLES          3       // mediana de las ultimas N mediciones
+// Filtro de saltos (antes de la mediana): con el TRIG compartido, un sensor a veces
+// recibe el eco de OTRO (en las grabaciones del 30/11 el derecho alternaba 1.24 m /
+// 0.67 m = lo que leia el izquierdo). Una lectura que salta mas de US_JUMP_CM de la
+// ultima aceptada recien vale si la siguiente la confirma (a menos de US_CONFIRM_CM).
+#define US_JUMP_CM          8.0f
+#define US_CONFIRM_CM       4.0f
 
 // ---------- Brazo (3 GDL + pinza) ----------
 #define ARM_BASE_PIN        GPIO_NUM_33   // pwmEje1
@@ -67,7 +79,10 @@
 #define SERVO_MAX_US        2500
 
 // ---------- Safety ----------
-#define CMD_TIMEOUT_MS      300
+#define CMD_TIMEOUT_MS      300     // /cmd_vel (teleop, lazo abierto)
+// /motion/cmd: el lazo lo cierra la ESP con sus sensores (frena sola con la pared de
+// adelante), asi que un hueco corto del WiFi no tiene por que frenar el robot
+#define MOTION_CMD_TIMEOUT_MS 700
 #define FRONT_STOP_CM       5.0f    // laberinto de 32 cm: el robot llega a ~7 cm de la pared
 
 
@@ -83,3 +98,47 @@
 #define IMU_DEADBAND_DPS   0.3f          // giro menor a esto = quieto (reduce la deriva)
 #define IMU_CALIB_SAMPLES  200           // ~1 s de promedio al arrancar (robot quieto)
 #define IMU_FRAME_ID       "base_link"
+
+// ---------- Control de movimiento en la ESP (motion.c, /motion/cmd) ----------
+// Lazo a 100 Hz con el giroscopo y los ultrasonicos de la placa (sin WiFi en el medio).
+// Valores por defecto: navigation_node manda los de caid_params.yaml (seccion
+// navigation_node/esp) cuando el robot esta quieto, asi se ajustan sin reflashear.
+#define MOTION_PERIOD_MS    10
+#define MOT_K_HEADING       4.0f    // rad/s de giro pedido por rad de error de rumbo
+#define MOT_K_LATERAL       6.0f    // rad de correccion de rumbo por m de desvio lateral
+#define MOT_MAX_CORR_DEG    12.0f
+#define MOT_DEAD_ZONE       0.01f   // m
+#define MOT_CENTER_WALL     0.40f   // lateral menor a esto = pared para centrarse [m]
+#define MOT_SIDE_TARGET     0.20f   // lateral con el robot centrado [m] (ROS manda el aprendido)
+#define MOT_ALIGN_RATE      0.15f   // correccion de la deriva del giroscopo con las paredes
+#define MOT_ALIGN_MAX_E     0.03f   // m
+#define MOT_W_MAX           1.0f    // giro maximo pedido avanzando [rad/s]
+// Lazo interno de velocidad de giro (PI sobre el giroscopo): compensa que un lado
+// empuje mas, la bateria, el piso y la potencia minima de los motores. En la pista
+// (30/11) el robot pedia girar a la derecha al maximo y seguia contra la pared
+// izquierda: sin medir el giro, nadie lo corregia.
+#define MOT_RATE_KP         0.6f
+#define MOT_RATE_KI         3.0f    // 1/s
+#define MOT_RATE_I_MAX      3.0f    // rad/s (limite del integrador)
+#define MOT_FWD_FF          1.5f    // giro mandado / giro pedido avanzando (antes de corregir)
+#define MOT_TURN_FF         1.5f    // idem girando en el lugar
+#define MOT_FWD_DIFF_MAX    0.9f    // diferencia entre lados avanzando, fraccion de v
+// Giro en el lugar hasta un rumbo
+#define MOT_TURN_KP         3.0f    // rad/s pedidos por rad que falta
+#define MOT_TURN_W_MAX      2.0f    // rad/s
+#define MOT_TURN_W_MIN      0.6f    // rad/s (menos no vence el rozamiento)
+#define MOT_TURN_TOL_DEG    2.0f
+#define MOT_TURN_STOP_LEAD  0.10f   // s que sigue girando despues de cortar
+// Pared de adelante
+#define MOT_FRONT_K         1.5f    // v maxima = FRONT_K * (frontal - front_stop)
+#define MOT_FRONT_V_MIN     0.05f   // m/s
+// Trabado: pide girar y el giroscopo no ve giro
+#define MOT_STALL_RATE      0.15f   // rad/s
+#define MOT_STALL_MS        1500
+// Acercamiento fino con el frontal (agarre): pulsos que se ajustan solos
+#define MOT_CREEP_PULSE_MS  60      // pulso inicial
+#define MOT_CREEP_MIN_MS    20
+#define MOT_CREEP_MAX_MS    250
+#define MOT_CREEP_WAIT_CYCLES 3     // mediciones nuevas del frontal despues de cada pulso
+#define MOT_CREEP_STEP_DUTY 60      // + potencia si un pulso no lo movio
+#define MOT_CREEP_STUCK     8       // pulsos seguidos sin moverse = trabado
