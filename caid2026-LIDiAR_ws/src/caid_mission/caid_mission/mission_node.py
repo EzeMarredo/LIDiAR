@@ -51,7 +51,7 @@ from rclpy.executors import ExternalShutdownException
 from rclpy.node import Node
 from rclpy.qos import qos_profile_sensor_data
 from rclpy.time import Time
-from std_msgs.msg import Bool, Empty, Float32MultiArray
+from std_msgs.msg import Bool, Empty, Float32MultiArray, String
 
 
 class MissionNode(Node):
@@ -99,6 +99,9 @@ class MissionNode(Node):
 
         self.pub_cmd = self.create_publisher(NavCommand, '/navigation/command', 10)
         self.pub_state = self.create_publisher(MissionState, '/mission/state', 10)
+        # colores que faltan entregar: la navegación sigue flechas de esos colores cuando
+        # no ve las del color buscado (no las de un cubo ya entregado)
+        self.pub_pending = self.create_publisher(String, '/mission/pending', 10)
         self.create_subscription(NavStatus, '/navigation/status', self.on_status, 10)
         self.create_subscription(CubeDetection, '/perception/cube', self.on_cube, 20)
         self.create_subscription(ArrowDetectionArray, '/perception/arrows', self.on_arrows, 10)
@@ -331,6 +334,10 @@ class MissionNode(Node):
         s.detail = self.m.detail
         self.pub_state.publish(s)
         self._last_published = self.m.state
+        m = self.m
+        pending = (m.remaining + [c for c in m.skipped if c not in m.remaining]
+                   if m.t_start is not None else list(m.p.order))
+        self.pub_pending.publish(String(data=','.join(pending)))
 
     def _flush_log(self):
         for _t, text in self.m.log[self._log_len:]:

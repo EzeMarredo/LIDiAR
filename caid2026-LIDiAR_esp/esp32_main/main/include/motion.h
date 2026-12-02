@@ -22,6 +22,9 @@
 //   [0] seq de la orden en curso  [1] modo  [2] estado (MOTION_ST_*)
 //   [3] error de rumbo rad  [4] desvio lateral m (NaN = sin paredes)
 //   [5] giro medido rad/s  [6] giro mandado rad/s  [7] paquetes de parametros recibidos
+//   odometria con encoders (odom.h):
+//   [8] avance acumulado m (con signo)  [9] velocidad medida m/s
+//   [10] x m  [11] y m (marco de /imu)  [12] ruedas en uso (bits FL FR RL RR; 0 = sin odometria)
 
 enum {
     MOTION_STOP = 0,
@@ -45,7 +48,7 @@ enum {
 #define MOTION_FLAG_LATERAL 1
 #define MOTION_FLAG_ALIGN   2
 
-#define MOTION_STATE_LEN    8
+#define MOTION_STATE_LEN    13
 #define MOTION_CMD_MAX      32
 
 void   motion_init(void);

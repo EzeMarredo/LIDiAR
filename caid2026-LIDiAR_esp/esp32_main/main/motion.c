@@ -6,6 +6,7 @@
 #include "config.h"
 #include "imu.h"
 #include "motor_driver.h"
+#include "odom.h"
 #include "safety.h"
 #include "ultrasonic.h"
 #include "esp_log.h"
@@ -247,6 +248,7 @@ static void motion_task(void *arg)
             yaw_prev = d.yaw;
         }
         float gz = imu_ok ? d.gz : 0.0f;
+        odom_update(imu_ok ? d.yaw : 0.0f, imu_ok, gz, dt);
 
         // watchdog: sin ordenes, frena
         int mode = c.mode;
@@ -447,6 +449,8 @@ static void motion_task(void *arg)
         }
 
         if (moving) imu_notify_motion();       // el IMU no reestima el sesgo andando
+        odom_t od;
+        odom_get(&od);
 
         portENTER_CRITICAL(&s_mux);
         s_state[0] = c.seq;
@@ -457,6 +461,11 @@ static void motion_task(void *arg)
         s_state[5] = gz;
         s_state[6] = w_out;
         s_state[7] = (float)s_params_rx;
+        s_state[8] = od.dist;
+        s_state[9] = od.v;
+        s_state[10] = od.x;
+        s_state[11] = od.y;
+        s_state[12] = (float)od.mask;
         portEXIT_CRITICAL(&s_mux);
 
         vTaskDelayUntil(&wake, pdMS_TO_TICKS(MOTION_PERIOD_MS));

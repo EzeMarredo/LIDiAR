@@ -1,6 +1,7 @@
 #include <math.h>
 #include <stdbool.h>
 #include "motor_driver.h"
+#include "encoder.h"
 #include "config.h"
 #include "driver/ledc.h"
 #include "driver/gpio.h"
@@ -140,6 +141,13 @@ static uint32_t set_wheel(motor_id_t id, float speed_ms, uint32_t min_duty)
 void motors_set_sides(float vl, float vr, bool turning)
 {
     uint32_t min_duty = turning ? MOTOR_MIN_DUTY_TURN : MOTOR_MIN_DUTY;
+    // sentido de cada rueda para la odometria (marco del robot, antes de invertir)
+    int sl = vl > 1e-4f ? 1 : (vl < -1e-4f ? -1 : 0);
+    int sr = vr > 1e-4f ? 1 : (vr < -1e-4f ? -1 : 0);
+    encoder_set_sign(ENC_FL, sl);
+    encoder_set_sign(ENC_RL, sl);
+    encoder_set_sign(ENC_FR, sr);
+    encoder_set_sign(ENC_RR, sr);
 #if MOTOR_LEFT_INVERT
     vl = -vl;                               // lado izquierdo montado al reves
 #endif
@@ -174,6 +182,7 @@ void motors_set_twist(float v, float w)
 void motors_set_duty_all(uint32_t duty, int dir)
 {
     // los cuatro a la misma potencia, sin empujon (pulsos cortos de acercamiento)
+    for (int i = 0; i < ENC_COUNT; i++) encoder_set_sign((enc_id_t)i, dir);
     for (int i = 0; i < M_COUNT; i++) {
         bool right = (i == M_FR || i == M_RR);
         int d = dir;

@@ -20,7 +20,8 @@ esp32_main/
     ├── main.c            # app_main + micro-ROS (nodo, tópicos, executor)
     ├── motion.c          # control de movimiento a 100 Hz: única tarea que maneja los motores
     ├── motor_driver.c    # PWM + DIR, cinemática diferencial (velocidad de cada lado → duty)
-    ├── encoder.c         # conteo de pulsos por ISR → RPM
+    ├── encoder.c         # conteo de pulsos por ISR → RPM, pulsos con signo (sentido del motor)
+    ├── odom.c            # odometría con encoders: ruedas sanas, avance, pose (va en /motion/state)
     ├── ultrasonic.c      # HC-SR04 en task propia: filtro de saltos (eco cruzado) + mediana
     ├── imu.c             # MPU6050: rumbo integrado, sesgo reestimado con el robot quieto
     ├── safety.c          # freno por obstáculo frontal + aviso de sensor desconectado
@@ -29,6 +30,7 @@ esp32_main/
         ├── config.h      # pinout y parámetros (todo lo configurable está acá)
         ├── motor_driver.h
         ├── encoder.h
+        ├── odom.h
         ├── ultrasonic.h
         ├── safety.h
         └── arm.h
@@ -66,7 +68,20 @@ esp32_main/
 | 3 TURN | `—, rumbo, sentido` | gira en el lugar hasta el rumbo (+1 izquierda, −1 derecha) y avisa con estado DONE |
 | 9 PARAMS | ganancias | las manda `navigation_node` (sección `esp` de `caid_params.yaml`) con el robot quieto |
 
-`/motion/state` = `[seq, modo, estado, error de rumbo, desvío lateral, giro medido, giro mandado, paquetes de parámetros]`; estados: 0 quieto, 1 en curso, 2 giro terminado, 3 trabado (pide girar y no gira), 4 frenado por la pared, 5 sin órdenes, 6 sin IMU.
+`/motion/state` = `[seq, modo, estado, error de rumbo, desvío lateral, giro medido, giro mandado, paquetes de parámetros, avance m, velocidad m/s, x, y, ruedas en uso]`; estados: 0 quieto, 1 en curso, 2 giro terminado, 3 trabado (pide girar y no gira), 4 frenado por la pared, 5 sin órdenes, 6 sin IMU. Los últimos 5 son la odometría con encoders (ver abajo); un nodo que lee solo los primeros 8 sigue andando igual.
+
+### Odometría con encoders (odom.c)
+
+Los 4 encoders son de ranura (20 por vuelta, rueda de 65 mm → ~1 cm por pulso). El encoder no sabe para qué lado gira la rueda: el signo lo pone el sentido del último comando de ese motor (`motor_driver.c` llama a `encoder_set_sign`; al frenar se conserva el último sentido, lo que rueda por inercia también cuenta).
+
+A 100 Hz, dentro de la tarea de `motion.c`:
+
+- **Ruedas sanas:** cada ~30 pulsos se compara cada rueda con la mediana de las demás; una que cuenta menos de la mitad o más del doble queda afuera hasta que vuelva a contar bien. Además `ENC_USE_MASK` (config.h) saca ruedas a mano: hoy `0x0E`, sin el **delantero izquierdo** que anda mal. Arreglado, poner `0x0F`.
+- **Avance:** promedio del lado izquierdo y el derecho (cada uno con sus ruedas sanas). Con un solo lado sano, el avance cuenta solo si el robot casi no gira.
+- **Rumbo:** el del giróscopo (en skid-steer las ruedas patinan al girar: los encoders no sirven para el rumbo). Con avance y rumbo se integra la pose `x, y`.
+- `ruedas en uso` (`/motion/state[12]`): bits FL=1, FR=2, RL=4, RR=8; 0 = sin odometría. `nav_monitor` lo muestra abajo ("encoders 0.23 m/s (FR RL RR)").
+
+`/wheel_ticks` y `/wheel_rpm` siguen igual (pulsos sin signo, para el panel de teleop).
 
 El lazo de giro (PI sobre el giróscopo) es lo que más cambia el comportamiento: mide cuánto gira el robot de verdad y corrige lo que los motores no hacen. En la grabación del 30/11 el robot pedía girar a la derecha al máximo y seguía contra la pared izquierda.
 
@@ -257,7 +272,7 @@ En `motor_driver.c`, `#define MOTOR_DEBUG 1` imprime el duty y la dirección de 
 - [ ] Verificar el sentido de giro de los motores
 - [ ] Medir los límites mecánicos reales del brazo
 - [ ] Probar el freno con el ultrasónico frontal conectado
-- [ ] Bajar `ENC_PERIOD_MS` a 100–200 ms si se usan los encoders para medir giros
+- [ ] Arreglar el encoder delantero izquierdo y poner `ENC_USE_MASK 0x0F`
 - [ ] Reconexión automática si se cae el agente
 - [ ] Reemplazar `Float32MultiArray` del brazo por un msg de `caid_interfaces`
 - [ ] Consultar con la organización la arquitectura de red (Art. 8–10 del reglamento) y si los encoders están permitidos

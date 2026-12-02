@@ -30,6 +30,7 @@ def node():
     n._clock = clock
     n.pan_pub = _Cap()
     n.reactive = n.vision = True
+    n.look_sides = True              # estos tests prueban el procedimiento de mirar
     n.mode, n.target = NavCommand.EXPLORE, 'red'
     n.cell_xy, n.heading = (0, 3), 0
     yield n
@@ -172,3 +173,135 @@ def test_arrow_has_priority_over_right_hand(node):
     for _ in range(5):
         node._us_hist.append((0.16, 0.9, 0.9))
     assert node._vision_seen([1, -1]) == -1
+
+
+def _arrow_at(node, direction, x, y, color='red'):
+    a = ArrowDetection(direction=direction, color=color, confidence=0.9)
+    a.position_valid = True
+    a.position.x, a.position.y = x, y
+    m = ArrowDetectionArray(arrows=[a])
+    m.header.stamp.sec = int(node._now())
+    node._on_arrows(m)
+
+
+def test_arrow_far_ahead_is_not_used_at_the_first_junction(node):
+    # ve la flecha "derecha" en una pared 1.2 m adelante; acá se abre la derecha
+    node.cell, node.offset = 0.6, 0.0
+    _arrow_at(node, ArrowDetection.RIGHT, 1.2, 0.05)
+    assert node._vision_seen([0, 1]) == 0                 # sigue derecho hasta esa pared
+    assert 'adelante' in node.detail
+    # una celda más adelante, con la pared de la flecha enfrente: dobla a la derecha
+    node.cell_xy = (0, 4)
+    assert node._vision_seen([1, -1]) == 1
+
+
+def test_arrow_on_this_junction_wall_turns_now(node):
+    node.cell, node.offset = 0.6, 0.0
+    _arrow_at(node, ArrowDetection.RIGHT, 0.35, 0.0)
+    assert node._vision_seen([0, 1]) == 1                 # es de este cruce
+    assert 'red' not in node.react_arrows
+
+
+def test_arrow_behind_is_dropped(node):
+    node.cell, node.offset = 0.6, 0.0
+    _arrow_at(node, ArrowDetection.RIGHT, 0.3, 0.0)
+    node.cell_xy = (0, 5)                                 # pasó ese cruce
+    assert node._vision_seen([0, 1]) is None
+    assert 'red' not in node.react_arrows
+
+
+def test_follows_other_pending_color_without_target_arrows(node):
+    node.cell, node.offset = 0.6, 0.0
+    _arrow_at(node, ArrowDetection.LEFT, 0.35, 0.0, color='green')
+    assert node._vision_seen([-1, 1]) == -1
+    assert 'no veo flechas red' in node.detail
+
+
+def test_does_not_follow_a_color_already_delivered(node):
+    node.cell, node.offset = 0.6, 0.0
+    node.colors_left = ['red', 'blue']
+    _arrow_at(node, ArrowDetection.LEFT, 0.35, 0.0, color='green')
+    assert node._vision_seen([-1, 1]) is None
+
+
+def test_turning_after_an_arrow_forgets_the_other_arrows_of_this_junction(node):
+    # pista 2/12: siguió la roja a la derecha y en el cruce siguiente pegó media
+    # vuelta por la azul que había visto en la misma pared
+    node.cell, node.offset = 0.6, 0.0
+    _arrow_at(node, ArrowDetection.RIGHT, 0.35, 0.0)
+    _arrow_at(node, ArrowDetection.LEFT, 0.35, 0.0, color='blue')
+    assert node._vision_seen([1, -1]) == 1
+    node._begin_turn(1)
+    assert not node.react_arrows
+
+
+def test_without_arrows_simple_right_hand(node):
+    node.look_sides = False
+    _pan(node, 0.0)
+    node._last_opened = [0, 1, -1]
+    assert node._decide_vision() == 1             # derecha, sin girar a mirar
+    assert not node.pan_pub.msgs or node.pan_pub.msgs[-1].data == 0.0
+    node._last_opened = [0, -1]
+    assert node._decide_vision() == 0             # recto
+    node._last_opened = [-1]
+    assert node._decide_vision() == -1
+    node._last_opened = []
+    assert node._decide_vision() == 2
+
+
+def test_weak_arrow_far_ahead_wins_over_right_hand(node):
+    # pista 2/12: flecha roja "derecha" a 1.27 m, confianza 0.4; se abría la derecha
+    node.look_sides = False
+    node.cell, node.offset = 0.6, 0.0
+    node.arrow_min_conf = 0.35
+    a = ArrowDetection(direction=ArrowDetection.RIGHT, color='red', confidence=0.4)
+    a.position_valid = True
+    a.position.x, a.position.y = 1.27, -0.10
+    m = ArrowDetectionArray(arrows=[a])
+    m.header.stamp.sec = int(node._now())
+    node._on_arrows(m)
+    node._last_opened = [0, 1, -1]
+    assert node._decide_vision() == 0             # sigue hasta la pared de la flecha
+
+
+def test_far_front_wall_is_approached_before_deciding(node):
+    # pista 2/12: frenó 17 cm antes del cruce (frontal 0.37 con front_stop 0.20): los
+    # laterales veían pared, daba "sin salida" con la flecha a la derecha a la vista
+    from caid_navigation.navigation_node import Phase
+    from std_msgs.msg import Float32MultiArray
+    node.look_sides = False
+    node.front_stop, node.front_wall = 0.20, 0.45
+    for _ in range(5):
+        node._on_us(Float32MultiArray(data=[0.37, 0.28, 0.28]))
+    node._start(Phase.SETTLE)
+    node._decide()
+    assert node.phase == Phase.MOVE and 'me acerco' in node.detail
+    # ya frente a la pared, decide (una sola vez por celda y rumbo)
+    for _ in range(5):
+        node._on_us(Float32MultiArray(data=[0.20, 0.28, 0.80]))
+    node._start(Phase.SETTLE)
+    node._decide()
+    assert node.phase == Phase.TURN and node._turn_rel == 1
+
+
+def test_two_arrows_same_color_keeps_the_nearest(node):
+    # pista 2/12: verde "izquierda" a 0.6 m y verde "derecha" a 1.6 m en la misma imagen
+    node.cell, node.offset, node.target = 0.6, 0.0, 'green'
+    near = ArrowDetection(direction=ArrowDetection.LEFT, color='green', confidence=0.8)
+    far = ArrowDetection(direction=ArrowDetection.RIGHT, color='green', confidence=0.6)
+    for a, (x, y) in ((near, (0.40, 0.1)), (far, (1.4, -0.15))):
+        a.position_valid = True
+        a.position.x, a.position.y = x, y
+    m = ArrowDetectionArray(arrows=[near, far])
+    m.header.stamp.sec = int(node._now())
+    node._on_arrows(m)
+    assert node._vision_seen([-1]) == -1
+
+
+def test_target_arrow_that_does_not_fit_tries_other_colors(node):
+    # buscando la roja: la roja guardada no aplica, pero hay una verde de este cruce
+    node.cell, node.offset = 0.6, 0.0
+    _arrow_at(node, ArrowDetection.LEFT, 0.35, 0.0, color='red')       # izquierda: cerrada
+    _arrow_at(node, ArrowDetection.RIGHT, 0.35, 0.0, color='green')
+    assert node._vision_seen([1]) == 1
+    assert 'green' in node.detail

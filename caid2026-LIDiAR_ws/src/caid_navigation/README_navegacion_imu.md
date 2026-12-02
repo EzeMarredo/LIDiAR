@@ -1,4 +1,4 @@
-# Navegación con IMU (MPU6050) y sin encoders
+# Navegación con IMU (MPU6050) y encoders
 
 ## Qué cambió
 
@@ -6,13 +6,47 @@
 |---|---|---|
 | Giro de 90° contando pulsos de rueda (`turn.ticks_90`) | Giro hasta que el **yaw del IMU** cambia 90° | En un skid-steer las ruedas patinan de costado al girar: los pulsos no dicen cuánto giró el robot |
 | Centrado PD con los ultrasónicos (derivaba la señal para estimar el rumbo) | **Rumbo medido** por el IMU + desvío lateral de los ultrasónicos | El rumbo medido amortigua sin derivar una señal ruidosa de 10 Hz |
-| Distancia por encoders | **Tiempo × velocidad**, corregido con la **pared de enfrente** y con los **bordes de las aberturas laterales** | Sin encoders; una pared a menos de 70 cm adelante, o una pared lateral que se termina, dan la posición absoluta |
+| Distancia por tiempo × velocidad | **Encoders** (la ESP mide el avance, `odom.c`), corregidos con la **pared de enfrente** y con los **bordes de las aberturas laterales** | La velocidad real cambia con la batería, el piso y el PWM; sin encoders que midan se vuelve a tiempo × velocidad |
 | Frena en cada celda | **Pasa de largo** por pasillos rectos; frena solo donde hay algo que decidir | Más rápido y sin perder bifurcaciones |
 
 Tópico del firmware: **`/imu`** (`sensor_msgs/Imu`, 20 Hz): rumbo en
 `orientation` (solo z y w, envuelto en ±180°; la navegación lo desenvuelve) y
 giro del robot sobre el piso en `angular_velocity.z` (+ = izquierda). Si no
 llega, la navegación gira por tiempo (`turn.time_90`) y avisa.
+
+## Avance medido con los encoders
+
+La ESP integra el avance con las ruedas que cuentan bien (hoy FR, RL y RR: el
+delantero izquierdo queda afuera, ver `esp32_main/README.md`) y lo manda en
+`/motion/state[8..12]`. La navegación lo usa para:
+
+- contar las celdas (el avance ya no es velocidad pedida × tiempo);
+- lo que el robot rueda por inercia al frenar en una celda (se sigue sumando quieto);
+- detectar que está trabado sin pared adelante;
+- la pose en el acercamiento de costado al cubo (avance + giróscopo de la ESP, a 100 Hz), y
+  dónde quedó al terminar: si el acercamiento lo llevó a otra celda, el mapa lo sabe y la
+  vuelta al inicio con el cubo sale de la celda correcta.
+
+Si los encoders no miden (el frontal se acerca 20 cm a una pared y el avance medido no
+cambia), los deja de usar y vuelve a tiempo × velocidad (lo dice en el log). Parámetros:
+`odom.encoders`, `odom.encoder_scale` (avance real / medido: si en 3 m el robot cree que
+anduvo 2.9, poner 1.03), `odom.front_gain_encoders`.
+
+## Flechas: a qué cruce corresponde cada una
+
+Cada flecha se guarda con su **posición en el mapa** (dónde estaba el robot + lo que
+mide la cámara). En cada cruce:
+
+- a más de media celda + `arrows.here_margin` adelante: es de una pared más adelante,
+  sigue derecho aunque se abra un costado ("sigo hasta la flecha roja, 1.2 m adelante");
+- más cerca: es de este cruce, dobla hacia donde apunta;
+- ya quedó atrás: se descarta.
+
+Antes se decidía solo por cuán al costado estaba la flecha: una flecha vista de lejos
+se aplicaba en el primer cruce, o se pasaba de largo el cruce de la flecha.
+Sin flechas del color buscado, sigue la flecha de otro color que falte entregar
+(`arrows.follow_other`, colores en `/mission/pending`): lleva a ese cubo, que la misión
+agarra al verlo. Antes ahí decidía la regla de la mano.
 
 ## Control de movimiento en la ESP (firmware con `motion.c`)
 

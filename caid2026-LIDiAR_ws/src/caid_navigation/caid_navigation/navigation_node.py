@@ -138,6 +138,12 @@ class NavigationNode(Node):
         self.cell = float(self._p('maze.cell_length', 0.32))
         self.side_wall = float(self._p('maze.side_wall_max', 0.20))
         self.front_wall = float(self._p('maze.front_wall_max', 0.22))
+        # Pared adelante pero más lejos que front_stop + esto: antes de decidir se acerca
+        # a la pared. En la pista (2/12) frenaba por odometría 17 cm antes del cruce: los
+        # laterales todavía veían las paredes del pasillo, daba "sin salida" y pegaba
+        # media vuelta con la flecha a la vista.
+        self.wall_approach_tol = float(self._p('maze.wall_approach_tol', 0.06))
+        self._wall_app_key = None
         # más lejos que esto en 2 de los 3 ultrasónicos = afuera del laberinto
         self.outside_dist = float(self._p('maze.outside_dist', 1.6))
         self.front_stop = float(self._p('maze.front_stop', 0.07))
@@ -174,6 +180,14 @@ class NavigationNode(Node):
         self.fw_turn_ratio = float(self._p('odom.turn_ratio', 0.5))
         self.motor_max_speed = float(self._p('odom.motor_max_speed', 0.29))
         self.edge_margin = float(self._p('odom.side_edge_margin', 0.02))
+        # Encoders: la ESP integra el avance con las ruedas sanas y lo publica en
+        # /motion/state [8..12] (odom.c). Con eso el avance se MIDE (antes: velocidad
+        # pedida x tiempo, que cambia con la batería, el piso y el PWM). encoder_scale
+        # corrige el diámetro de rueda; front_gain_encoders: cuánto se le cree a la
+        # pared de enfrente frente a los encoders (menos que sin encoders).
+        self.use_enc = bool(self._p('odom.encoders', True))
+        self.enc_scale = float(self._p('odom.encoder_scale', 1.0))
+        self.odom_gain_enc = float(self._p('odom.front_gain_encoders', 0.25))
 
         self.v_cruise = float(self._p('speed.linear', 0.15))
         self.w_turn = float(self._p('speed.turn', 1.2))
@@ -232,6 +246,12 @@ class NavigationNode(Node):
         self.vision = strategy == 'vision'
         self.reactive = strategy in ('reactive', 'vision')
         self.look_time = float(self._p('decision.look_time', 1.0))
+        # look_sides: en un cruce sin flecha, mirar cada pasillo lateral (girando la
+        # cámara o el robot) antes de elegir, y elegir el paso menos usado. false (por
+        # defecto): solo flechas y, sin flechas, la regla de la mano. En la pista (2/12)
+        # mezclar todo terminaba mal: giró a mirar, vio la flecha débil, la ignoró y la
+        # mano lo mandó a un callejón.
+        self.look_sides = bool(self._p('decision.look_sides', False))
         self._look = None               # cruce en curso: {'cell', 'todo', 'opts', 'back'}
         self._look_after_turn = False
         # Servo de la cámara (gira izquierda-derecha): en un cruce se gira la cámara
@@ -279,6 +299,16 @@ class NavigationNode(Node):
         # una flecha que apunta a un costado que el sensor da cerrado por poco: si ese
         # lateral lee más que esto (m), se le cree a la flecha (no hay pared pegada)
         self.arrow_trust_side = float(self._p('arrows.trust_side', 0.35))
+        # Cada flecha se guarda con su posición en el mapa (odometría + lo que mide la
+        # cámara). Es del cruce actual si está a menos de cell/2 + here_margin adelante;
+        # más lejos, es de una pared más adelante (sigue derecho hasta ahí). Antes se
+        # miraba solo cuán al costado estaba (ahead_y): una flecha vista de lejos se
+        # aplicaba en el primer cruce, o se seguía de largo una que era de este.
+        self.arrow_here_margin = float(self._p('arrows.here_margin', 0.20))
+        # sin flechas del color buscado: seguir una flecha de otro color pendiente (lleva
+        # a ese cubo, que la misión agarra al verlo) en vez de la regla de la mano
+        self.arrow_follow_other = bool(self._p('arrows.follow_other', True))
+        self.colors_left = None         # colores sin entregar (/mission/pending); None = todos
 
         self.grasp_x = float(self._p('approach.grasp_distance', 0.15))
         self.app_tol = float(self._p('approach.tolerance', 0.01))
@@ -302,6 +332,12 @@ class NavigationNode(Node):
         self.app_us_range = float(self._p('approach.us_range', 0.25))
         self.app_us_timeout = float(self._p('approach.us_timeout', 15.0))
         self._app_us_t0 = None
+        self._app_yaw = None            # rumbo que apunta al cubo (agarre frontal)
+        self._app_det_t = None
+        # cámara sin ver el cubo de cerca: sigue derecho si lo vio a menos de blind_x m
+        # hace menos de blind_time s, hasta que el frontal lo mide (us_range)
+        self.app_blind_x = float(self._p('approach.blind_x', 0.45))
+        self.app_blind_time = float(self._p('approach.blind_time', 3.0))
         # Agarre de COSTADO (approach.mode: side): con la cámara al frente se acerca
         # apuntando a que el cubo le pase por la derecha; cerca, la ESP avanza a pulsos
         # hasta que el ultrasónico derecho lo mide a side_min..side_max, y la cámara
@@ -393,7 +429,8 @@ class NavigationNode(Node):
         self._reanchors = 0                             # veces que se perdió
         self.hand_now = self.hand                       # mano en uso (cambia en una isla)
         self.loop_seen = set()                          # (celda, rumbo) decididos sin flecha
-        # color -> (t, rumbo absoluto, y en base_link, rumbo del robot al verla)
+        # color -> (t, rumbo absoluto, y en base_link, rumbo del robot al verla,
+        #           x, y en el mapa [m] o None sin posición)
         self.react_arrows = {}
         self._last_opened = []
         self._inside_start = False
@@ -411,6 +448,16 @@ class NavigationNode(Node):
         self._ticks_first = None                        # primera lectura de los encoders
         self._ticks_alive = False                       # alguna vez cambiaron
         self._last_ticks = None
+        self._enc = None                                # (avance, v, x, y, ruedas) de la ESP
+        self._enc_first = None
+        self._enc_alive = False                         # el avance cambió alguna vez
+        self._enc_bad = False                           # no coincide con el frontal: no se usa
+        self._enc_last = None
+        self._denc = 0.0                                # avance medido en este ciclo [m]
+        self._enc_check = None
+        self._enc_strikes = 0
+        self._prog_enc = 0.0
+        self._enc_warned = False
         self.yaw = self.yaw_rate = 0.0                  # último dato del IMU
         self.imu_status = 0
         self._yaw_raw = None                            # última muestra envuelta (±π)
@@ -459,6 +506,7 @@ class NavigationNode(Node):
         self.create_subscription(ArrowDetectionArray, '/perception/arrows', self._on_arrows, 10)
         self.create_subscription(CubeDetection, '/perception/cube', self._on_cube, 10)
         self.create_subscription(NavCommand, '/navigation/command', self._on_cmd, 10)
+        self.create_subscription(String, '/mission/pending', self._on_pending, 10)
         self.create_timer(1.0 / self.rate, self._loop)
         self.create_timer(0.1, self._publish_status)
         self.create_timer(0.5, self._publish_map)
@@ -640,12 +688,76 @@ class NavigationNode(Node):
         return self._esp_request(esp_motion.FWD, v, yaw, front_stop, flags)
 
     def _on_motion_state(self, msg):
+        if len(msg.data) >= 13 and all(math.isfinite(v) for v in msg.data[8:13]):
+            self._enc = tuple(float(v) for v in msg.data[8:13])
+            if self._enc_first is None:
+                self._enc_first = self._enc[0]
+            elif not self._enc_alive and abs(self._enc[0] - self._enc_first) > 1e-4:
+                self._enc_alive = True
+                self.get_logger().info('Encoders vivos: el avance se mide con las ruedas '
+                                       f'(ruedas en uso {self._enc_wheels()})')
         if len(msg.data) >= 3:
             self._esp_state = (self._now(), list(msg.data))
             if self.on_esp and not self._esp_was_alive:
                 self._esp_was_alive = True
                 self.get_logger().info('La ESP tiene el control de movimiento (/motion/state): '
                                        'rumbo, centrado y giros corren en la ESP')
+
+    def _enc_wheels(self):
+        m = int(self._enc[4]) if self._enc is not None else 0
+        return ' '.join(n for i, n in enumerate(('FL', 'FR', 'RL', 'RR')) if m & (1 << i)) or '-'
+
+    def _enc_ok(self):
+        """Hay avance medido por los encoders de la ESP (alguna rueda sana)."""
+        return (self.use_enc and not self._enc_bad and self._enc_alive
+                and self._enc is not None and int(self._enc[4]) != 0 and self._esp_alive())
+
+    def _enc_step(self):
+        """Avance medido desde el ciclo anterior (0 sin encoders)."""
+        if self._enc is None:
+            self._denc = 0.0
+            return
+        d = self._enc[0]
+        delta = 0.0 if self._enc_last is None else d - self._enc_last
+        self._enc_last = d
+        self._denc = delta * self.enc_scale if self._enc_ok() else 0.0
+
+    def _enc_sanity(self):
+        """
+        Deja de usar los encoders si no miden.
+
+        Cable suelto, todos sin pulsos: el frontal se acerca a una pared y el avance
+        medido no cambia. Ahí vuelve a la odometría por tiempo.
+        """
+        f = self.front
+        if (not self._enc_ok() or self.phase != Phase.MOVE or self._v_cmd <= 0.0
+                or f is None or f > self.front_odom_max or not self._front_trusted()):
+            self._enc_check = None
+            return
+        d = self._enc[0]
+        if self._enc_check is None or f > self._enc_check[0] + 0.05:
+            self._enc_check = (f, d)
+            return
+        f0, d0 = self._enc_check
+        if f0 - f >= 0.30:
+            # no miden (cable suelto) o miden de más (una rueda que cuenta el doble: en
+            # la pista del 2/12 el mapa salía estirado 1.6x). Dos tramos seguidos mal
+            # (un eco falso del frontal no alcanza) y se dejan de usar.
+            ratio = abs(d - d0) / (f0 - f)
+            if ratio < 0.5 or ratio > 1.5:
+                self._enc_strikes += 1
+                if self._enc_strikes >= 2:
+                    self._enc_bad = True
+                    self.get_logger().error(
+                        f'Encoders: el frontal se acercó {f0 - f:.2f} m y las ruedas '
+                        f'midieron {abs(d - d0):.2f} m. Dejo de usarlos (avance por tiempo)')
+            else:
+                self._enc_strikes = 0
+            self._enc_check = (f, d)
+
+    def _on_pending(self, msg):
+        cols = [c.strip().lower() for c in msg.data.split(',') if c.strip()]
+        self.colors_left = cols
 
     def _publish_motion(self, tw):
         """Publica la orden del ciclo en /motion/cmd (y, quieto, las ganancias)."""
@@ -903,7 +1015,8 @@ class NavigationNode(Node):
         f_eff = f - v * self.us_latency           # dónde está ahora, no cuando midió
         k = max(0, round((f_eff + self.offset - self.front_stop) / self.cell))
         meas = self.front_stop + k * self.cell - f_eff
-        self.offset += self.odom_gain * (meas - self.offset)
+        gain = self.odom_gain_enc if self._enc_ok() else self.odom_gain
+        self.offset += gain * (meas - self.offset)
         # Velocidad real = pendiente de f, en ventanas de 0.5 s: entre dos lecturas
         # seguidas el robot avanza ~1.5 cm y el ruido del sensor (~0.3 cm) daría
         # ±25 %; en 0.5 s avanza ~6 cm y el error baja a ~5 %. Solo a velocidad de
@@ -994,7 +1107,15 @@ class NavigationNode(Node):
             if abs(self.pan_deg - 90.0 * q) > self.pan_arrow_tol:
                 return                  # en diagonal: no se sabe a qué pared mira
         lk = self._look
+        # De cada color, la flecha más cercana: en la pista (2/12) se veían dos verdes
+        # (izquierda a 0.6 m, derecha a 1.6 m) y quedaba guardada la lejana.
+        nearest = {}
         for a in msg.arrows:
+            c = a.color.strip().lower()
+            d = a.position.x if a.position_valid else 1e3
+            if c not in nearest or d < nearest[c][0]:
+                nearest[c] = (d, a)
+        for a in [v[1] for v in nearest.values()]:
             rel = ARROW_REL.get(a.direction)
             color = a.color.strip().lower()
             if color and rel is None and a.confidence >= self.arrow_min_conf:
@@ -1012,7 +1133,9 @@ class NavigationNode(Node):
                 if (not a.position_valid
                         or math.hypot(a.position.x, a.position.y) <= self.arrow_max_dist):
                     y = a.position.y if a.position_valid else None
-                    self.react_arrows[color] = (self._now(), abs_dir, y, self.heading)
+                    wx, wy = (self._map_point(a.position.x, a.position.y)
+                              if a.position_valid else (None, None))
+                    self.react_arrows[color] = (self._now(), abs_dir, y, self.heading, wx, wy)
                 continue
             if a.position_valid and math.hypot(a.position.x, a.position.y) > self.arrow_max_dist:
                 continue                    # muy lejos para ubicarla (la misión sí la usa)
@@ -1022,6 +1145,39 @@ class NavigationNode(Node):
                     self._vote_arrow(cell, color, abs_dir)
             else:
                 self.pending[color] = (self._now(), abs_dir)
+
+    def _robot_xy(self):
+        """Posición del robot en el mapa [m] (centro de la celda + avance)."""
+        dx, dy = DXY[self.heading]
+        return (self.cell_xy[0] * self.cell + self.offset * dx,
+                self.cell_xy[1] * self.cell + self.offset * dy)
+
+    def _map_point(self, x, y):
+        """Punto (x, y) de base_link en el mapa [m]."""
+        rx, ry = self._robot_xy()
+        hx, hy = DXY[self.heading]
+        lx, ly = DXY[(self.heading + 3) % 4]
+        return (rx + x * hx + y * lx, ry + x * hy + y * ly)
+
+    def _arrow_where(self, a):
+        """
+        Dónde está la flecha respecto del robot, con su posición en el mapa.
+
+        'here': es de este cruce (en la pared de enfrente o a los costados)
+        'ahead': de una pared más adelante en este rumbo (hay que seguir derecho)
+        'behind': quedó atrás
+        None: sin posición (se usa la regla de antes)
+        """
+        if len(a) < 6 or a[4] is None:
+            return None, None
+        rx, ry = self._robot_xy()
+        hx, hy = DXY[self.heading]
+        along = (a[4] - rx) * hx + (a[5] - ry) * hy
+        if along > self.cell / 2.0 + self.arrow_here_margin:
+            return 'ahead', along
+        if along < -(self.cell / 2.0 + self.arrow_here_margin):
+            return 'behind', along
+        return 'here', along
 
     def _arrow_cell(self, x, y):
         return arrow_cell(self.cell_xy, self.heading, self.offset, self.cell, x, y)
@@ -1070,6 +1226,7 @@ class NavigationNode(Node):
         elif m == NavCommand.APPROACH:
             self.mode = m
             self._app_us_t0 = None
+            self._app_yaw, self._app_det_t = None, None
             self._side_phase, self._side_cam_t, self._side_pulse = None, None, None
             self._side_backoff_n, self._side_track_pan, self._sf = 0, None, None
             self.status, self.detail = NavStatus.APPROACHING, f'acercándome al cubo {self.target}'
@@ -1112,6 +1269,8 @@ class NavigationNode(Node):
 
     def _dist_step(self, dt, dticks):
         """Avance lineal desde el ciclo anterior, con el signo del último comando."""
+        if self._enc_ok():
+            return self._denc                   # medido por la ESP, ya con signo
         if self.odom_mode == 'ticks':
             mag = dticks * self.m_per_tick
         else:                                   # time y fused
@@ -1175,6 +1334,11 @@ class NavigationNode(Node):
         dt = t - self._last_loop_t
         self._last_loop_t = t
         dticks = self._tick_delta()
+        self._enc_step()
+        self._enc_sanity()
+        if self.phase in (Phase.SETTLE, Phase.HOLD) and self._enc_ok():
+            # quieto (o frenando): lo que sigue rodando por inercia también es avance
+            self.offset += self._denc
         if self.yaw_target is None and self._imu_ok():
             self.yaw_target = self.yaw
             self.get_logger().info(f'IMU listo: yaw {math.degrees(self.yaw):.1f}° = rumbo 0')
@@ -1292,6 +1456,12 @@ class NavigationNode(Node):
         d = (self._v_cmd > 0.0) - (self._v_cmd < 0.0)   # +1 adelante, -1 atrás
         if self._prog_t is None or d == 0:
             moved = True
+        elif self._enc_ok():
+            # Con encoders manda el avance medido. En la pista (2/12) el frontal leía fijo
+            # ~0.65 m (una pared en diagonal) mientras el robot avanzaba 1 m a 0.4 m/s, y
+            # lo dio por trabado.
+            self._prog_enc += abs(self._denc)
+            moved = self._prog_enc >= self.stall_dist
         elif f_ok and self._prog_front is not None:
             if d > 0 and f > self._prog_front + 0.05:
                 # el frontal subió de golpe (ahora ve otra pared, o un eco suelto): la
@@ -1309,6 +1479,7 @@ class NavigationNode(Node):
             moved = True
         if moved:
             self._prog_t, self._prog_offset, self._prog_ticks = now, self.offset, 0.0
+            self._prog_enc = 0.0
             self._prog_front = f if f_ok else None
             return False
         return now - self._prog_t > self.stall_time
@@ -1463,7 +1634,12 @@ class NavigationNode(Node):
                 self.offset -= self.cell
                 self._execute(None, opened)
                 return Twist()
-        self.offset = 0.0
+        if not by_wall and self._enc_ok():
+            # con encoders lo que falta (o sobra) hasta el centro se sigue midiendo: el
+            # tramo que rueda por inercia al frenar se suma en SETTLE
+            self.offset -= self.cell
+        else:
+            self.offset = 0.0
         self._start(Phase.SETTLE)
         return Twist()
 
@@ -1484,9 +1660,11 @@ class NavigationNode(Node):
 
     def _begin_turn(self, rel):
         self._turn_rel = rel
-        if self.reactive and not self._look_after_turn and not self.detail.startswith('flecha'):
-            # una flecha vista antes de doblar es de la pared de este pasillo, no de la
-            # próxima: guardada, se aplicaba en otra pared ("apunta a una pared")
+        if self.reactive and not self._look_after_turn:
+            # Las flechas vistas antes de doblar son de este cruce (o de este pasillo),
+            # no del próximo. También al doblar siguiendo una flecha: en la pista (2/12)
+            # siguió la roja a la derecha y en el cruce siguiente pegó media vuelta por
+            # una azul que había quedado guardada de este cruce.
             self.react_arrows.clear()
         delta = math.pi if rel == 2 else -rel * math.pi / 2.0   # izquierda = yaw positivo
         if self.yaw_target is not None:
@@ -1655,9 +1833,23 @@ class NavigationNode(Node):
                 self.detail = f'cubo {self.target} cerca: ajuste fino con el frontal'
                 self.get_logger().info(f'{self.detail} ({f * 100:.1f} cm)')
             if self._app_us_t0 is not None:
+                self.offset += self._dist_step(dt, dticks)   # pulsos de la ESP (encoders)
                 return self._step_approach_us(now)
         det = self.cubes.get(self.target)
         fresh = det is not None and now - det[0] <= self.app_fresh
+
+        if self.app_us and fresh and det[0] != self._app_det_t:
+            # apunta al cubo (no al centro del pasillo): el frontal tiene que verlo
+            self._app_det_t = det[0]
+            ang = math.atan2(det[2], max(det[1], 0.05))
+            yaw = self._yaw_now() if self._imu_ok() else 0.0
+            self._app_yaw = yaw + max(-0.6, min(0.6, ang))
+        if (self.app_us and not fresh and det is not None and self._app_yaw is not None
+                and det[1] <= self.app_blind_x and now - det[0] <= self.app_blind_time):
+            # De cerca la cámara lo pierde (queda abajo del cuadro): sigue derecho hacia
+            # donde lo vio hasta que el frontal lo mida.
+            self.offset += self._dist_step(dt, dticks)
+            return self._app_drive(self.app_vmax, dt)
 
         if not fresh:
             last_seen = det[0] if det is not None else self._phase_t0
@@ -1674,13 +1866,7 @@ class NavigationNode(Node):
         if self.app_us:
             # la distancia final la da el frontal: con la cámara solo se acerca
             v = max(0.0, min(self.app_vmax, self.app_kp * max(e, 0.05)))
-            tw = Twist()
-            tw.linear.x = v
-            if self._esp_ready():
-                self._esp_fwd(v, lateral=True)
-            else:
-                tw.angular.z = self._w_out(self._steer(dt), v)
-            return tw
+            return self._app_drive(v, dt)
         # Pasado un poco (e < 0) también vale: el brazo llega. Corregir hacia atrás
         # con el firmware (>= 60 % de potencia y empujón al 100 % al cambiar de
         # sentido) va y viene sin llegar nunca a 1 cm.
@@ -1702,6 +1888,24 @@ class NavigationNode(Node):
             self._esp_fwd(v, lateral=v > 0.0)     # para atrás, centrarse va al revés
         else:
             tw.angular.z = self._w_out(self._steer(dt), v)
+        return tw
+
+    def _app_drive(self, v, dt):
+        """Avanza a v con el rumbo que apunta al cubo (agarre frontal)."""
+        tw = Twist()
+        tw.linear.x = v
+        if self._app_yaw is None:
+            if self._esp_ready():
+                self._esp_fwd(v, lateral=True)
+            else:
+                tw.angular.z = self._w_out(self._steer(dt), v)
+            return tw
+        if self._esp_ready():
+            y = self._app_yaw
+            self._esp_request(esp_motion.FWD, v, math.atan2(math.sin(y), math.cos(y)), 0.0, 0)
+        elif self._imu_ok():
+            err = self._app_yaw - self._yaw_now()
+            tw.angular.z = self._w_out(max(-self.w_max, min(self.w_max, self.k_head * err)), v)
         return tw
 
     def _step_approach_side(self, dt, now):
@@ -1808,16 +2012,29 @@ class NavigationNode(Node):
     def _side_odom(self, dt):
         """Pose del robot en el marco del acercamiento (IMU + avance)."""
         yaw = self._yaw_now() if self._imu_ok() else 0.0
+        enc = self._enc if self._enc_ok() else None
         if self._sf is None:
             psi = yaw
             if self.yaw_target is not None and abs(yaw - self.yaw_target) < 0.35:
                 psi = self.yaw_target                    # paralelo al pasillo
-            self._sf = {'psi': psi, 'px': 0.0, 'py': 0.0, 'cx': None, 'cy': None}
+            self._sf = {'psi': psi, 'px': 0.0, 'py': 0.0, 'cx': None, 'cy': None,
+                        'off0': self.offset, 'e0': None if enc is None else (enc[2], enc[3])}
             return
-        v = self._motor_speed(self._v_cmd) * self.speed_scale
-        d = yaw - self._sf['psi']
-        self._sf['px'] += v * math.cos(d) * dt
-        self._sf['py'] += v * math.sin(d) * dt
+        sf = self._sf
+        if enc is not None and sf['e0'] is not None:
+            # pose de la ESP (encoders + giróscopo, a 100 Hz) llevada al marco fijo
+            dx, dy = enc[2] - sf['e0'][0], enc[3] - sf['e0'][1]
+            c, s_ = math.cos(sf['psi']), math.sin(sf['psi'])
+            sf['px'], sf['py'] = dx * c + dy * s_, -dx * s_ + dy * c
+        else:
+            v = self._motor_speed(self._v_cmd) * self.speed_scale
+            d = yaw - sf['psi']
+            sf['px'] += v * math.cos(d) * dt
+            sf['py'] += v * math.sin(d) * dt
+        # avance a lo largo del pasillo: para volver bien al inicio después del agarre
+        if self.yaw_target is not None:
+            a = sf['psi'] - self.yaw_target
+            self.offset = sf['off0'] + sf['px'] * math.cos(a) - sf['py'] * math.sin(a)
 
     def _side_d(self):
         yaw = self._yaw_now() if self._imu_ok() else 0.0
@@ -1928,6 +2145,19 @@ class NavigationNode(Node):
         return tw
 
     def _approach_end(self, ok, detail):
+        # El acercamiento pudo pasar a otra celda: se lleva la cuenta a la celda donde
+        # quedó (si no, al volver con el cubo retrocedía hasta el centro de la celda
+        # donde empezó y el mapa quedaba corrido).
+        while self.offset > self.cell / 2.0:
+            prev, self.cell_xy = self.cell_xy, step(self.cell_xy, self.heading)
+            self.edges.add(edge(prev, self.cell_xy))
+            self.visited.add(self.cell_xy)
+            self.offset -= self.cell
+        while self.offset < -self.cell / 2.0:
+            prev, self.cell_xy = self.cell_xy, step(self.cell_xy, (self.heading + 2) % 4)
+            self.edges.add(edge(prev, self.cell_xy))
+            self.visited.add(self.cell_xy)
+            self.offset += self.cell
         self.mode = NavCommand.HOLD
         self.status = NavStatus.APPROACH_DONE if ok else NavStatus.APPROACH_FAILED
         self.detail = detail
@@ -2153,6 +2383,21 @@ class NavigationNode(Node):
                 and self.cell_xy != START and self._looks_outside()):
             self._leave_outside()
             return
+        f = self.front
+        key = (self.cell_xy, self.heading)
+        if (self.mode in (NavCommand.EXPLORE, NavCommand.RETURN, NavCommand.GOTO)
+                and self.cell_xy != START                 # el inicio tiene su lógica
+                and f is not None and self._front_trusted() and key != self._wall_app_key
+                and self.front_stop + self.wall_approach_tol < f < self.front_wall):
+            self._wall_app_key = key
+            self.detail = (f'pared adelante a {f:.2f} m: me acerco para ver bien los '
+                           f'costados antes de decidir')
+            self.get_logger().info(f'celda {self.cell_xy}: {self.detail}')
+            self.offset = 0.0
+            self._front_prev = None
+            self._side_prev = [None, None]
+            self._start(Phase.MOVE)
+            return
         opened = self._sense_cell()
         rel = self._choose()
         if rel == WAIT:
@@ -2229,34 +2474,14 @@ class NavigationNode(Node):
                 self.detail = f'hacia el cubo {self.target}'
                 return side
 
-        for c in [c for c, v in self.react_arrows.items() if now - v[0] > self.arrow_timeout]:
-            self.react_arrows.pop(c)
         # Sin color fijado todavía (la misión lo fija con la primera flecha): se sigue
         # la última flecha vista de cualquier color, la misma que va a elegir la misión.
-        # Antes se ignoraban todas y en el primer cruce doblaba por la regla de la mano.
-        color = self.target
-        if not color and self.react_arrows:
-            color = max(self.react_arrows, key=lambda c: self.react_arrows[c][0])
-        a = self.react_arrows.get(color) if color else None
-        wall_ahead = 0 not in opened
-        if a is not None and not wall_ahead:
-            # La flecha está en la pared del fondo (se pone en la pared que el robot
-            # tiene enfrente al llegar al cruce): seguir derecho hasta esa pared aunque
-            # pase por aberturas laterales; recién ahí doblar. Antes doblaba en el
-            # primer cruce después de verla.
-            ahead = self._arrow_ahead(a)
-            if ahead:
-                self.detail = f'sigo hasta la pared de la flecha {color}'
-                return 0
-        if a is not None and wall_ahead:
-            rel = {0: 0, 1: 1, 2: 2, 3: -1}[(a[1] - self.heading) % 4]
-            if rel in opened or rel == 2:
-                self.react_arrows.pop(color, None)
-                self.loop_seen.clear()
-                self.detail = f'flecha {color}'
+        for color, a in self._arrows_to_follow():
+            rel = self._follow_arrow(color, a, opened)
+            if rel is not None:
+                if rel != 0:
+                    self.loop_seen.clear()
                 return rel
-            self.get_logger().warn(f'la flecha {color} apunta a una pared: la ignoro')
-            self.react_arrows.pop(color, None)
 
         key = (self.cell_xy, self.heading)
         if junction and key in self.loop_seen:
@@ -2278,6 +2503,85 @@ class NavigationNode(Node):
         """La flecha está adelante, en este pasillo (y la vio mirando para este lado)."""
         return self._arrow_same_view(a) and (a[2] is None or abs(a[2]) <= self.arrow_ahead_y)
 
+    def _arrows_to_follow(self):
+        """
+        Flechas a probar, en orden: [(color, flecha), ...].
+
+        Primero la del color buscado (sin color fijado, todas, la más reciente primero).
+        Después (arrows.follow_other) las de otro color que falte entregar, con posición
+        en el mapa: si la del color buscado no aplica a este cruce, antes de la regla de
+        la mano se prueba con las otras (en la pista se ignoraba la roja y no se miraba
+        la verde que apuntaba a la salida).
+        """
+        now = self._now()
+        for c in [c for c, v in self.react_arrows.items() if now - v[0] > self.arrow_timeout]:
+            self.react_arrows.pop(c)
+        color = self.target
+        out = []
+        if color and color in self.react_arrows:
+            out.append((color, self.react_arrows[color]))
+        if color and not self.arrow_follow_other:
+            return out
+        others = [c for c in self.react_arrows
+                  if c != color and (self.colors_left is None or c in self.colors_left)
+                  and (not color or self._arrow_where(self.react_arrows[c])[0]
+                       in ('here', 'ahead'))]
+        others.sort(key=lambda k: -self.react_arrows[k][0])
+        return out + [(c, self.react_arrows[c]) for c in others]
+
+    def _follow_arrow(self, color, a, opened):
+        """
+        Qué hacer con la flecha a en este cruce: el rel a seguir, o None (no aplica).
+
+        Con posición en el mapa: si es de una pared más adelante sigue derecho; si es de
+        este cruce, va hacia donde apunta. Sin posición, la regla de antes (a la vista
+        en este pasillo: hasta su pared; con pared adelante: doblar).
+        """
+        other = '' if color == self.target or not self.target else \
+            f' (no veo flechas {self.target})'
+        rel_arrow = {0: 0, 1: 1, 2: 2, 3: -1}[(a[1] - self.heading) % 4]
+        where, along = self._arrow_where(a)
+        if where == 'behind':
+            self.react_arrows.pop(color, None)
+            return None
+        if where == 'ahead' and 0 in opened:
+            self.detail = f'sigo hasta la flecha {color}, {along:.1f} m adelante{other}'
+            return 0
+        if where is not None:               # de este cruce (o adelante con pared: es esa)
+            if rel_arrow in opened or rel_arrow == 2 or self._side_maybe_open(rel_arrow):
+                self.react_arrows.pop(color, None)
+                self.detail = f'flecha {color}{other}'
+                return rel_arrow
+            if 0 in opened:
+                # apunta a un costado cerrado: la posición medida estaba corta, la
+                # flecha es del próximo cruce
+                self.detail = f'la flecha {color} es de más adelante: sigo{other}'
+                return 0
+            if where == 'ahead':
+                return None         # se ve más lejos que esta pared: no es de acá
+            self.get_logger().warn(f'la flecha {color} apunta a una pared: la ignoro')
+            self.react_arrows.pop(color, None)
+            return None
+        # sin posición
+        if 0 in opened and self._arrow_ahead(a):
+            self.detail = f'sigo hasta la pared de la flecha {color}{other}'
+            return 0
+        if 0 in opened and not self._arrow_same_view(a):
+            # La vio antes de girar (p. ej. al mirar un pasillo): "adelante" era otro
+            # rumbo. Se va directo hacia donde apunta.
+            if rel_arrow in opened or rel_arrow == 2:
+                self.react_arrows.pop(color, None)
+                self.detail = f'flecha {color} (vista antes de girar){other}'
+                return rel_arrow
+            return None
+        if 0 not in opened:
+            self.react_arrows.pop(color, None)
+            if rel_arrow in opened or rel_arrow == 2 or self._side_maybe_open(rel_arrow):
+                self.detail = f'flecha {color}{other}'
+                return rel_arrow
+            self.get_logger().warn(f'la flecha {color} apunta a una pared: la ignoro')
+        return None
+
     def _vision_seen(self, opened):
         """Cubo buscado o flecha a la vista: el rel a seguir, o None."""
         now = self._now()
@@ -2287,34 +2591,10 @@ class NavigationNode(Node):
             if side in opened:
                 self.detail = f'hacia el cubo {self.target}'
                 return side
-        for c in [c for c, v in self.react_arrows.items() if now - v[0] > self.arrow_timeout]:
-            self.react_arrows.pop(c)
-        color = self.target
-        if not color and self.react_arrows:
-            color = max(self.react_arrows, key=lambda c: self.react_arrows[c][0])
-        a = self.react_arrows.get(color) if color else None
-        if a is None:
-            return None
-        if 0 in opened and self._arrow_ahead(a):
-            self.detail = f'sigo hasta la pared de la flecha {color}'
-            return 0
-        if 0 in opened and not self._arrow_same_view(a):
-            # La vio antes de girar (p. ej. al mirar un pasillo): "adelante" era otro
-            # rumbo. Se va directo hacia donde apunta. Antes seguía derecho por el
-            # pasillo en que había quedado, para el lado contrario a la flecha.
-            rel = {0: 0, 1: 1, 2: 2, 3: -1}[(a[1] - self.heading) % 4]
-            if rel in opened or rel == 2:
-                self.react_arrows.pop(color, None)
-                self.detail = f'flecha {color} (vista antes de girar)'
+        for color, a in self._arrows_to_follow():
+            rel = self._follow_arrow(color, a, opened)
+            if rel is not None:
                 return rel
-            return None
-        if 0 not in opened:
-            rel = {0: 0, 1: 1, 2: 2, 3: -1}[(a[1] - self.heading) % 4]
-            self.react_arrows.pop(color, None)
-            if rel in opened or rel == 2 or self._side_maybe_open(rel):
-                self.detail = f'flecha {color}'
-                return rel
-            self.get_logger().warn(f'la flecha {color} apunta a una pared: la ignoro')
         return None
 
     def _side_maybe_open(self, rel):
@@ -2360,13 +2640,22 @@ class NavigationNode(Node):
             rel = {0: 0, 1: 1, 2: 2, 3: -1}[(d - self.heading) % 4]
             a = self.react_arrows.get(color)
             if a is not None:   # al doblar hacia ese pasillo, la flecha queda adelante
-                self.react_arrows[color] = (a[0], a[1], 0.0, (self.heading + rel) % 4)
+                self.react_arrows[color] = ((a[0], a[1], 0.0, (self.heading + rel) % 4)
+                                            + tuple(a[4:6]))
             self._look_after_turn = True    # no borrar la flecha al girar
             self.detail = f'flecha {color} en el pasillo de la {REL_NAME[rel]}'
             return rel
         rel = self._vision_seen(opened)
         if rel is not None:
             self._look = None
+            return rel
+
+        if not self.look_sides:
+            # sin flechas: regla de la mano (derecha, recto, izquierda, media vuelta)
+            self._look = None
+            rel = self._hand_choice(opened)
+            if rel in (1, -1) or (rel == 0 and len(opened) > 1):
+                self.detail = f'sin flechas: {self.detail}'
             return rel
 
         if lk is None:
@@ -2472,7 +2761,8 @@ class NavigationNode(Node):
             k = (self.cell_xy, (self.heading + rel) % 4)
             self.taken[k] = self.taken.get(k, 0) + 1
         if rel == 0:
-            self.offset = 0.0
+            if not self._enc_ok():
+                self.offset = 0.0           # con encoders el avance medido sigue valiendo
             self._front_prev = None
             self._side_prev = [None, None]
             self._start(Phase.MOVE)
