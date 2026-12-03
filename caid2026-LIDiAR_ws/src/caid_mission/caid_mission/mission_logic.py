@@ -88,6 +88,10 @@ class Effect:
 class MissionParams:
     order: List[str] = field(default_factory=lambda: ['red', 'green', 'blue'])
     strategy: str = 'first_arrow'      # 'first_arrow' | 'fixed' (ver docstring)
+    # colores para el final (separados por coma, p. ej. 'blue'): no se fijan por
+    # flecha, no se agarran en el camino y la navegación no sigue sus flechas mientras
+    # quede pendiente otro color. Con los otros ya recorridos el mapa está más completo.
+    last: str = ''
     opportunistic: bool = True         # agarrar cubos de otro color que aparezcan en el camino
     opp_max_range: float = 0.8         # m: solo cubos cercanos y con posición
     opp_window: float = 0.5            # s: ventana de confirmación...
@@ -197,7 +201,7 @@ class Mission:
         hits = [h for h in self.cube_hits.get(color, []) if t - h <= self.p.opp_window] + [t]
         self.cube_hits[color] = hits
         # también uno salteado (no se encontró a tiempo): justamente es el que falta
-        pending = color in self.remaining or color in self.skipped
+        pending = self.eligible(color)
         if (self.state != EXPLORE or color == self.color or not pending
                 or len(hits) < self.p.opp_min_hits):
             return []
@@ -225,14 +229,16 @@ class Mission:
         if t - self.arrow_last.get(color, -1e9) > self.p.arrow_gap:
             self.arrow_counts[color] = self.arrow_counts.get(color, 0) + 1
         self.arrow_last[color] = t
-        if self.state == EXPLORE and not self.color and color in self.remaining:
+        if (self.state == EXPLORE and not self.color and color in self.remaining
+                and self.eligible(color)):
             self.color = color
             self._set(EXPLORE, t, f'sigo las flechas {color} (primera vista)')
             return [self._nav(NAV_EXPLORE, t, color)]
         n_new = self.arrow_counts.get(color, 0)
         n_cur = self.arrow_counts.get(self.color, 0)
         if (self.state == EXPLORE and self.color and color != self.color
-                and color in self.remaining and not self.carrying and self.resume is None
+                and color in self.remaining and self.eligible(color)
+                and not self.carrying and self.resume is None
                 and self.p.switch_margin > 0 and n_new >= n_cur + self.p.switch_margin):
             self._note(t, f'vi {n_new} flechas {color} contra {n_cur} {self.color}: '
                           f'cambio a {color}')
@@ -294,6 +300,21 @@ class Mission:
                 self._set(ERROR, t, 'navegación no conoce un camino al inicio')
                 return [Effect('nav', NAV_HOLD)]
         return []
+
+    def _last_colors(self):
+        return {c.strip().lower() for c in self.p.last.split(',') if c.strip()}
+
+    def eligible(self, color: str) -> bool:
+        """Pendiente y no reservado para el final (o ya no queda otro)."""
+        if color not in self.remaining and color not in self.skipped:
+            return False
+        last = self._last_colors()
+        return color not in last or all(c in last for c in self.remaining)
+
+    def pending_colors(self) -> List[str]:
+        """Colores que se pueden buscar ahora (lo que sigue la navegación)."""
+        out = self.remaining + [c for c in self.skipped if c not in self.remaining]
+        return [c for c in out if self.eligible(c)]
 
     @property
     def manual(self) -> bool:
@@ -421,10 +442,11 @@ class Mission:
             target = self.resume                      # el color que había fijado antes
         elif (self.p.strategy == 'fixed' or len(self.remaining) == 1
               or self.retried_skipped):
-            target = self.remaining[0]
+            target = next((c for c in self.remaining if self.eligible(c)), self.remaining[0])
         else:
             # el primer color pendiente cuya flecha ya se vio; si ninguno, sin fijar
-            target = next((c for c in self.arrows_seen if c in self.remaining), '')
+            target = next((c for c in self.arrows_seen
+                           if c in self.remaining and self.eligible(c)), '')
         self.resume = None
         self.color = target
         self.explore_attempts = 1
@@ -469,7 +491,7 @@ class Mission:
         old = self.color
         # otro color pendiente con una flecha vista después de la última del fijado
         others = [(self.arrow_last[c], c) for c in self.remaining
-                  if c != old and self.arrow_last.get(c, -1e9) > last]
+                  if c != old and self.eligible(c) and self.arrow_last.get(c, -1e9) > last]
         if others:
             self.color = max(others)[1]
             self._note(t, f'sin flechas {old} hace {t - last:.0f} s: sigo las flechas '

@@ -39,8 +39,35 @@ def test_return_does_not_cross_walls_seen(node):
     node.cell_xy, node.goal = (1, 2), START
     assert node._bfs((1, 2), lambda c: c == START, node._hopeful_neighbors) is None
     node.mode = msgs.NavCommand.RETURN
+    node.return_wall_follow = False             # sin el respaldo: no hay camino
     assert node._decide_goto() is None
     assert node.status == NavStatus.NO_ROUTE
+
+
+def test_lost_return_follows_the_wall_until_outside(node):
+    # sin camino en el mapa: en vez de NO_ROUTE sigue la pared derecha
+    node.visited = {START, (0, 1), (0, 2), (1, 2)}
+    node.edges = {edge(START, FIRST_CELL), edge((0, 1), (0, 2))}
+    node.walls = {edge((0, 2), (1, 2))}
+    node.cell_xy, node.goal, node.heading = (1, 2), START, 0
+    node.mode = msgs.NavCommand.RETURN
+    node._last_opened = [0, 1, -1]              # cruce: derecha abierta
+    assert node._decide_goto() == 1             # mano derecha
+    assert node._lost_return and node.status == NavStatus.RETURNING
+    node.cell_xy = (2, 2)
+    node._last_opened = [-1]                    # solo la izquierda
+    assert node._decide_goto() == -1
+    node.cell_xy = (2, 3)
+    node._last_opened = []                      # callejón
+    assert node._decide_goto() == 2
+    # sale del laberinto: los dos laterales abiertos -> zona de inicio
+    node.front, node._us_t = 2.0, node._now()
+    for _ in range(5):
+        node._us_hist.append((2.0, 2.0, 2.0))
+    assert node._looks_outside()
+    node._decide()
+    assert node.status == NavStatus.AT_START and node.cell_xy == START
+    assert not node._lost_return
 
 
 def test_dead_encoders_are_ignored(node):
@@ -84,3 +111,43 @@ def test_vision_looks_at_side_corridors_then_follows_arrow(node):
     node.react_arrows['red'] = (node._now(), 1, 0.0)
     assert node._decide_vision() == 0
     assert 'flecha red' in node.detail
+
+
+def test_trail_prunes_dead_ends_and_loops(node):
+    node._reset_map()
+    for c in [(0, 1), (0, 2), (1, 2), (0, 2), (0, 3), (1, 3), (1, 4), (0, 4), (0, 3), (0, 4)]:
+        node.cell_xy = c
+    # el callejón (1,2) y la vuelta (1,3)-(1,4)-(0,4) quedan afuera
+    assert node._trail == [START, (0, 1), (0, 2), (0, 3), (0, 4)]
+    node.cell_xy = (5, 5)                       # salto (re-anclaje): empieza de nuevo
+    assert node._trail == [(5, 5)]
+
+
+def _walk(node, cells):
+    node._reset_map()
+    for c in cells:
+        node.edges.add(edge(node.cell_xy, c))
+        node.cell_xy = c
+
+
+def test_return_retraces_the_trail_before_the_map(node):
+    _walk(node, [(0, 1), (1, 1), (2, 1), (2, 2), (1, 2)])
+    # una lectura falsa abrió un atajo (1,2)-(0,2)-(0,1): el BFS lo tomaría
+    node.edges |= {edge((1, 2), (0, 2)), edge((0, 2), (0, 1))}
+    assert node._bfs((1, 2), lambda c: c == START)[1] == (0, 2)
+    node.mode, node.goal, node.heading = msgs.NavCommand.RETURN, START, 3   # llegó hacia el oeste
+    assert node._decide_goto() == 2             # media vuelta: hacia (2,2), por donde vino
+    assert 'por donde vine' in node.detail
+    node.heading, node.cell_xy = 1, (2, 2)
+    assert node._trail[-1] == (2, 2)
+    assert node._decide_goto() == 1             # rumbo este, (2,1) al sur: derecha
+
+
+def test_trail_with_a_wall_falls_back_to_the_map(node):
+    _walk(node, [(0, 1), (1, 1), (2, 1), (2, 2), (1, 2)])
+    node.edges |= {edge((1, 2), (0, 2)), edge((0, 2), (0, 1))}
+    node.edges.discard(edge((2, 2), (1, 2)))
+    node.walls.add(edge((2, 2), (1, 2)))        # al volver había pared
+    node.mode, node.goal, node.heading = msgs.NavCommand.RETURN, START, 3
+    assert node._decide_goto() == 0             # rumbo oeste: (0,2) adelante, por el mapa
+    assert 'por donde vine' not in node.detail

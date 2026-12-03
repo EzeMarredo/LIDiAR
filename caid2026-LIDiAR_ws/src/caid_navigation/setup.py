@@ -32,6 +32,7 @@ setup(
             'fake_maze = caid_navigation.fake_maze:main',
             'maze_audit = caid_navigation.maze_world:main',
             'sim_robot = caid_navigation.sim_robot:main',
+            'medir_encoders = caid_navigation.medir_encoders:main',
         ],
     },
 )

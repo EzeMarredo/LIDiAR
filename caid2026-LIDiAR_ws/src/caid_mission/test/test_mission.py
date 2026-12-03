@@ -539,3 +539,23 @@ def test_grasp_without_camera_detection_when_not_needed():
     w = FakeWorld(cube_visible=False)            # de cerca la cámara no ve el cubo
     m, _ = run(w, fixed(grasp_need_cube=False))
     assert m.state == DONE and m.delivered == ['red', 'green', 'blue']
+
+
+def test_last_color_is_left_for_the_end():
+    m = Mission(MissionParams(last='blue'))
+    m.on_start(0.0)
+    assert m.pending_colors() == ['red', 'green']        # la navegación no sigue azules
+    m.on_arrow('blue', 1.0)
+    assert m.color == ''                                 # una flecha azul no fija el color
+    assert m.on_cube('blue', 1.1, 0.5) == [] and m.on_cube('blue', 1.2, 0.5) == []
+    m.on_arrow('green', 2.0)
+    assert m.color == 'green'
+    m.remaining = ['blue']                               # rojo y verde entregados
+    assert m.eligible('blue') and m.pending_colors() == ['blue']
+
+
+def test_last_color_empty_keeps_old_behaviour():
+    m = Mission(MissionParams())
+    m.on_start(0.0)
+    m.on_arrow('blue', 1.0)
+    assert m.color == 'blue'

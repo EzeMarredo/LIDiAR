@@ -40,16 +40,16 @@ except ImportError:          # sudo apt install python3-pil python3-pil.imagetk
     HAVE_PIL = False
 
 # ---------------------------------------------------------------- configuración
-CAM_HOST = 'lidiar-cam.local'               # nombre de la ESP32-CAM (o su IP, del monitor)
+CAM_HOST = '192.168.1.60'                   # IP fija en la red LIDIAR (otra red: lidiar-cam.local)
 
 # (nombre, mínimo, máximo, home) — mismos límites que arm.c del firmware.
-# Base: 0 = derecha; entre 65 y 120 tapa la ESP32-CAM y el firmware lo lleva al borde
-# (solo 90 vale). Hombro 70 arriba, codo 30 arriba, pinza 85 cerrada / 150 abierta.
+# Base 0 = derecha (sin zona prohibida). Hombro 70 arriba, codo 30 arriba,
+# pinza 0..180 (85 cerrada / 150 abierta con el horn actual).
 ARM_JOINTS = [
     ('BASE', 0, 170, 90),
     ('HOMBRO', 70, 160, 70),
     ('CODO', 30, 70, 70),
-    ('PINZA', 85, 150, 150),
+    ('PINZA', 0, 180, 150),
 ]
 GRIPPER_OPEN, GRIPPER_CLOSED = 150, 85
 CAM_CENTER = 140                            # servo de la cámara mirando al frente (medido)
@@ -267,6 +267,13 @@ class TeleopNode(Node):
         self.cmd_pub = self.create_publisher(Twist, '/cmd_vel', 10)
         self.arm_pub = self.create_publisher(Float32MultiArray, '/arm/command', 10)
         self.arm_en_pub = self.create_publisher(Bool, '/arm/enable', 10)
+        # Otro panel (nav_monitor, la ventana del operador) también mueve el brazo: si
+        # este reenviara su postura cada 0.5 s le pisaría los comandos (p. ej. CERRAR
+        # la pinza y a los 0.5 s se volvía a abrir). Se escucha /arm/command y, si el
+        # comando no es uno propio, los controles de acá pasan a esa postura.
+        self._my_arm = deque(maxlen=8)
+        self.ext_arm = None
+        self.create_subscription(Float32MultiArray, '/arm/command', self._on_arm_cmd, 10)
 
         # La ESP32 publica en best effort: un suscriptor reliable no recibiría nada
         qos = qos_profile_sensor_data
@@ -355,7 +362,24 @@ class TeleopNode(Node):
         self.cmd_pub.publish(Twist())
 
     def send_arm(self, angles):
-        self.arm_pub.publish(Float32MultiArray(data=[float(a) for a in angles]))
+        data = [float(a) for a in angles]
+        with self.lock:
+            self._my_arm.append(data)
+        self.arm_pub.publish(Float32MultiArray(data=data))
+
+    def _on_arm_cmd(self, msg):
+        vals = [float(a) for a in msg.data[:4]]
+        if len(vals) < 4:
+            return
+        with self.lock:
+            mine = any(all(abs(a - b) < 0.5 for a, b in zip(vals, m)) for m in self._my_arm)
+            if not mine:
+                self.ext_arm = vals
+
+    def pop_ext_arm(self):
+        with self.lock:
+            ext, self.ext_arm = self.ext_arm, None
+            return ext
 
     def arm_enable(self, enable):
         self.arm_en_pub.publish(Bool(data=bool(enable)))
@@ -1308,6 +1332,18 @@ class App:
             if not self._arm_synced:         # al arrancar, los controles toman la posición real
                 self.sync_from_state()
                 self._arm_synced = True
+
+        ext = self.node.pop_ext_arm()
+        if ext is not None:
+            # lo movió otro panel: tomar esa postura (y reenviar esa, no la vieja)
+            for c, a in zip(self.joints, ext):
+                c.set(int(clamp(round(a), c.lo, c.hi)))
+            if self._arm_send_pending:
+                self.root.after_cancel(self._arm_send_pending)
+                self._arm_send_pending = None
+            self._last_arm_resend = now
+            self.node._my_arm.append([float(c.get()) for c in self.joints])
+            self.log('Brazo movido desde otro panel: ' + ' / '.join(f'{a:.0f}' for a in ext))
 
         # reenvío periódico del brazo: con best effort, si se pierde un comando lo corrige el siguiente
         if (self.arm_toggle.on and not self._arm_send_pending

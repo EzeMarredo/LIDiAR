@@ -9,6 +9,7 @@
 //   [1] modo
 //     0 STOP
 //     1 VEL     [2] v m/s  [3] w rad/s            lazo abierto (como /cmd_vel)
+//               [4] < 0: sin freno frontal (manejo libre del operador)
 //     2 FWD     [2] v m/s  [3] rumbo rad (marco de /imu, +-pi)
 //               [4] front_stop m (<= 0: no frena con la pared de adelante)
 //               [5] flags: 1 = centrarse con las paredes, 2 = corregir la deriva del

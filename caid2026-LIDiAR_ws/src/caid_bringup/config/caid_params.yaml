@@ -15,8 +15,8 @@ manipulation_node:
       base:     {offset_deg: 90.0, sign: 1.0,  min_deg: 0.0,  max_deg: 170.0}
       shoulder: {offset_deg: 0.0,  sign: 1.0,  min_deg: 70.0, max_deg: 160.0}
       elbow:    {offset_deg: 0.0,  sign: -1.0, min_deg: 30.0, max_deg: 70.0}
-    base: {keepout: [65.0, 120.0], allowed: [90.0]}
-    gripper: {open_deg: 150.0, closed_deg: 85.0, time: 0.6}
+    base: {keepout: [0.0, 0.0], allowed: [90.0]}   # sin zona prohibida (antes 65-120 por la cámara)
+    gripper: {open_deg: 150.0, closed_deg: 85.0, time: 1.6}   # la pinza va a 45°/s (rampa en arm.c)
     # Agarre de FRENTE con postura fija: la navegación deja el cubo a 8 cm del
     # ultrasónico frontal (approach.us_*). Secuencia: pinza abierta (si estaba cerrada, la abre) -> base -> hombro -> codo de
     # a uno (motion.order) -> cierra la pinza (85) -> poses.carry subiendo primero
@@ -122,8 +122,8 @@ nav_decision_node:
 camera_node:
   ros__parameters:
     # Con el firmware nuevo el stream va en el puerto 81 y el control en el 80.
-    url: http://lidiar-cam.local:81/stream
-    control_url: http://lidiar-cam.local
+    url: http://192.168.1.60:81/stream
+    control_url: http://192.168.1.60
     frame_id: camera_optical_frame     # tiene que existir en el URDF
     # Calibración: reemplazar por la propia (calibrate_camera). Ruta absoluta.
     # Mientras tanto se puede usar la aproximada que trae el paquete:
@@ -162,11 +162,15 @@ mission_node:
     # first_arrow: explora y fija el color de la primera flecha vista (y lo
     # mantiene hasta entregarlo). fixed: orden fijo de 'order'.
     strategy: first_arrow
+    # azul al final: hasta entregar rojo y verde no fija el azul por flecha, no agarra un
+    # cubo azul en el camino y la navegación no sigue flechas azules (ahí se perdía; con
+    # los otros dos recorridos el mapa está más completo). '' = sin reservar.
+    last: blue
     # brazo: auto = agarra y suelta solo (manipulation_node); manual = todo lo demás
     # autónomo, pero frente al cubo (y en el inicio con el cubo) el robot se queda quieto
     # hasta que el operador mueve el brazo desde nav_monitor (panel BRAZO) y aprieta
-    # LISTO o NO PUDE. Se elige también al lanzar: caid.launch.xml arm_mode:=manual
-    arm_mode: auto
+    # LISTO o NO PUDE. Se elige también al lanzar: caid.launch.xml arm_mode:=auto
+    arm_mode: manual
     manual_timeout: 0.0              # s esperando al operador (0 = sin límite)
     # brazo durante el recorrido (explorar, acercarse, volver): posición inicial; llevando
     # el cubo, carry con la pinza cerrada. De a un servo: base, hombro, codo, pinza.
@@ -266,9 +270,26 @@ navigation_node:
       # del piso) frenaba "por pared", bloqueaba el paso y el robot daba media vuelta.
       front_jump: 0.10
       front_confirm: 2
+      # frontal "pegado" (3/12: leía 0.33 fijo avanzando hacia un cubo a 1 m, creyó
+      # callejón y pegó la vuelta): si las ruedas miden front_stuck_dist de avance y una
+      # lectura a menos de front_stuck_max no bajó ni front_stuck_tol, se ignora (sin
+      # eco) hasta que cambie o el robot gire. 0 = desactivado.
+      front_stuck_dist: 0.15
+      front_stuck_tol: 0.05
+      front_stuck_max: 1.0
       # los dos laterales más lejos que esto (m) = afuera del laberinto: vuelve.
       # Debe ser más que el pasillo lateral más largo que se vea desde un cruce.
       outside_dist: 1.6
+    return:
+      # volver al inicio sin camino en el mapa (se perdió): seguir la pared (mano derecha,
+      # cambia de mano si da vueltas a una isla) hasta salir del laberinto. Al salir
+      # (los dos laterales a más de maze.outside_dist) llegó a la zona de inicio.
+      # false = como antes: NO_ROUTE y la misión queda en ERROR.
+      wall_follow: true
+      # Volver por donde vino: recorre al revés las celdas por las que pasó
+      # (sin callejones ni vueltas de más). Si ese paso resulta cerrado, usa el mapa
+      # (BFS) y, si tampoco hay camino, sigue la pared.
+      trail: true
     odom:
       front_max: 1.30                # pasillo de 60 cm: el cono toca las paredes laterales recién a ~2 m
       us_latency: 0.10               # retardo de los ultrasónicos (mediana de 3 + WiFi)
@@ -427,10 +448,19 @@ navigation_node:
       blind_x: 0.45
       blind_time: 3.0
       keep_going: 1.5                # s que sigue hacia el cubo sin una detección nueva
+      # Brazo MANUAL: frena antes del cubo y te pasa el control (no choca el soporte).
+      # stop_early: el mínimo de las últimas 5 lecturas del frontal (m); un eco perdido
+      # lee "lejos" y no engaña. stop_cam_x: x del cubo según la cámara (desde el centro
+      # del robot) menos lo que avanzó desde que lo vio. Con brazo automático: 0.0
+      # (vuelve al ajuste fino hasta us_target).
+      stop_early: 0.18
+      stop_cam_x: 0.30
       grasp_distance: 0.15           # x del cubo en base_link para que el brazo llegue (use_front false)
       tolerance: 0.03                # 1 cm era imposible con >= 60 % de potencia mínima
       overshoot_max: 0.05            # pasarse hasta 5 cm también vale (el brazo llega): no retrocede
-      target_max_x: 0.9              # 'veo el cubo' solo si está adelante, a menos de esto...
+      # 1.3: el 3/12 vio el cubo a 1.05 m al fondo del pasillo, el frontal leía 0.33
+      # (falso: no bajaba al avanzar), creyó callejón y pegó la vuelta
+      target_max_x: 1.3              # 'veo el cubo' solo si está adelante, a menos de esto...
       target_max_y: 0.30             # ...y en el mismo pasillo (si no, sigue explorando hacia su celda)
       kp: 1.0
       max_speed: 0.10                # a 0.06 con el PWM a 10 kHz el robot no se movía (2/12)

@@ -44,6 +44,9 @@
 //     #define WIFI_SSID     "MiRed"
 //     #define WIFI_PASSWORD "MiClave"
 //     #define CAM_HOSTNAME  "lidiar-cam"   // opcional: nombre mDNS (<nombre>.local)
+//     #define CAM_STATIC_IP "192.168.1.60" // opcional: IP fija ("" = DHCP)
+//     #define CAM_GATEWAY   "192.168.1.1"
+//     #define CAM_NETMASK   "255.255.255.0"
 #if __has_include("wifi_secrets.h")
 #include "wifi_secrets.h"
 #else
@@ -54,6 +57,17 @@
 // sin importar que IP le de el DHCP del router (casa, Fundacion, competencia).
 #ifndef CAM_HOSTNAME
 #define CAM_HOSTNAME "lidiar-cam"
+#endif
+
+// IP fija (opcional, en wifi_secrets.h). "" = DHCP.
+#ifndef CAM_STATIC_IP
+#define CAM_STATIC_IP ""
+#endif
+#ifndef CAM_GATEWAY
+#define CAM_GATEWAY "192.168.1.1"
+#endif
+#ifndef CAM_NETMASK
+#define CAM_NETMASK "255.255.255.0"
 #endif
 
 // Orientacion de la imagen segun como quedo montada la camara.
@@ -111,7 +125,11 @@ static void wifi_event_handler(void *arg, esp_event_base_t base, int32_t id, voi
     }
     else if (base == WIFI_EVENT && id == WIFI_EVENT_STA_DISCONNECTED)
     {
-        ESP_LOGW(TAG, "WiFi desconectado, reintentando...");
+        // reason 15 (4WAY_HANDSHAKE_TIMEOUT) o 204 (HANDSHAKE_TIMEOUT) suele ser clave
+        // distinta a la del router; 200/201 (beacon / AP no encontrado), senal o alimentacion
+        wifi_event_sta_disconnected_t *d = (wifi_event_sta_disconnected_t *)data;
+        ESP_LOGW(TAG, "WiFi desconectado (reason %d, rssi %d), reintentando...",
+                 d->reason, d->rssi);
         esp_wifi_connect(); // reintenta siempre
     }
     else if (base == IP_EVENT && id == IP_EVENT_STA_GOT_IP)
@@ -151,7 +169,20 @@ static void wifi_connect(void)
 
     ESP_ERROR_CHECK(esp_netif_init());
     ESP_ERROR_CHECK(esp_event_loop_create_default());
-    esp_netif_create_default_wifi_sta();
+    esp_netif_t *sta = esp_netif_create_default_wifi_sta();
+    // IP fija si wifi_secrets.h define CAM_STATIC_IP (red LIDIAR: 192.168.1.60, fuera
+    // del rango DHCP 100-199): la PC la encuentra siempre en la misma IP aunque mDNS no
+    // resuelva. Con CAM_STATIC_IP "" o sin definir, el router le da una por DHCP.
+    if (strlen(CAM_STATIC_IP) > 0)
+    {
+        esp_netif_ip_info_t ip = {0};
+        ip.ip.addr      = esp_ip4addr_aton(CAM_STATIC_IP);
+        ip.gw.addr      = esp_ip4addr_aton(CAM_GATEWAY);
+        ip.netmask.addr = esp_ip4addr_aton(CAM_NETMASK);
+        esp_netif_dhcpc_stop(sta);
+        ESP_ERROR_CHECK(esp_netif_set_ip_info(sta, &ip));
+        ESP_LOGI(TAG, "IP fija %s (gateway %s)", CAM_STATIC_IP, CAM_GATEWAY);
+    }
     start_mdns();   // antes de conectar: se activa solo cuando la interfaz obtiene IP
 
     wifi_init_config_t cfg = WIFI_INIT_CONFIG_DEFAULT();
@@ -175,6 +206,9 @@ static void wifi_connect(void)
     ESP_ERROR_CHECK(esp_wifi_set_config(WIFI_IF_STA, &wifi_config));
     ESP_ERROR_CHECK(esp_wifi_start());
     esp_wifi_set_ps(WIFI_PS_NONE); // sin power save -> menor latencia
+    // 11 dBm (unidades de 0.25 dBm), igual que la ESP principal: a potencia maxima
+    // el pico de corriente de la ESP32-CAM hacia fallar el handshake WPA2 (reason 15)
+    esp_wifi_set_max_tx_power(44);
 
     ESP_LOGI(TAG, "Conectando a '%s'...", WIFI_SSID);
     xEventGroupWaitBits(s_wifi_events, GOT_IP_BIT, pdFALSE, pdFALSE, portMAX_DELAY);

@@ -36,7 +36,7 @@
 // por otros equipos) y el motor recibe una corriente mas pareja. OJO: MOTOR_MIN_DUTY,
 // MOTOR_MIN_DUTY_TURN y MAX_WHEEL_SPEED_MS se midieron a 500 Hz: volver a medirlos
 // (ver README.md, "Cambio de frecuencia del PWM").
-#define MOTOR_PWM_FREQ_HZ   10000
+#define MOTOR_PWM_FREQ_HZ   1000
 
 #define WHEEL_BASE_M        0.15f   // distancia entre ruedas izq-der (medir)
 #define MAX_WHEEL_SPEED_MS  0.29f   // velocidad real al 100 % (medida con el encoder FR)

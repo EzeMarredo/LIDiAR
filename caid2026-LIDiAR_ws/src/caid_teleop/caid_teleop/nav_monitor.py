@@ -80,9 +80,11 @@ MIS_COLORS = {0: MUTED, 1: CYAN, 2: YELLOW, 3: ORANGE, 4: CYAN, 5: ORANGE, 6: CY
 CUBE_COLORS = {'red': '#ff3b3b', 'green': '#2ee86b', 'blue': '#3b8bff', '': MUTED}
 # brazo: [base, hombro, codo, pinza] en grados de servo. Límites = los del firmware
 # (arm.c); posturas = poses.home y gripper.* de manipulation_node en caid_params.yaml
-# Base: 0 = derecha; entre 65 y 120 tapa la ESP32-CAM: el firmware lo lleva al borde
-# (solo 90 vale). Hombro 70 arriba / 160 abajo, codo 30 arriba / 70 abajo.
-ARM_JOINTS = (('BASE', 0, 170), ('HOMBRO', 70, 160), ('CODO', 30, 70), ('PINZA', 85, 150))
+# Base: 0 = derecha (entre 65 y 120 puede tapar la ESP32-CAM: ya no se bloquea).
+# Hombro 70 arriba / 160 abajo, codo 30 arriba / 70 abajo. Pinza libre 0-180.
+ARM_JOINTS = (('BASE', 0, 170), ('HOMBRO', 70, 160), ('CODO', 30, 70), ('PINZA', 0, 180))
+# manejo del operador frente al cubo (ventana OPERADOR): m/s y rad/s
+OP_V, OP_W = 0.15, 1.5
 ARM_HOME = [90.0, 70.0, 70.0, 150.0]
 GRIPPER_OPEN, GRIPPER_CLOSED = 150.0, 85.0
 HEADING_NAMES = ['adentro (N)', 'derecha (E)', 'afuera (S)', 'izquierda (O)']
@@ -138,6 +140,8 @@ class MonitorNode(Node):
         self.pub_arm = self.create_publisher(Float32MultiArray, '/arm/command', 10)
         self.pub_arm_en = self.create_publisher(Bool, '/arm/enable', 10)
         self.pub_manual = self.create_publisher(Bool, '/mission/manual_done', 10)
+        # manejo del operador (navigation_node lo reenvía a la ESP sin freno frontal)
+        self.pub_op = self.create_publisher(Twist, '/operator/cmd_vel', 10)
         # parámetros en vivo de otros nodos
         self.params = {'nav': AsyncParameterClient(self, 'navigation_node'),
                        'mis': AsyncParameterClient(self, 'mission_node'),
@@ -355,6 +359,11 @@ class MonitorNode(Node):
 
     def manual_done(self, ok):
         self.pub_manual.publish(Bool(data=bool(ok)))
+
+    def operator_drive(self, v, w):
+        tw = Twist()
+        tw.linear.x, tw.angular.z = float(v), float(w)
+        self.pub_op.publish(tw)
 
 
 def image_to_pil(msg):
@@ -784,7 +793,7 @@ class App:
                              insertbackground=FG, buttonbackground=PANEL2, relief='flat')
             box.grid(row=i, column=1, padx=4, pady=1)
             box.bind('<Return>', lambda _e: self._arm_move())
-            hint = f'{lo}-{hi}°' + ('  (65-120 solo 90)' if name == 'BASE' else '')
+            hint = f'{lo}-{hi}°'
             tk.Label(grid, text=hint, anchor='w', bg=PANEL, fg=MUTED,
                      font=(MONO, 8)).grid(row=i, column=2, sticky='w')
             self.arm_vars.append(v)
@@ -888,8 +897,6 @@ class App:
                 why = f'"{v.get()}" no es un número'
             elif not lo <= deg <= hi:
                 why = f'{deg:.0f}° fuera de {lo}-{hi}'
-            elif i == 0 and 65.0 < deg < 120.0 and abs(deg - 90.0) > 0.5:
-                why = f'{deg:.0f}° tapa la cámara (entre 65 y 120 solo 90)'
             box.config(bg='#5a1a1a' if why else PANEL2)
             if why:
                 bad.append(f'{name.lower()}: {why}')
@@ -934,6 +941,97 @@ class App:
     def _manual(self, ok):
         self.node.manual_done(ok)
         self.log(f'→ misión: operador {"LISTO" if ok else "NO PUDE"}', 'ok' if ok else 'warn')
+        self._close_popup()
+
+    # Ventana que salta (con pitido) cuando la misión queda esperando al operador:
+    # GRASP = el robot está frente al cubo (ultrasónico frontal en approach.us_target),
+    # DEPOSIT = volvió al inicio con el cubo. Se cierra sola al seguir la misión.
+    def _operator_popup(self, detail, state):
+        if detail is None:
+            self._close_popup()
+            return
+        if getattr(self, '_popup', None) is not None:
+            return
+        grasp = state == 3
+        self.root.bell()
+        w = tk.Toplevel(self.root, bg=BG, padx=24, pady=18)
+        w.title('OPERADOR')
+        w.attributes('-topmost', True)
+        w.protocol('WM_DELETE_WINDOW', lambda: None)   # se cierra con LISTO / NO PUDE
+        tk.Label(w, text='AGARRÁ EL CUBO' if grasp else 'DEJÁ EL CUBO EN EL CANASTO',
+                 bg=BG, fg=YELLOW, font=(SANS, 22, 'bold')).pack(pady=(0, 8))
+        tk.Label(w, text=detail, bg=BG, fg=FG, font=(SANS, 12), wraplength=520,
+                 justify='center').pack(pady=(0, 6))
+        tk.Label(w, text=('Brazo: BRAZO Y CÁMARA del panel (ABRIR / CERRAR / MOVER BRAZO).\n'
+                          'LISTO = cubo agarrado: vuelve al inicio, a los canastos.'
+                          if grasp else
+                          'Movelo con BRAZO Y CÁMARA del panel.\n'
+                          'LISTO = cubo dejado: sigue con el próximo color.'),
+                 bg=BG, fg=MUTED, font=(SANS, 11), justify='center').pack(pady=(0, 14))
+        self._drive_pad(w)
+        row = tk.Frame(w, bg=BG)
+        row.pack(fill='x')
+        flat_button(row, '✓  LISTO', lambda: self._manual(True), color=GREEN, fg=BG).pack(
+            side='left', fill='x', expand=True, padx=(0, 6), ipady=8)
+        if grasp:
+            flat_button(row, '✗  NO PUDE', lambda: self._manual(False), color=RED,
+                        fg=FG).pack(side='left', fill='x', expand=True, ipady=8)
+        self._popup = w
+        self.log(('▶ OPERADOR: agarrá el cubo y apretá LISTO' if grasp else
+                  '▶ OPERADOR: dejá el cubo en el canasto y apretá LISTO'), 'warn')
+
+    # Manejo libre (sin freno frontal) mientras la misión espera: mantener apretado un
+    # botón o una flecha del teclado. Se manda cada 100 ms; al soltar, frena.
+    def _drive_pad(self, w):
+        self._op_vw = (0.0, 0.0)
+        tk.Label(w, text='MANEJAR (mantener apretado, o flechas / WASD del teclado)',
+                 bg=BG, fg=CYAN, font=(SANS, 10, 'bold')).pack(pady=(0, 4))
+        pad = tk.Frame(w, bg=BG)
+        pad.pack(pady=(0, 14))
+        moves = {'up': (OP_V, 0.0), 'down': (-OP_V, 0.0),
+                 'left': (0.0, OP_W), 'right': (0.0, -OP_W)}
+        for key, text, r, c in (('up', '▲', 0, 1), ('left', '◀', 1, 0),
+                                ('down', '▼', 1, 1), ('right', '▶', 1, 2)):
+            b = flat_button(pad, text, color=PANEL2, width=4)
+            b.config(font=(SANS, 16, 'bold'))
+            b.grid(row=r, column=c, padx=3, pady=3, ipady=4)
+            b.bind('<ButtonPress-1>', lambda e, vw=moves[key]: self._op_set(vw))
+            b.bind('<ButtonRelease-1>', lambda e: self._op_set((0.0, 0.0)))
+        keys = {'Up': 'up', 'w': 'up', 'Down': 'down', 's': 'down',
+                'Left': 'left', 'a': 'left', 'Right': 'right', 'd': 'right'}
+        for k, m in keys.items():
+            w.bind(f'<KeyPress-{k}>', lambda e, vw=moves[m]: self._op_set(vw))
+            w.bind(f'<KeyRelease-{k}>', lambda e: self._op_set((0.0, 0.0)))
+        w.focus_force()
+        self._op_loop()
+
+    def _op_set(self, vw):
+        stop = vw == (0.0, 0.0) and getattr(self, '_op_vw', (0.0, 0.0)) != (0.0, 0.0)
+        self._op_vw = vw
+        if stop:
+            self.node.operator_drive(0.0, 0.0)
+
+    def _op_loop(self):
+        if getattr(self, '_popup', None) is None and getattr(self, '_op_job', None):
+            return
+        vw = getattr(self, '_op_vw', (0.0, 0.0))
+        if vw != (0.0, 0.0):
+            self.node.operator_drive(*vw)
+        self._op_job = self.root.after(100, self._op_loop)
+
+    def _close_popup(self):
+        self._op_vw = (0.0, 0.0)
+        job = getattr(self, '_op_job', None)
+        if job is not None:
+            self.root.after_cancel(job)
+            self._op_job = None
+        w = getattr(self, '_popup', None)
+        self._popup = None
+        if w is not None:
+            try:
+                w.destroy()
+            except tk.TclError:
+                pass
 
     def nav_explore(self):
         color, reset = self.nav_color.get(), self.reset_map.get()
@@ -1036,6 +1134,7 @@ class App:
         waiting = mis is not None and mis.state in (3, 5) and 'MANUAL' in mis.detail
         self.arm_wait.config(text='▶ LA MISIÓN ESPERA AL OPERADOR: mover el brazo y apretar '
                                   'LISTO' if waiting else '')
+        self._operator_popup(mis.detail if waiting else None, mis.state if waiting else None)
 
         v, w = snap['cmd'] if fresh('cmd') else (0.0, 0.0)
         if fresh('motion') and snap['t'].get('motion', 0.0) >= snap['t'].get('cmd', 0.0):

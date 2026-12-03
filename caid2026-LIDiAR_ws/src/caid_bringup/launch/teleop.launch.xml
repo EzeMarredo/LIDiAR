@@ -11,7 +11,7 @@
 
   Video del panel: el servidor de la ESP32-CAM atiende UN cliente a la vez.
     camera:=true  -> camera_node tiene el stream; el panel muestra /camera/image_raw/compressed (cam_view ros)
-    camera:=false -> nadie más lo usa; el panel lee http://lidiar-cam.local:81/stream (cam_view http)
+    camera:=false -> nadie más lo usa; el panel lee http://192.168.1.60:81/stream (cam_view http)
 
   Mismos requisitos que caid.launch.xml (red LIDIAR, las dos ESP32 encendidas,
   ROS_DOMAIN_ID 77 para mirar desde otra terminal).
@@ -22,7 +22,7 @@
   <arg name="agent"        default="true"/>
   <arg name="agent_docker" default="false"/>
   <arg name="domain"       default="$(env ROS_DOMAIN_ID 77)"/>
-  <arg name="cam_host"     default="lidiar-cam.local"/>
+  <arg name="cam_host"     default="192.168.1.60"/>
   <arg name="cam_view"     default="$(eval '&quot;ros&quot; if &quot;$(var camera)&quot; in (&quot;true&quot;, &quot;True&quot;, &quot;1&quot;) else &quot;http&quot;')"/>
 
   <set_env name="ROS_DOMAIN_ID" value="$(var domain)"/>

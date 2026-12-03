@@ -309,7 +309,10 @@ static void motion_task(void *arg)
 
         case MOTION_VEL: {
             float v = c.v;
-            if (v > 0.0f && safety_front_blocked(FRONT_STOP_CM)) v = 0.0f;
+            // [4] < 0 en /motion/cmd VEL = manejo libre del operador (frente al cubo,
+            // el frontal marca menos que FRONT_STOP_CM): sin freno frontal
+            bool free_drive = !c.from_cmd_vel && c.front_stop < 0.0f;
+            if (v > 0.0f && !free_drive && safety_front_blocked(FRONT_STOP_CM)) v = 0.0f;
             motors_set_twist(v, c.w);
             moving = fabsf(v) > 1e-3f || fabsf(c.w) > 1e-3f;
             w_out = c.w;

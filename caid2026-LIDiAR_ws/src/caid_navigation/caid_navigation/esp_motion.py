@@ -262,7 +262,8 @@ class EspMotion:
             self.integ = 0.0
         elif mode == VEL:
             v = c['v']
-            if v > 0.0 and blocked():
+            free_drive = not c.get('from_cmd_vel') and c.get('front_stop', 0.0) < 0.0
+            if v > 0.0 and not free_drive and blocked():   # [4] < 0: operador, sin freno
                 v = 0.0
             out, w_out = (v, c['w']), c['w']
             self.status = ST_RUNNING

@@ -5,7 +5,7 @@ CONFIG_MICRO_ROS_ESP_NETIF_WLAN=y
 # en sdkconfig.defaults.local y en sdkconfig, que están en .gitignore.
 # Otra red (hotspot, casa): ./red/configurar_placas.sh otra
 CONFIG_ESP_WIFI_SSID="LIDIAR"
-CONFIG_ESP_WIFI_PASSWORD=""
+CONFIG_ESP_WIFI_PASSWORD="ROBOTcompe123"
 CONFIG_MICRO_ROS_AGENT_IP="192.168.1.10"
 CONFIG_MICRO_ROS_AGENT_PORT="8888"
 # Flash de 4 MB (ESP32-WROOM-32): sin esto ESP-IDF asume 2 MB

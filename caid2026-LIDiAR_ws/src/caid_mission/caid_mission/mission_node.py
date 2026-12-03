@@ -335,8 +335,9 @@ class MissionNode(Node):
         self.pub_state.publish(s)
         self._last_published = self.m.state
         m = self.m
-        pending = (m.remaining + [c for c in m.skipped if c not in m.remaining]
-                   if m.t_start is not None else list(m.p.order))
+        # sin los colores reservados para el final (last): la navegación no sigue sus
+        # flechas hasta que sean los únicos que faltan
+        pending = m.pending_colors() if m.t_start is not None else list(m.p.order)
         self.pub_pending.publish(String(data=','.join(pending)))
 
     def _flush_log(self):

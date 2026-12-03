@@ -26,6 +26,8 @@ case "$MODO" in
     lidiar)
         SSID="LIDIAR"
         IP_PC="192.168.1.10"          # IP fija de la PC del robot en la red del router
+        CAM_IP="192.168.1.60"         # IP fija de la ESP32-CAM (fuera del DHCP 100-199)
+        CAM_GW="192.168.1.1"
         ;;
     otra)
         read -rp "Nombre de la red (SSID, 2,4 GHz): " SSID
@@ -35,6 +37,8 @@ case "$MODO" in
         [ -n "$SUG" ] || SUG="$(hostname -I 2>/dev/null | awk '{print $1}' || true)"
         read -rp "IP de la PC que va a correr el agente [${SUG:-?}]: " IP_PC
         IP_PC="${IP_PC:-$SUG}"
+        CAM_IP=""                     # otra red: la camara pide IP por DHCP
+        CAM_GW=""
         ;;
     -h|--help|*)
         sed -n '2,12p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
@@ -53,7 +57,7 @@ elif [ "${#CLAVE}" -lt 8 ] || [ "${#CLAVE}" -gt 63 ]; then
 fi
 
 # La clave va por variable de entorno (no como argumento: se vería en 'ps')
-SSID="$SSID" CLAVE="$CLAVE" IP_PC="$IP_PC" ESP="$ESP" python3 - <<'PY'
+SSID="$SSID" CLAVE="$CLAVE" IP_PC="$IP_PC" ESP="$ESP" CAM_IP="$CAM_IP" CAM_GW="$CAM_GW" python3 - <<'PY'
 import os, re
 
 esp, ssid, clave, ip = (os.environ[k] for k in ('ESP', 'SSID', 'CLAVE', 'IP_PC'))
@@ -100,14 +104,17 @@ if os.path.exists(cam):
     host = m.group(0) + '\n' if m else ''
 escribir_privado(cam, '// Generado por red/configurar_placas.sh. En .gitignore: NO subir.\n'
                  f'#define WIFI_SSID     "{esc(ssid)}"\n'
-                 f'#define WIFI_PASSWORD "{esc(clave)}"\n' + host)
+                 f'#define WIFI_PASSWORD "{esc(clave)}"\n' + host +
+                 f'#define CAM_STATIC_IP "{os.environ["CAM_IP"]}"   // "" = DHCP\n'
+                 f'#define CAM_GATEWAY   "{os.environ["CAM_GW"] or "192.168.1.1"}"\n'
+                 '#define CAM_NETMASK   "255.255.255.0"\n')
 PY
 
 cat <<FIN
 
 Listo (la clave no se guardó en ningún archivo de git):
   ESP32 principal: red '$SSID', agente micro-ROS en $IP_PC:8888
-  ESP32-CAM:       red '$SSID', se la encuentra como lidiar-cam.local
+  ESP32-CAM:       red '$SSID', ${CAM_IP:+IP fija $CAM_IP y }lidiar-cam.local
 
 Ahora compilar y flashear LAS DOS placas (una por vez, por USB):
   get_idf

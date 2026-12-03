@@ -19,7 +19,13 @@
 #define ARM_RES_BITS     14
 #define ARM_PERIOD_MS    20
 #ifndef ARM_SPEED_DEG_S
-#define ARM_SPEED_DEG_S  120.0f               // velocidad de la rampa de base/hombro/codo
+// velocidad de la rampa (grados por segundo) de cada servo. Era 120 y la pinza sin
+// rampa: los saltos bruscos le pegaban a los engranajes y el pico de corriente bajaba
+// la tension de los demas servos (la pinza no cerraba con el brazo abajo).
+#define ARM_SPEED_DEG_S  60.0f                // base / hombro / codo
+#endif
+#ifndef ARM_GRIPPER_SPEED_DEG_S
+#define ARM_GRIPPER_SPEED_DEG_S  45.0f        // pinza
 #endif
 
 #define N_SERVOS 4                            // base, hombro, codo, pinza
@@ -30,17 +36,15 @@ static const char *TAG = "arm";
 static const gpio_num_t s_pin[N_SERVOS]  = { ARM_BASE_PIN, ARM_SHOULDER_PIN,
                                              ARM_ELBOW_PIN, ARM_GRIPPER_PIN };
 // Limites medidos en el robot (grados de servo):
-//   base   0 (derecha) .. 170 (izquierda); entre 65 y 120 tapa la ESP32-CAM: solo 90
-//          (al frente, con el brazo arriba pasa por encima de la camara)
+//   base   0 (derecha) .. 170 (izquierda). Entre 65 y 120 el brazo puede tapar la
+//          ESP32-CAM: ya no se bloquea (lo maneja el operador)
 //   hombro 70 (arriba) .. 160 (abajo)    codo 30 (arriba) .. 70 (abajo)
-//   pinza  85 (cerrada) .. 150 (abierta)
-static const float      s_min[N_SERVOS]  = {   0.0f,  70.0f,  30.0f,  85.0f };
-static const float      s_max[N_SERVOS]  = { 170.0f, 160.0f,  70.0f, 150.0f };
+//   pinza  0 .. 180 libre (cerrada ~85, abierta ~150 con el horn actual)
+static const float      s_min[N_SERVOS]  = {   0.0f,  70.0f,  30.0f,   0.0f };
+static const float      s_max[N_SERVOS]  = { 170.0f, 160.0f,  70.0f, 180.0f };
 static const float      s_home[N_SERVOS] = {  90.0f,  70.0f,  70.0f, 150.0f };   // inicial
-#define BASE_KEEPOUT_LO  65.0f
-#define BASE_KEEPOUT_HI  120.0f
-#define BASE_FRONT       90.0f
-static const bool       s_ramp[N_SERVOS] = { true, true, true, false };
+static const float      s_speed[N_SERVOS] = { ARM_SPEED_DEG_S, ARM_SPEED_DEG_S,
+                                              ARM_SPEED_DEG_S, ARM_GRIPPER_SPEED_DEG_S };
 
 static float s_target[N_SERVOS];
 static float s_cur[N_SERVOS];
@@ -67,7 +71,6 @@ static void write_pwm(int i, uint32_t duty)
 
 static void arm_task(void *arg)
 {
-    const float step = ARM_SPEED_DEG_S * ARM_PERIOD_MS / 1000.0f;
     uint32_t last_duty[N_SERVOS] = { UINT32_MAX, UINT32_MAX, UINT32_MAX, UINT32_MAX };
     TickType_t wake = xTaskGetTickCount();
 
@@ -78,13 +81,10 @@ static void arm_task(void *arg)
         portENTER_CRITICAL(&s_mux);
         en = s_enabled;
         for (int i = 0; i < N_SERVOS; i++) {
-            if (!s_ramp[i]) {
-                s_cur[i] = s_target[i];
-            } else {
-                float d = s_target[i] - s_cur[i];
-                if (fabsf(d) <= step) s_cur[i] = s_target[i];
-                else                  s_cur[i] += d > 0 ? step : -step;
-            }
+            const float step = s_speed[i] * ARM_PERIOD_MS / 1000.0f;
+            float d = s_target[i] - s_cur[i];
+            if (fabsf(d) <= step) s_cur[i] = s_target[i];
+            else                  s_cur[i] += d > 0 ? step : -step;
             cur[i] = s_cur[i];
         }
         portEXIT_CRITICAL(&s_mux);
@@ -135,11 +135,6 @@ void arm_set_joint(arm_joint_t j, float deg)
 {
     if (j >= JOINT_COUNT || isnan(deg)) return;
     deg = clampf(deg, s_min[j], s_max[j]);
-    if (j == JOINT_BASE && deg > BASE_KEEPOUT_LO && deg < BASE_KEEPOUT_HI
-            && fabsf(deg - BASE_FRONT) > 1.0f) {
-        // zona que tapa la camara: al borde mas cercano
-        deg = (deg - BASE_KEEPOUT_LO < BASE_KEEPOUT_HI - deg) ? BASE_KEEPOUT_LO : BASE_KEEPOUT_HI;
-    }
     portENTER_CRITICAL(&s_mux);
     s_target[j] = deg;
     portEXIT_CRITICAL(&s_mux);
