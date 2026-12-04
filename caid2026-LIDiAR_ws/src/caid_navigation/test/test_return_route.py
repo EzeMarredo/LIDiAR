@@ -151,3 +151,16 @@ def test_trail_with_a_wall_falls_back_to_the_map(node):
     node.mode, node.goal, node.heading = msgs.NavCommand.RETURN, START, 3
     assert node._decide_goto() == 0             # rumbo oeste: (0,2) adelante, por el mapa
     assert 'por donde vine' not in node.detail
+
+
+def test_broken_trail_is_not_followed(node):
+    # 3/12: el rastro cortado (empezaba en (-1,1), no en el inicio) lo hacía ir y venir
+    # entre (0,1) y (-1,1) con la entrada al lado
+    node._reset_map()
+    node.edges |= {edge((0, 1), (-1, 1))}
+    node._trail = [(-1, 1), (0, 1)]
+    node._cell_xy, node.heading = (0, 1), 1
+    node.mode, node.goal = msgs.NavCommand.RETURN, START
+    assert node._trail_next() is None
+    assert node._decide_goto() == 1               # rumbo este: el inicio (sur) a la derecha
+    assert 'por donde vine' not in node.detail

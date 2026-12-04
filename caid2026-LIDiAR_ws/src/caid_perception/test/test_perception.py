@@ -473,3 +473,75 @@ def test_yolo_cube_without_platform_filter_and_cut_at_bottom():
     out = yolo_cubes(_yolo_dets('cube', 'red', (300, 440, 340, 480), 0.9), hsv, colors, p, proj,
                      HybridParams())
     assert len(out) == 1 and out[0].position is None
+
+
+def test_yolo_basket_is_split_in_its_color_zones():
+    from caid_perception.colors import colors_from_flat
+    from caid_perception.yolo_detector import CLASS_MAP, yolo_deposits, YoloDet
+    assert CLASS_MAP['caja'] == ('basket', '')          # el modelo nuevo no rompe
+    colors = colors_from_flat(['red', 'green', 'blue'], {})
+    img = np.full((240, 400, 3), 200, np.uint8)        # fondo gris claro
+    # tira azul | verde | rojo (BGR), como el canasto de la pista
+    img[100:180, 40:140] = (200, 40, 20)
+    img[100:180, 140:240] = (30, 160, 30)
+    img[100:180, 240:340] = (30, 30, 200)
+    img[20:60, 300:380] = (200, 200, 200)
+    hsv = cv2.cvtColor(img, cv2.COLOR_BGR2HSV)
+    k = np.zeros((2, 3))
+    dets = [YoloDet('basket', '', 0.9, 30, 90, 350, 190, k),
+            YoloDet('basket', '', 0.6, 300, 20, 380, 60, k),        # gris: sin zonas
+            YoloDet('cube', 'red', 0.9, 60, 120, 70, 130, k)]       # no es canasto
+    deps = yolo_deposits(dets, hsv, colors)
+    zones = {d.color: d for d in deps}
+    assert set(zones) == {'red', 'green', 'blue', ''}
+    assert zones['blue'].u < zones['green'].u < zones['red'].u   # en orden, cada una su parte
+    assert abs(zones['green'].u - 140) <= 4 and abs(zones['green'].w - 100) <= 8
+    assert zones['red'].deposit_id == 1 and zones['blue'].deposit_id == 3
+    assert zones[''].deposit_id == 0
+
+
+def test_basket_on_the_floor_thin_strip_still_splits():
+    # desde el robot, en el piso: la tira es finita y el recuadro de YOLO incluye piso
+    from caid_perception.colors import colors_from_flat
+    from caid_perception.yolo_detector import yolo_deposits, YoloDet
+    colors = colors_from_flat(['red', 'green', 'blue'], {})
+    img = np.full((240, 400, 3), 170, np.uint8)
+    img[150:165, 60:150] = (200, 40, 20)
+    img[150:165, 150:240] = (30, 160, 30)
+    img[150:165, 240:330] = (30, 30, 200)
+    hsv = cv2.cvtColor(img, cv2.COLOR_BGR2HSV)
+    det = YoloDet('basket', '', 0.7, 50, 80, 340, 230, np.zeros((2, 3)))   # 150 px de alto
+    assert {d.color for d in yolo_deposits([det], hsv, colors)} == {'red', 'green', 'blue'}
+
+
+def test_basket_seen_as_a_big_cube_becomes_a_basket():
+    # 4/12: el canasto en el piso salía como un cubo grande (y no como canasto)
+    from caid_perception.colors import colors_from_flat
+    from caid_perception.yolo_detector import baskets_from_cubes, yolo_deposits, YoloDet
+    colors = colors_from_flat(['red', 'green', 'blue'], {})
+    img = np.full((240, 400, 3), 170, np.uint8)
+    img[150:180, 60:150] = (200, 40, 20)
+    img[150:180, 150:240] = (30, 160, 30)
+    img[150:180, 240:330] = (30, 30, 200)
+    img[40:80, 20:60] = (30, 30, 200)                  # un cubo rojo de verdad
+    img[200:240, 350:390] = (30, 160, 30)              # cubo verde cortado abajo (cerca)
+    hsv = cv2.cvtColor(img, cv2.COLOR_BGR2HSV)
+    k = np.zeros((2, 3))
+    big = YoloDet('cube', 'green', 0.8, 55, 140, 335, 190, k)     # el canasto como "cubo"
+    two = YoloDet('cube', 'blue', 0.6, 100, 145, 200, 185, k)      # medio canasto: 2 colores
+    real = YoloDet('cube', 'red', 0.9, 18, 38, 62, 82, k)
+    cut = YoloDet('cube', 'green', 0.9, 340, 215, 395, 240, k)     # ancho porque está cortado
+    out = baskets_from_cubes([big, two, real, cut], hsv, colors)
+    assert [d.kind for d in out] == ['basket', 'basket', 'cube', 'cube']
+    assert {d.color for d in yolo_deposits(out[:1], hsv, colors)} == {'red', 'green', 'blue'}
+
+
+def test_cube_inside_a_yolo_basket_is_dropped():
+    from caid_perception.colors import colors_from_flat
+    from caid_perception.yolo_detector import baskets_from_cubes, YoloDet
+    colors = colors_from_flat(['red', 'green', 'blue'], {})
+    hsv = cv2.cvtColor(np.full((240, 400, 3), 170, np.uint8), cv2.COLOR_BGR2HSV)
+    k = np.zeros((2, 3))
+    basket = YoloDet('basket', '', 0.8, 50, 100, 350, 200, k)
+    inside = YoloDet('cube', 'red', 0.7, 250, 120, 300, 170, k)
+    assert [d.kind for d in baskets_from_cubes([basket, inside], hsv, colors)] == ['basket']

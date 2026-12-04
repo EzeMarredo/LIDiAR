@@ -345,6 +345,14 @@ static void motion_task(void *arg)
                 lat = e;
                 if (fabsf(e) < p[P_DEAD_ZONE]) e = 0.0f;
                 float mc = p[P_MAX_CORR_DEG] * (float)M_PI / 180.0f;
+                // pegado a una pared: se permite corregir mas (ver MOT_NEAR_WALL)
+                float near = fminf(ul >= 0.0f ? ul : 9.0f, ur >= 0.0f ? ur : 9.0f);
+                if (near < MOT_NEAR_WALL) {
+                    float k = clampf((MOT_NEAR_WALL - near)
+                                     / (MOT_NEAR_WALL - MOT_NEAR_WALL_MIN), 0.0f, 1.0f);
+                    float mc_near = MOT_NEAR_CORR_DEG * (float)M_PI / 180.0f;
+                    if (mc_near > mc) mc += k * (mc_near - mc);
+                }
                 corr = clampf(p[P_K_LATERAL] * e, -mc, mc);
                 if ((c.flags & MOTION_FLAG_ALIGN) && fabsf(e) < p[P_ALIGN_MAX_E]) {
                     // deriva del giroscopo: con el robot centrado y paralelo, lo que

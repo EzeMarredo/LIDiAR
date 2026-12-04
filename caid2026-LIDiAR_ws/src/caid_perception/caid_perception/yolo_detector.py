@@ -26,7 +26,7 @@ Backends:
 Sin ROS: se testea suelto (ver main() al final).
 """
 
-from dataclasses import dataclass, fields, MISSING
+from dataclasses import dataclass, fields, MISSING, replace
 import math
 from typing import List, Optional, Sequence, Tuple
 
@@ -37,13 +37,15 @@ import numpy as np
 CLASS_MAP = {
     'azul': ('arrow', 'blue'), 'roja': ('arrow', 'red'), 'verde': ('arrow', 'green'),
     'cubo_azul': ('cube', 'blue'), 'cubo_rojo': ('cube', 'red'), 'cubo_verde': ('cube', 'green'),
+    # modelo del 3/12: los canastos (depósitos). Sin color: se mira adentro del recuadro
+    'caja': ('basket', ''),
 }
 DEFAULT_NAMES = ['azul', 'roja', 'verde', 'cubo_azul', 'cubo_rojo', 'cubo_verde']
 
 
 @dataclass
 class YoloDet:
-    kind: str                     # 'arrow' | 'cube'
+    kind: str                     # 'arrow' | 'cube' | 'basket'
     color: str                    # 'red' | 'green' | 'blue'
     conf: float
     x1: float
@@ -386,6 +388,98 @@ def yolo_cubes(dets: List[YoloDet], hsv: np.ndarray, colors, cube_p, projector,
         out.append(_build(CubeCandidate, color=d.color, color_id=COLOR_IDS[d.color],
                           u=u, v=v, w=w, h=h, area=float(w * h), solidity=1.0,
                           confidence=float(d.conf), position=position))
+    return out
+
+
+def _color_zones(hsv, colors, box, min_zone_frac, min_col_fill):
+    """Zonas de color de un recuadro, de izquierda a derecha: [(color, u, ancho)]."""
+    from caid_perception.colors import clean_mask
+    H, W = hsv.shape[:2]
+    u, v, w, h = box
+    u0, v0 = max(0, u), max(0, v)
+    roi = hsv[v0:min(H, v + h), u0:min(W, u + w)]
+    zones = []
+    if roi.size:
+        rw = roi.shape[1]
+        counts = {cc.name: np.count_nonzero(clean_mask(cc.mask(roi), 3, 5), axis=0)
+                  for cc in colors}
+        # alto de la tira de colores (no del recuadro): visto desde el robot, con el
+        # canasto en el piso, la tira es finita y el recuadro de YOLO incluye piso
+        band = max((int(c.max()) for c in counts.values() if c.size), default=0)
+        for cc in colors:
+            cols = np.flatnonzero(counts[cc.name] >= max(3, min_col_fill * band))
+            if len(cols) < max(3, min_zone_frac * rw):
+                continue
+            zones.append((cc, u0 + int(cols[0]), int(cols[-1] - cols[0] + 1)))
+    zones.sort(key=lambda z: z[1])
+    return zones
+
+
+def _overlap(a, b):
+    """Fracción del recuadro a (u, v, w, h) que cae dentro de b."""
+    ix = max(0, min(a[0] + a[2], b[0] + b[2]) - max(a[0], b[0]))
+    iy = max(0, min(a[1] + a[3], b[1] + b[3]) - max(a[1], b[1]))
+    return ix * iy / float(max(1, a[2] * a[3]))
+
+
+def baskets_from_cubes(dets, hsv, colors, min_aspect=1.8, min_zone_frac=0.2, border_px=4):
+    """
+    Corrige los "cubos" de YOLO que en realidad son el canasto.
+
+    Con el canasto en el piso, visto desde el robot, YOLO lo marcaba como un cubo
+    grande (pista 4/12). Un cubo es de un solo color y más o menos cuadrado; el canasto
+    es una tira con dos o tres colores uno al lado del otro. Un "cubo" que es mucho más
+    ancho que alto (min_aspect) o que tiene dos colores de al menos min_zone_frac del
+    ancho cada uno pasa a ser canasto. Un cubo adentro de un canasto que YOLO sí vio se
+    descarta (es parte del canasto). Un cubo cortado arriba o abajo (muy cerca, al
+    agarrarlo) parece ancho sin serlo: ahí no se mira la proporción.
+    """
+    H = hsv.shape[0]
+    baskets = [d.box for d in dets if d.kind == 'basket']
+    out = []
+    for d in dets:
+        if d.kind == 'cube':
+            u, v, w, h = d.box
+            if any(_overlap(d.box, b) > 0.5 for b in baskets):
+                continue
+            cut = v <= border_px or v + h >= H - border_px
+            if ((w >= min_aspect * h and not cut)
+                    or len(_color_zones(hsv, colors, d.box, min_zone_frac, 0.3)) >= 2):
+                d = replace(d, kind='basket', color='')
+        out.append(d)
+    return out
+
+
+def yolo_deposits(dets, hsv, colors, projector=None, min_zone_frac=0.08, min_col_fill=0.3):
+    """
+    Canastos de YOLO ('caja') partidos en sus zonas de color (lo que va a /perception/deposit).
+
+    El canasto es una sola tira con los tres colores uno al lado del otro (azul, verde,
+    rojo): YOLO lo encuentra entero y acá se separa cada zona. Una columna del recuadro
+    es de un color si tiene al menos min_col_fill del alto de la tira de colores (la
+    columna más llena de cualquier color) de ese color; la zona va de la
+    primera a la última columna así y tiene que ocupar min_zone_frac del ancho. Cada zona
+    es un depósito con su recuadro y su posición (el piso bajo su centro). Sin ninguna
+    zona clara se publica el canasto entero sin color (deposit_id 0).
+    """
+    from caid_perception.deposits import DEPOSIT_ID, DepositCandidate
+    out = []
+    for d in dets:
+        if d.kind != 'basket':
+            continue
+        u, v, w, h = d.box
+        zones = _color_zones(hsv, colors, d.box, min_zone_frac, min_col_fill)
+        if not zones:
+            zones = [(None, u, w)]
+        for cc, zu, zw in zones:
+            pos = None
+            if projector is not None:
+                pos = projector.project(zu + zw / 2.0, float(v + h), 0.0)   # piso bajo la zona
+            cid = cc.color_id if cc is not None else 0
+            out.append(DepositCandidate(cc.name if cc is not None else '', cid,
+                                        DEPOSIT_ID.get(cid, 0) if cc is not None else 0,
+                                        zu, v, zw, h, float(zw * h), float(d.conf), pos))
+    out.sort(key=lambda c: -c.area)
     return out
 
 

@@ -134,6 +134,12 @@
 #define MOT_MAX_CORR_DEG    12.0f
 #define MOT_DEAD_ZONE       0.01f   // m
 #define MOT_CENTER_WALL     0.40f   // lateral menor a esto = pared para centrarse [m]
+// Pegado a una pared: con un lateral a menos de MOT_NEAR_WALL la correccion maxima sube
+// de a poco de MOT_MAX_CORR_DEG (o la que manda ROS) hasta MOT_NEAR_CORR_DEG, que llega
+// con el lateral en MOT_NEAR_WALL_MIN. Con 12 grados se iba raspando la pared (4/12).
+#define MOT_NEAR_WALL       0.10f
+#define MOT_NEAR_WALL_MIN   0.05f
+#define MOT_NEAR_CORR_DEG   30.0f
 #define MOT_SIDE_TARGET     0.20f   // lateral con el robot centrado [m] (ROS manda el aprendido)
 #define MOT_ALIGN_RATE      0.15f   // correccion de la deriva del giroscopo con las paredes
 #define MOT_ALIGN_MAX_E     0.03f   // m

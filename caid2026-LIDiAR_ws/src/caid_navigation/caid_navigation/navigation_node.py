@@ -162,7 +162,7 @@ class NavigationNode(Node):
         # la pinza o un cable en el cono). Si las ruedas miden front_stuck_dist de avance
         # y una lectura a menos de front_stuck_max no bajó ni front_stuck_tol, no es
         # algo de adelante: esa lectura se toma como sin eco hasta que cambie o gire.
-        self.front_stuck_dist = float(self._p('maze.front_stuck_dist', 0.15))
+        self.front_stuck_dist = float(self._p('maze.front_stuck_dist', 0.30))
         self.front_stuck_tol = float(self._p('maze.front_stuck_tol', 0.05))
         self.front_stuck_max = float(self._p('maze.front_stuck_max', 1.0))
         # Anclaje: al sensar una celda ya conocida se compara lo que se ve con el mapa.
@@ -621,11 +621,17 @@ class NavigationNode(Node):
     def _trail_next(self):
         """La celda anterior del rastro, si el paso hasta ella sigue abierto."""
         trail = getattr(self, '_trail', [])
-        if len(trail) < 2 or trail[-1] != self.cell_xy:
+        if len(trail) < 2 or trail[-1] != self.cell_xy or trail[0] != START:
+            # cortado (re-anclaje, salto): no lleva al inicio. Antes lo seguía igual y
+            # en la pista (3/12) iba y venía entre (0,1) y (-1,1) con el inicio al lado
             return None
         prev = trail[-2]
         if edge(self.cell_xy, prev) not in self.edges:
-            return None                 # se trabó o había pared ahí: el rastro no sirve más
+            # se trabó o había pared ahí: el rastro no sirve más. Se descarta entero: si
+            # no, en la celda de al lado volvía a mandarlo acá y el mapa lo mandaba de
+            # vuelta (4/12, azul: iba y venía entre (-3,4) y (-3,5) hasta el STOP)
+            trail.clear()
+            return None
         return prev
 
     def _reset_pose(self):
@@ -2368,20 +2374,33 @@ class NavigationNode(Node):
                                                     self.anchor_min_good)
         if bad < need_bad:
             return
+        trail = getattr(self, '_trail', [])
+        prev = trail[-2] if len(trail) >= 2 and trail[-1] == cur else None
+        # el paso por el que "entró" a una celda nueva lo puso la suposición que se está
+        # revisando: no cuenta para juzgar a las vecinas
+        arrival = edge(prev, cur) if fresh and prev is not None else None
+        had = arrival in self.edges
+        self.edges.discard(arrival)
         cands = []
         for h in range(4):
             c = step(cur, h)
             if c not in self.visited or c == START or c in self.outside:
                 continue
+            if fresh and h % 2 != self.heading % 2:
+                # celda nueva: el error de los encoders es de avance (una celda de más o
+                # de menos), no de costado. Una vecina de costado es un pasillo paralelo
+                # que se parece: 4/12 (azul) lo pasó de (-4,2) a (-3,2), el pasillo de al
+                # lado, y desde ahí el mapa y la vuelta quedaron corridos una celda
+                continue
             b, g = self._anchor_score(c, obs)
             if b == 0 and g >= need_good:
                 cands.append((g, c))
+        if had:
+            self.edges.add(arrival)
         cands.sort(reverse=True)
         if not cands or (len(cands) > 1 and cands[1][0] == cands[0][0]):
             return                              # nada claro (o empate): no se toca
         new = cands[0][1]
-        trail = getattr(self, '_trail', [])
-        prev = trail[-2] if len(trail) >= 2 and trail[-1] == cur else None
         if fresh:
             # la celda equivocada recién se "descubrió": se borra del mapa
             self.visited.discard(cur)
@@ -2389,6 +2408,14 @@ class NavigationNode(Node):
                 self.edges.discard(edge(prev, cur))
         if trail and trail[-1] == cur:
             trail.pop()
+        # reenganchar el rastro: se corta después de la última celda vecina de la nueva
+        # (al doblar, el error de avance de antes aparece de costado: la nueva no es
+        # vecina de la anterior y el rastro empezaba de cero, sin llegar al inicio)
+        for i in range(len(trail) - 1, -1, -1):
+            c = trail[i]
+            if c == new or (c[0] - new[0], c[1] - new[1]) in DXY:
+                del trail[i + 1:]
+                break
         self.cell_xy = new
         self.visited.add(new)
         self.edges.add(edge(new, step(new, self.heading + 2)))   # por ahí llegó

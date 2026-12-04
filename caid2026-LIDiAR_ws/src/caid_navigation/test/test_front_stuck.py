@@ -13,6 +13,7 @@ def node():
         rclpy.init()
     n = NavigationNode()
     n.phase, n._v_cmd, n.enc_scale = Phase.MOVE, 0.15, 1.0
+    n.front_stuck_dist = 0.15                # los casos de abajo avanzan de a 5 cm
     n._enc_ok = lambda: True
     yield n
     n.destroy_node()

@@ -43,8 +43,9 @@ from caid_perception.cubes import CubeCandidate, CubeParams, detect_cubes
 from caid_perception.deposits import DepositParams, detect_deposits
 from caid_perception.ground_projection import GroundProjector, quat_to_rot
 from caid_perception.tracking import ArrowTracker, TrackerParams
-from caid_perception.yolo_detector import (HybridParams, KptTipVote, resolve_model_path,
-                                           yolo_arrows, yolo_cubes, YoloDetector)
+from caid_perception.yolo_detector import (baskets_from_cubes, HybridParams, KptTipVote,
+                                           resolve_model_path, yolo_arrows, yolo_cubes,
+                                           yolo_deposits, YoloDetector)
 import cv2
 from cv_bridge import CvBridge
 import numpy as np
@@ -270,10 +271,14 @@ class PerceptionNode(Node):
         hsv = cv2.cvtColor(bgr, cv2.COLOR_BGR2HSV)
         proj = self._projector(header.frame_id, header.stamp)
 
+        dets = None
         if self.yolo is not None:
             t0 = time.perf_counter()
             dets = self.yolo.detect(sharp)
             self._yolo_ms += 1000.0 * (time.perf_counter() - t0)
+            # el canasto en el piso salía como un cubo grande: se corrige antes de usarlos
+            dets = baskets_from_cubes(dets, hsv, self.colors,
+                                      border_px=self.cube_p.border_px)
             arrows_raw = yolo_arrows(dets, hsv, self.colors, self.arrow_p,
                                      self.hybrid_p, self.kpt_vote)
             cubes = yolo_cubes(dets, hsv, self.colors, self.cube_p, proj, self.hybrid_p)
@@ -287,14 +292,19 @@ class PerceptionNode(Node):
                         for a in arrows_raw)]
         deposits = []
         if self.deposit_enabled:
-            deposits = detect_deposits(hsv, self.colors, self.dep_p, proj)
+            if dets is not None and ('caja' in self.yolo.names
+                                     or any(d.kind == 'basket' for d in dets)):
+                # modelo con canastos: YOLO los ubica y el color se mira adentro
+                deposits = yolo_deposits(dets, hsv, self.colors, proj)
+            else:
+                deposits = detect_deposits(hsv, self.colors, self.dep_p, proj)
 
         h, w = bgr.shape[:2]
         self._publish_cubes(header, cubes)
         self._publish_arrows(header, w, h, confirmed, proj)
         self._publish_deposit(header, deposits)
         if self.publish_debug and self.pub_dbg.get_subscription_count() > 0:
-            self._publish_debug(header, bgr, cubes, confirmed, arrows_raw)
+            self._publish_debug(header, bgr, cubes, confirmed, arrows_raw, deposits)
 
     # ---------------- publicación ----------------
     def _cube_msg(self, header, c: Optional[CubeCandidate]) -> CubeDetection:
@@ -383,11 +393,21 @@ class PerceptionNode(Node):
         self.pub_arrows.publish(arr)
 
     def _publish_deposit(self, header, deposits):
-        m = DepositDetection()
-        m.header = _hdr(header, self.output_frame)
-        m.found = bool(deposits)
-        if deposits:
-            d = deposits[0]
+        """
+        Publica un mensaje por depósito a la vista (cada zona de color del canasto).
+
+        found=false si no hay ninguno. mission_node guarda el último de cada color.
+        """
+        if not deposits:
+            m = DepositDetection()
+            m.header = _hdr(header, self.output_frame)
+            m.found = False
+            self.pub_dep.publish(m)
+            return
+        for d in deposits:
+            m = DepositDetection()
+            m.header = _hdr(header, self.output_frame)
+            m.found = True
             m.deposit_id, m.color = d.deposit_id, d.color
             m.u, m.v, m.width, m.height = int(d.u), int(d.v), int(d.w), int(d.h)
             m.confidence = float(d.confidence)
@@ -396,10 +416,16 @@ class PerceptionNode(Node):
                 if p is not None:
                     m.position_valid = True
                     m.position.x, m.position.y, m.position.z = (float(v) for v in p)
-        self.pub_dep.publish(m)
+            self.pub_dep.publish(m)
 
-    def _publish_debug(self, header, bgr, cubes, confirmed, arrows_raw):
+    def _publish_debug(self, header, bgr, cubes, confirmed, arrows_raw, deposits=()):
         img = bgr.copy()
+        for d in deposits:                       # zonas del canasto: recuadro de su color
+            col = DRAW.get(d.color, (0, 220, 255))
+            cv2.rectangle(img, (d.u, d.v), (d.u + d.w, d.v + d.h), col, 3)
+            txt = f'{d.color or "CANASTO ?"} {d.confidence:.2f}'
+            cv2.putText(img, txt, (d.u + 2, max(14, d.v - 6)), cv2.FONT_HERSHEY_SIMPLEX, 0.5,
+                        col, 2)
         for a in arrows_raw:                     # crudas: finas
             col = DRAW.get(a.color, (200, 200, 200))
             cv2.rectangle(img, (a.u, a.v), (a.u + a.w, a.v + a.h), col, 1)

@@ -274,9 +274,17 @@ navigation_node:
       # callejón y pegó la vuelta): si las ruedas miden front_stuck_dist de avance y una
       # lectura a menos de front_stuck_max no bajó ni front_stuck_tol, se ignora (sin
       # eco) hasta que cambie o el robot gire. 0 = desactivado.
-      front_stuck_dist: 0.15
+      front_stuck_dist: 0.30           # 0.15 saltaba con lecturas reales (3/12: 8 veces)
       front_stuck_tol: 0.05
       front_stuck_max: 1.0
+      # Anclaje: al sensar una celda se compara lo que se ve con lo que el mapa ya sabía.
+      # Si la celda estimada contradice en anchor_min_bad lados y una sola vecina ya
+      # recorrida coincide en anchor_min_good (sin contradicciones), se reubica ahí. En
+      # una celda nueva alcanza 1 contradicción si la vecina coincide en los 4 lados.
+      # false = sin anclaje.
+      anchor: true
+      anchor_min_bad: 2
+      anchor_min_good: 3
       # los dos laterales más lejos que esto (m) = afuera del laberinto: vuelve.
       # Debe ser más que el pasillo lateral más largo que se vea desde un cruce.
       outside_dist: 1.6

@@ -37,8 +37,8 @@ import threading
 import time
 import tkinter as tk
 
-from caid_interfaces.msg import (ArrowDetectionArray, CubeDetection, MissionState,
-                                 NavCommand, NavStatus)
+from caid_interfaces.msg import (ArrowDetectionArray, CubeDetection, DepositDetection,
+                                 MissionState, NavCommand, NavStatus)
 from caid_teleop.teleop_gui import (BG, clamp, CYAN, FG, flat_button, Gauge, GREEN, GRID,
                                     ImuStrip, MONO, MUTED, ORANGE, PANEL, panel, PANEL2,
                                     RED, SANS, SonarStrip, TROUGH, YELLOW)
@@ -87,6 +87,10 @@ ARM_JOINTS = (('BASE', 0, 170), ('HOMBRO', 70, 160), ('CODO', 30, 70), ('PINZA',
 OP_V, OP_W = 0.15, 1.5
 ARM_HOME = [90.0, 70.0, 70.0, 150.0]
 GRIPPER_OPEN, GRIPPER_CLOSED = 150.0, 85.0
+# La pinza se mueve de a poco desde el panel (pasos cada GRIPPER_TICK_MS): cerrando de
+# golpe empujaba el cubo antes de apretarlo y se le caía (4/12). No depende del firmware.
+GRIPPER_SPEED_DEG_S = 25.0
+GRIPPER_TICK_MS = 100
 HEADING_NAMES = ['adentro (N)', 'derecha (E)', 'afuera (S)', 'izquierda (O)']
 ARROW_DIR = {0: 'adelante', 1: 'izquierda', 2: 'derecha', 3: 'atrás', 255: '?'}
 
@@ -112,6 +116,7 @@ class MonitorNode(Node):
         self.ticks_hist = deque(maxlen=20)            # (t, [pulsos])
         self.ticks_zero = None                        # pulsos al apretar "en 0"
         self.cube = None                  # (t, CubeDetection)
+        self.deposit = {}                 # color -> (t, DepositDetection): zonas del canasto
         self.arrows = (0.0, [])
         self.img = {'debug': None, 'raw': None}    # fuente -> (t, n, datos)
         self.frames = {'debug': 0, 'raw': 0}
@@ -127,6 +132,7 @@ class MonitorNode(Node):
         self.create_subscription(MissionState, '/mission/state', self._on_mis, 10)
         self.create_subscription(CubeDetection, '/perception/cube', self._on_cube, 10)
         self.create_subscription(ArrowDetectionArray, '/perception/arrows', self._on_arrows, 10)
+        self.create_subscription(DepositDetection, '/perception/deposit', self._on_deposit, 10)
         # RELIABLE: la imagen sin comprimir (~900 KB) en best effort se pierde entera
         # si se pierde un fragmento (llegaba a 0.9 fps con la percepción a ~7)
         self.create_subscription(Image, '/perception/debug_image', self._on_debug,
@@ -262,6 +268,11 @@ class MonitorNode(Node):
             with self.lock:
                 self.cube = (time.time(), msg)
 
+    def _on_deposit(self, msg):
+        if msg.found:
+            with self.lock:
+                self.deposit[msg.color or '?'] = (time.time(), msg)
+
     def _on_arrows(self, msg):
         with self.lock:
             self.arrows = (time.time(), list(msg.arrows))
@@ -282,7 +293,8 @@ class MonitorNode(Node):
             return {'t': dict(self.t), 'nav': self.nav, 'mis': self.mis, 'map': self.map,
                     'cmd': self.cmd, 'motion': self.motion, 'motion_w': self.motion_w,
                     'enc': self.enc,
-                    'cube': self.cube, 'arrows': self.arrows, 'arm': self.arm_state,
+                    'cube': self.cube, 'deposit': dict(self.deposit), 'arrows': self.arrows,
+                    'arm': self.arm_state,
                     'pan': self.pan, 'params': dict(self.param_val),
                     'us': list(self.us_hist), 'imu': list(self.imu_hist)}
 
@@ -645,6 +657,13 @@ class App:
                              f'{pos}  conf {a.confidence:.2f}')
         else:
             lines.append('FLECHA —')
+        deps = [m for t, m in (snap.get('deposit') or {}).values() if now - t <= 1.0]
+        for m in sorted(deps, key=lambda m: m.u):          # de izquierda a derecha
+            pos = (f'x {m.position.x:+.2f} y {m.position.y:+.2f} m' if m.position_valid
+                   else 'sin posición')
+            lines.append(f'CANASTO {m.color or "?":<6s}{pos}  conf {m.confidence:.2f}')
+        if not deps:
+            lines.append('CANASTO —')
         self.det_text.config(text='\n'.join(lines))
 
     # ---------------------------------------------------- mapa y navegación
@@ -782,6 +801,8 @@ class App:
         # intermedias). Se mandan recién con MOVER o Enter, y solo si son válidos.
         self.arm_vars, self.arm_boxes = [], []
         self._arm_synced = False
+        self._grip_sent = None          # último ángulo de pinza mandado desde el panel
+        self._arm_job = None            # reenvío o rampa de la pinza pendiente
         grid = tk.Frame(a, bg=PANEL)
         grid.pack(fill='x')
         for i, (name, lo, hi) in enumerate(ARM_JOINTS):
@@ -914,10 +935,32 @@ class App:
                      + '  (base / hombro / codo / pinza)')
 
     def _arm_send(self, angles, again=True):
+        if self._arm_job is not None:           # un comando nuevo pisa la rampa anterior
+            self.root.after_cancel(self._arm_job)
+            self._arm_job = None
+        angles = list(angles)
+        g0, g1 = self._grip_sent, angles[3]
+        step = GRIPPER_SPEED_DEG_S * GRIPPER_TICK_MS / 1000.0
+        if g0 is not None and abs(g1 - g0) > step:
+            self._grip_ramp(angles, g0, step)
+            return
         # dos veces: best effort hasta la ESP32
         self.node.send_arm(angles)
+        self._grip_sent = g1
         if again:
-            self.root.after(300, lambda: self._arm_send(angles, False))
+            self._arm_job = self.root.after(300, lambda: self._arm_send(angles, False))
+
+    def _grip_ramp(self, angles, g, step):
+        """Lleva la pinza de a 'step' grados hacia angles[3]; el resto va directo."""
+        self._arm_job = None
+        g += max(-step, min(step, angles[3] - g))
+        self.node.send_arm(angles[:3] + [g])
+        self._grip_sent = g
+        if abs(angles[3] - g) < 1e-6:
+            self._arm_job = self.root.after(300, lambda: self._arm_send(angles, False))
+        else:
+            self._arm_job = self.root.after(GRIPPER_TICK_MS,
+                                            lambda: self._grip_ramp(angles, g, step))
 
     def _arm_on(self, on):
         if on:
@@ -1126,6 +1169,8 @@ class App:
         txt += '   cámara: ' + ('—' if pan is None else f'{center + pan * sign - 90.0:+.0f}°')
         self.arm_now.config(text=txt)
         if arm is not None:
+            if self._arm_job is None and len(arm) > 3:
+                self._grip_sent = float(arm[3])      # la rampa arranca de donde está
             if not self._arm_synced:                 # casillas = donde está el brazo
                 self._arm_synced = True
                 for v, a in zip(self.arm_vars, arm):
