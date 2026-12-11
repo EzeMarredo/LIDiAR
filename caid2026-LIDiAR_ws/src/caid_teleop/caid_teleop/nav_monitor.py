@@ -81,16 +81,22 @@ CUBE_COLORS = {'red': '#ff3b3b', 'green': '#2ee86b', 'blue': '#3b8bff', '': MUTE
 # brazo: [base, hombro, codo, pinza] en grados de servo. Límites = los del firmware
 # (arm.c); posturas = poses.home y gripper.* de manipulation_node en caid_params.yaml
 # Base: 0 = derecha (entre 65 y 120 puede tapar la ESP32-CAM: ya no se bloquea).
-# Hombro 70 arriba / 160 abajo, codo 30 arriba / 70 abajo. Pinza libre 0-180.
-ARM_JOINTS = (('BASE', 0, 170), ('HOMBRO', 70, 160), ('CODO', 30, 70), ('PINZA', 0, 180))
+# Hombro 80 arriba / 170 abajo, codo 30 arriba / 70 abajo. Pinza libre 0-180.
+ARM_JOINTS = (('BASE', 0, 170), ('HOMBRO', 80, 170), ('CODO', 30, 70), ('PINZA', 0, 180))
 # manejo del operador frente al cubo (ventana OPERADOR): m/s y rad/s
 OP_V, OP_W = 0.15, 1.5
-ARM_HOME = [90.0, 70.0, 70.0, 150.0]
+ARM_HOME = [90.0, 80.0, 70.0, 150.0]
 GRIPPER_OPEN, GRIPPER_CLOSED = 150.0, 85.0
 # La pinza se mueve de a poco desde el panel (pasos cada GRIPPER_TICK_MS): cerrando de
 # golpe empujaba el cubo antes de apretarlo y se le caía (4/12). No depende del firmware.
 GRIPPER_SPEED_DEG_S = 25.0
 GRIPPER_TICK_MS = 100
+# Base, hombro y codo también de a poco desde el panel (11/12), más rápido que la pinza:
+# de golpe exigían los servos (se rompió el engranaje del codo). Velocidades por servo
+# [base, hombro, codo, pinza] en grados/s, un paso cada GRIPPER_TICK_MS.
+ARM_SPEEDS_DEG_S = (40.0, 40.0, 40.0, GRIPPER_SPEED_DEG_S)
+# botones SUBIR / BAJAR: el hombro arriba y abajo (bajar a 160: en 170 forzaba el codo)
+SHOULDER_UP, SHOULDER_DOWN = 80.0, 160.0
 HEADING_NAMES = ['adentro (N)', 'derecha (E)', 'afuera (S)', 'izquierda (O)']
 ARROW_DIR = {0: 'adelante', 1: 'izquierda', 2: 'derecha', 3: 'atrás', 255: '?'}
 
@@ -145,6 +151,9 @@ class MonitorNode(Node):
         self.pub_stop = self.create_publisher(Empty, '/mission/stop', 10)
         self.pub_arm = self.create_publisher(Float32MultiArray, '/arm/command', 10)
         self.pub_arm_en = self.create_publisher(Bool, '/arm/enable', 10)
+        # aviso a mission_node: el operador movió el brazo (deja de llevarlo a la postura
+        # del recorrido hasta que cambie de estado; si no, le pisaba ABRIR / CERRAR)
+        self.pub_arm_op = self.create_publisher(Empty, '/arm/operator', 10)
         self.pub_manual = self.create_publisher(Bool, '/mission/manual_done', 10)
         # manejo del operador (navigation_node lo reenvía a la ESP sin freno frontal)
         self.pub_op = self.create_publisher(Twist, '/operator/cmd_vel', 10)
@@ -271,7 +280,7 @@ class MonitorNode(Node):
     def _on_deposit(self, msg):
         if msg.found:
             with self.lock:
-                self.deposit[msg.color or '?'] = (time.time(), msg)
+                self.deposit[msg.color or 'entero'] = (time.time(), msg)
 
     def _on_arrows(self, msg):
         with self.lock:
@@ -321,9 +330,11 @@ class MonitorNode(Node):
         self.pub_stop.publish(Empty())
 
     def send_arm(self, angles):
+        self.pub_arm_op.publish(Empty())
         self.pub_arm.publish(Float32MultiArray(data=[float(a) for a in angles]))
 
     def arm_enable(self, on):
+        self.pub_arm_op.publish(Empty())
         self.pub_arm_en.publish(Bool(data=bool(on)))
 
     def send_pan(self, deg):
@@ -661,7 +672,7 @@ class App:
         for m in sorted(deps, key=lambda m: m.u):          # de izquierda a derecha
             pos = (f'x {m.position.x:+.2f} y {m.position.y:+.2f} m' if m.position_valid
                    else 'sin posición')
-            lines.append(f'CANASTO {m.color or "?":<6s}{pos}  conf {m.confidence:.2f}')
+            lines.append(f'CANASTO {m.color or "entero":<6s}{pos}  conf {m.confidence:.2f}')
         if not deps:
             lines.append('CANASTO —')
         self.det_text.config(text='\n'.join(lines))
@@ -801,7 +812,7 @@ class App:
         # intermedias). Se mandan recién con MOVER o Enter, y solo si son válidos.
         self.arm_vars, self.arm_boxes = [], []
         self._arm_synced = False
-        self._grip_sent = None          # último ángulo de pinza mandado desde el panel
+        self._sent = [None] * 4         # último ángulo de cada servo mandado desde el panel
         self._arm_job = None            # reenvío o rampa de la pinza pendiente
         grid = tk.Frame(a, bg=PANEL)
         grid.pack(fill='x')
@@ -853,6 +864,13 @@ class App:
                           ('ABRIR', lambda: self._gripper(GRIPPER_OPEN)),
                           ('CERRAR', lambda: self._gripper(GRIPPER_CLOSED))):
             flat_button(r1, text, cmd).pack(side='left', expand=True, fill='x', padx=1)
+        r1b = tk.Frame(a, bg=PANEL)
+        r1b.pack(fill='x', pady=(2, 0))
+        for text, cmd in ((f'▲ SUBIR (hombro {SHOULDER_UP:.0f})',
+                           lambda: self._shoulder(SHOULDER_UP)),
+                          (f'▼ BAJAR (hombro {SHOULDER_DOWN:.0f})',
+                           lambda: self._shoulder(SHOULDER_DOWN))):
+            flat_button(r1b, text, cmd).pack(side='left', expand=True, fill='x', padx=1)
         r2 = tk.Frame(a, bg=PANEL)
         r2.pack(fill='x', pady=(6, 0))
         flat_button(r2, '✓  LISTO', lambda: self._manual(True), color=GREEN, fg=BG).pack(
@@ -873,6 +891,7 @@ class App:
 
     def set_arm_mode(self, mode):
         self.node.set_param('mis', 'arm_mode', mode)
+        self.node.set_param('nav', 'arm_mode', mode)     # navegación: dónde frena ante el cubo
         self.log(f'→ misión: brazo {"AUTOMÁTICO" if mode == "auto" else "MANUAL"}')
 
     def _cam_center(self):
@@ -939,28 +958,29 @@ class App:
             self.root.after_cancel(self._arm_job)
             self._arm_job = None
         angles = list(angles)
-        g0, g1 = self._grip_sent, angles[3]
-        step = GRIPPER_SPEED_DEG_S * GRIPPER_TICK_MS / 1000.0
-        if g0 is not None and abs(g1 - g0) > step:
-            self._grip_ramp(angles, g0, step)
+        steps = [v * GRIPPER_TICK_MS / 1000.0 for v in ARM_SPEEDS_DEG_S]
+        if any(s0 is not None and abs(a - s0) > st
+               for a, s0, st in zip(angles, self._sent, steps)):
+            self._arm_ramp(angles, steps)
             return
         # dos veces: best effort hasta la ESP32
         self.node.send_arm(angles)
-        self._grip_sent = g1
+        self._sent = list(angles)
         if again:
             self._arm_job = self.root.after(300, lambda: self._arm_send(angles, False))
 
-    def _grip_ramp(self, angles, g, step):
-        """Lleva la pinza de a 'step' grados hacia angles[3]; el resto va directo."""
+    def _arm_ramp(self, angles, steps):
+        """Lleva cada servo de a steps[i] grados hacia angles[i] (todos a la vez)."""
         self._arm_job = None
-        g += max(-step, min(step, angles[3] - g))
-        self.node.send_arm(angles[:3] + [g])
-        self._grip_sent = g
-        if abs(angles[3] - g) < 1e-6:
+        cur = [a if s0 is None else s0 + max(-st, min(st, a - s0))
+               for a, s0, st in zip(angles, self._sent, steps)]
+        self.node.send_arm(cur)
+        self._sent = cur
+        if all(abs(a - c) < 1e-6 for a, c in zip(angles, cur)):
             self._arm_job = self.root.after(300, lambda: self._arm_send(angles, False))
         else:
             self._arm_job = self.root.after(GRIPPER_TICK_MS,
-                                            lambda: self._grip_ramp(angles, g, step))
+                                            lambda: self._arm_ramp(angles, steps))
 
     def _arm_on(self, on):
         if on:
@@ -979,6 +999,10 @@ class App:
 
     def _gripper(self, deg):
         self.arm_vars[3].set(f'{deg:.0f}')
+        self._arm_move()
+
+    def _shoulder(self, deg):
+        self.arm_vars[1].set(f'{deg:.0f}')
         self._arm_move()
 
     def _manual(self, ok):
@@ -1170,7 +1194,7 @@ class App:
         self.arm_now.config(text=txt)
         if arm is not None:
             if self._arm_job is None and len(arm) > 3:
-                self._grip_sent = float(arm[3])      # la rampa arranca de donde está
+                self._sent = [float(a) for a in arm[:4]]   # la rampa arranca de donde está
             if not self._arm_synced:                 # casillas = donde está el brazo
                 self._arm_synced = True
                 for v, a in zip(self.arm_vars, arm):

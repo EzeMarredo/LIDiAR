@@ -209,3 +209,129 @@ def test_side_approach_keeps_going_when_cube_leaves_the_image():
     n._step_approach_side(0.05, clock[0])
     assert n.status == msgs.NavStatus.APPROACH_FAILED
     n.destroy_node()
+
+
+def test_deposit_aims_at_basket_zone_stops_with_front_and_backs_out():
+    # En el inicio: apunta a la zona de su color, frena con el frontal y el RETURN
+    # siguiente retrocede todo lo que avanzó (queda en el inicio, sin celdas nuevas).
+    from caid_navigation.navigation_node import NavigationNode, Phase, START
+    from geometry_msgs.msg import Point
+    from std_msgs.msg import Float32MultiArray
+    if not rclpy.ok():
+        rclpy.init()
+    n = NavigationNode()
+    clock = [10.0]
+    n._now = lambda: clock[0]
+    n.on_esp = True
+    n._on_motion_state(Float32MultiArray(data=[0.0] * 8))
+    n._imu_ok = lambda: True
+    n._yaw_now = lambda: 0.0
+    n.yaw_target = 0.0
+    n._on_cmd(msgs.NavCommand(mode=msgs.NavCommand.DEPOSIT, target_color='red'))
+    assert n.phase == Phase.APPROACH and n.status == msgs.NavStatus.APPROACHING
+    n.front, n._front_steady = None, 0
+    n._step_approach(0.05, 0)                        # sin ver el canasto: espera
+    assert n._esp_req is None or int(n._esp_req[1]) != esp_motion.FWD
+    d = msgs.DepositDetection(found=True, position_valid=True, color='red',
+                              position=Point(x=0.59, y=-0.13, z=0.0))
+    d.header.stamp.sec = 10
+    n._on_deposit(d)
+    n._denc = 0.30                                   # avanzó 30 cm (encoders)
+    n._enc_ok = lambda: True
+    n._step_approach(0.05, 0)
+    assert int(n._esp_req[1]) == esp_motion.FWD and n._app_yaw < 0.0   # a la derecha
+    n._denc = 0.0
+    n.front, n._front_steady = 0.15, 5               # el frontal ya mide la pared
+    clock[0] += 0.1
+    n._step_approach(0.05, 0)
+    req = n._esp_req
+    assert int(req[1]) == esp_motion.APPROACH and abs(req[2] - n.dep_us_target) < 1e-6
+    done = [req[0], 4.0, float(esp_motion.ST_DONE)] + [0.0] * 5
+    n._on_motion_state(Float32MultiArray(data=done))
+    n._step_approach(0.05, 0)
+    assert n.status == msgs.NavStatus.APPROACH_DONE
+    assert n.cell_xy == START and n.offset == pytest.approx(0.30)   # no cambió de celda
+    n._on_cmd(msgs.NavCommand(mode=msgs.NavCommand.RETURN))
+    assert n.phase == Phase.BACKUP and not n._dep    # vuelve marcha atrás lo avanzado
+    n.destroy_node()
+
+
+def test_deposit_gives_up_without_seeing_basket():
+    from caid_navigation.navigation_node import NavigationNode
+    from std_msgs.msg import Float32MultiArray
+    if not rclpy.ok():
+        rclpy.init()
+    n = NavigationNode()
+    clock = [10.0]
+    n._now = lambda: clock[0]
+    n.on_esp = True
+    n._on_motion_state(Float32MultiArray(data=[0.0] * 8))
+    n._on_cmd(msgs.NavCommand(mode=msgs.NavCommand.DEPOSIT, target_color='blue'))
+    clock[0] += n.dep_wait + 0.1
+    n._step_approach(0.05, 0)
+    assert n.status == msgs.NavStatus.APPROACH_FAILED
+    n.destroy_node()
+
+
+def test_deposit_stops_by_camera_when_front_does_not_measure():
+    from caid_navigation.navigation_node import NavigationNode
+    from geometry_msgs.msg import Point
+    from std_msgs.msg import Float32MultiArray
+    if not rclpy.ok():
+        rclpy.init()
+    n = NavigationNode()
+    clock = [10.0]
+    n._now = lambda: clock[0]
+    n.on_esp = True
+    n._on_motion_state(Float32MultiArray(data=[0.0] * 8))
+    n._imu_ok, n._yaw_now, n.yaw_target = (lambda: True), (lambda: 0.0), 0.0
+    n._enc_ok = lambda: True
+    n._on_cmd(msgs.NavCommand(mode=msgs.NavCommand.DEPOSIT, target_color='green'))
+    n.front, n._front_steady = None, 0               # el frontal no lo mide
+    d = msgs.DepositDetection(found=True, position_valid=True, color='green',
+                              position=Point(x=0.30, y=0.0, z=0.0))
+    n._on_deposit(d)
+    n._denc = 0.0
+    n._step_approach(0.05, 0)
+    assert n.status == msgs.NavStatus.APPROACHING     # cámara: 30 - 8 = 22 cm
+    clock[0] += 2.0                                   # detección vieja: sigue con lo avanzado
+    n._denc = 0.17
+    n._step_approach(0.05, 0)                          # 30 - 17 - 8 = 5 cm
+    assert n.status == msgs.NavStatus.APPROACH_DONE
+    assert 'cámara' in n.detail
+    n.destroy_node()
+
+
+def test_cube_approach_stops_by_camera_when_front_misses_cube():
+    from caid_navigation.navigation_node import NavigationNode
+    from geometry_msgs.msg import Point
+    from std_msgs.msg import Float32MultiArray
+    if not rclpy.ok():
+        rclpy.init()
+    n = NavigationNode()
+    clock = [10.0]
+    n._now = lambda: clock[0]
+    n.on_esp, n.app_us, n.app_stop_early = True, True, 0.0
+    n._on_motion_state(Float32MultiArray(data=[0.0] * 8))
+    n._imu_ok, n._yaw_now, n.yaw_target = (lambda: True), (lambda: 0.0), 0.0
+    n._enc_ok = lambda: True
+    n._on_cmd(msgs.NavCommand(mode=msgs.NavCommand.APPROACH, target_color='red'))
+    n.front, n._front_steady = 0.60, 5               # el haz pasa de largo: lee la pared
+    c = msgs.CubeDetection(found=True, position_valid=True, color='red', confidence=0.9,
+                           position=Point(x=0.30, y=0.0, z=0.0))
+    n._on_cube(c)
+    n._denc = 0.0
+    n._step_approach(0.05, 0)
+    assert n.status == msgs.NavStatus.APPROACHING     # cámara: 30 - 8 = 22 cm
+    clock[0] += 0.3
+    n._denc = 0.15
+    n._step_approach(0.05, 0)                          # suma lo avanzado (sigue derecho)
+    n._denc = 0.0
+    n._step_approach(0.05, 0)                          # 30 - 15 - 8 = 7 cm: falta
+    assert n.status == msgs.NavStatus.APPROACHING
+    n._denc = 0.02
+    n._step_approach(0.05, 0)
+    n._denc = 0.0
+    n._step_approach(0.05, 0)                          # 30 - 17 - 8 = 5 cm: llegó
+    assert n.status == msgs.NavStatus.APPROACH_DONE and 'cámara' in n.detail
+    n.destroy_node()

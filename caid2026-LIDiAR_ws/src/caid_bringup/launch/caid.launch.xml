@@ -76,6 +76,7 @@
   </node>
   <node pkg="caid_navigation"   exec="navigation_node"   output="screen" if="$(var navigation)">
     <param from="$(var params)"/>
+    <param name="arm_mode" value="$(var arm_mode)"/>
   </node>
   <node pkg="caid_navigation"   exec="nav_decision_node" output="screen" if="$(var nav_decision)">
     <param from="$(var params)"/>

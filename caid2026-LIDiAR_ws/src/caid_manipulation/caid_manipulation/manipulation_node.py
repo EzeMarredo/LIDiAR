@@ -74,7 +74,7 @@ class ManipulationNode(Node):
         self.pose_home = self._plist('poses.home', [90.0, 150.0, 30.0])
         self.pose_carry = self._plist('poses.carry', [90.0, 120.0, 60.0])
         self.pose_place = self._plist('poses.place', [90.0, 100.0, 80.0])
-        self.pose_grasp = self._plist('poses.grasp', [90.0, 120.0, 70.0])
+        self.pose_grasp = self._plist('poses.grasp', [90.0, 170.0, 70.0])
         self.grasp_mode = str(self._p('grasp.mode', 'ik'))           # pose | ik
         self.sequential = bool(self._p('motion.sequential', True))
         order = [str(j) for j in self._p('motion.order', list(JOINTS))]

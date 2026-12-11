@@ -84,11 +84,14 @@ class MissionNode(Node):
 
         self.arm_hold = bool(self.declare_parameter('arm_hold.enabled', True).value)
         self.hold_home = [float(v) for v in self.declare_parameter(
-            'arm_hold.home', [90.0, 70.0, 70.0, 150.0], dyn).value]
+            'arm_hold.home', [90.0, 80.0, 70.0, 150.0], dyn).value]
         self.hold_carry = [float(v) for v in self.declare_parameter(
-            'arm_hold.carry', [90.0, 70.0, 70.0, 85.0], dyn).value]
+            'arm_hold.carry', [90.0, 80.0, 70.0, 85.0], dyn).value]
         self._arm_state = None
         self._hold_sent = (None, 0.0)       # (comando, t)
+        # el operador movió el brazo desde el panel (/arm/operator): no se lo lleva a la
+        # postura del recorrido mientras siga este estado de la misión
+        self._op_arm_state = None
 
         self.m = Mission(p)
         self.cubes: Dict[str, CubeDetection] = {}      # última detección válida por color
@@ -110,6 +113,7 @@ class MissionNode(Node):
         self.create_subscription(Empty, '/mission/stop', self.on_stop, 10)
         self.create_subscription(Bool, '/mission/manual_done', self.on_manual, 10)
         self.pub_arm = self.create_publisher(Float32MultiArray, '/arm/command', 10)
+        self.create_subscription(Empty, '/arm/operator', self._on_arm_operator, 10)
         self.create_subscription(Float32MultiArray, '/arm/state', self._on_arm_state,
                                  qos_profile_sensor_data)
         self.arm = ActionClient(self, PickPlace, 'pick_place')
@@ -204,10 +208,20 @@ class MissionNode(Node):
         if len(msg.data) >= 4:
             self._arm_state = [float(x) for x in msg.data[:4]]
 
+    def _on_arm_operator(self, _msg):
+        if self._op_arm_state != self.m.state:
+            self.get_logger().info('brazo: lo mueve el operador (no lo llevo a la postura '
+                                   'del recorrido hasta el próximo estado)')
+        self._op_arm_state = self.m.state
+
     def _hold_target(self):
         if not self.arm_hold:
             return None
         s = self.m.state
+        if self._op_arm_state is not None:
+            if s == self._op_arm_state:
+                return None                        # el operador manda el brazo
+            self._op_arm_state = None
         if s in (EXPLORE, APPROACH, RETURN):
             return self.hold_home
         if s == DELIVER:

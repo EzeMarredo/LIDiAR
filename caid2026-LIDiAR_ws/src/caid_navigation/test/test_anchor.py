@@ -134,3 +134,52 @@ def test_trail_with_a_wall_is_dropped_and_not_followed_again(node):
     node.edges.discard(edge((0, 2), (1, 2)))     # había pared: se sacó del mapa
     assert node._trail_next() is None
     assert node._trail == []
+
+
+def test_map_once_keeps_known_walls_on_a_later_pass(node):
+    # 11/12: al volver a pasar, la celda un poco corrida hacía ver pasajes y paredes
+    # que no existían y el mapa se rearmaba mal
+    _known_map(node)
+    node.anchor = False
+    node.cell_xy, node.heading = (0, 2), 0
+    node._visits[(0, 2)] = 1
+    _see(node, OPEN, WALL, OPEN)                 # primera pasada: lo que ve el sensor
+    assert sorted(node._sense_cell()) == [0, 1]
+    node._visits[(0, 2)] = 2
+    _see(node, WALL, OPEN, WALL)                 # segunda pasada: lecturas al revés
+    assert sorted(node._sense_cell()) == [0, 1]  # manda el mapa
+    assert edge((0, 2), (-1, 2)) in node.walls
+
+
+def test_map_once_off_uses_sensors(node):
+    _known_map(node)
+    node.anchor, node.map_once = False, False
+    node.cell_xy, node.heading = (0, 2), 0
+    node._visits[(0, 2)] = 1
+    _see(node, OPEN, WALL, OPEN)
+    node._sense_cell()
+    node._visits[(0, 2)] = 2
+    _see(node, WALL, OPEN, WALL)
+    assert node._sense_cell() == [-1]
+
+
+def test_something_in_front_of_start_on_return_is_arrival(node):
+    """Volviendo, el canasto en la entrada frena al robot en (0,1): llegó, no es pared."""
+    node._reset_map()
+    node.edges.add(edge(START, (0, 1)))
+    node.visited.add((0, 1))
+    node.cell_xy, node.heading, node.offset = (0, 1), 2, 0.05
+    node.mode, node.goal = msgs.NavCommand.RETURN, START
+    node._arrive(by_wall=True)
+    assert edge(START, (0, 1)) in node.edges
+    assert edge(START, (0, 1)) not in node.walls
+    assert node.status == msgs.NavStatus.AT_START
+    assert node.mode == msgs.NavCommand.HOLD
+
+
+def test_wall_in_front_while_exploring_is_still_a_wall(node):
+    node._reset_map()
+    node.edges.add(edge((0, 1), (0, 2)))
+    node.cell_xy, node.heading, node.offset = (0, 1), 0, 0.05
+    node._arrive(by_wall=True)
+    assert edge((0, 1), (0, 2)) in node.walls
