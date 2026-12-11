@@ -43,11 +43,11 @@ except ImportError:          # sudo apt install python3-pil python3-pil.imagetk
 CAM_HOST = '192.168.1.60'                   # IP fija en la red LIDIAR (otra red: lidiar-cam.local)
 
 # (nombre, mínimo, máximo, home) — mismos límites que arm.c del firmware.
-# Base 0 = derecha (sin zona prohibida). Hombro 80 arriba (170 abajo), codo 30 arriba,
+# Base 0 = derecha (sin zona prohibida). Hombro 70 arriba, codo 30 arriba,
 # pinza 0..180 (85 cerrada / 150 abierta con el horn actual).
 ARM_JOINTS = [
     ('BASE', 0, 170, 90),
-    ('HOMBRO', 80, 170, 80),
+    ('HOMBRO', 70, 160, 70),
     ('CODO', 30, 70, 70),
     ('PINZA', 0, 180, 150),
 ]

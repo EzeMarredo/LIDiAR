@@ -38,11 +38,11 @@ static const gpio_num_t s_pin[N_SERVOS]  = { ARM_BASE_PIN, ARM_SHOULDER_PIN,
 // Limites medidos en el robot (grados de servo):
 //   base   0 (derecha) .. 170 (izquierda). Entre 65 y 120 el brazo puede tapar la
 //          ESP32-CAM: ya no se bloquea (lo maneja el operador)
-//   hombro 80 (arriba) .. 170 (abajo)    codo 30 (arriba) .. 70 (abajo)
+//   hombro 70 (arriba) .. 160 (abajo)    codo 30 (arriba) .. 70 (abajo)
 //   pinza  0 .. 180 libre (cerrada ~85, abierta ~150 con el horn actual)
-static const float      s_min[N_SERVOS]  = {   0.0f,  80.0f,  30.0f,   0.0f };
-static const float      s_max[N_SERVOS]  = { 170.0f, 170.0f,  70.0f, 180.0f };
-static const float      s_home[N_SERVOS] = {  90.0f,  80.0f,  70.0f, 150.0f };   // inicial
+static const float      s_min[N_SERVOS]  = {   0.0f,  70.0f,  30.0f,   0.0f };
+static const float      s_max[N_SERVOS]  = { 170.0f, 160.0f,  70.0f, 180.0f };
+static const float      s_home[N_SERVOS] = {  90.0f,  70.0f,  70.0f, 150.0f };   // inicial
 static const float      s_speed[N_SERVOS] = { ARM_SPEED_DEG_S, ARM_SPEED_DEG_S,
                                               ARM_SPEED_DEG_S, ARM_GRIPPER_SPEED_DEG_S };
 

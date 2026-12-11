@@ -10,10 +10,10 @@ manipulation_node:
     # Ángulos de servo (grados), siempre en orden [base, hombro, codo] (+ pinza aparte).
     # Base: 0 = derecha, 170 = izquierda. Entre 65 y 120 el brazo tapa la ESP32-CAM:
     # solo se permite 90 (al frente; con hombro y codo arriba pasa por encima de ella).
-    # Hombro: 80 arriba, 170 abajo. Codo: 30 arriba, 70 abajo. Pinza: 85 cerrada, 150 abierta.
+    # Hombro: 70 arriba, 160 abajo. Codo: 30 arriba, 70 abajo. Pinza: 85 cerrada, 150 abierta.
     servo:
       base:     {offset_deg: 90.0, sign: 1.0,  min_deg: 0.0,  max_deg: 170.0}
-      shoulder: {offset_deg: 0.0,  sign: 1.0,  min_deg: 80.0, max_deg: 170.0}
+      shoulder: {offset_deg: 0.0,  sign: 1.0,  min_deg: 70.0, max_deg: 160.0}
       elbow:    {offset_deg: 0.0,  sign: -1.0, min_deg: 30.0, max_deg: 70.0}
     base: {keepout: [0.0, 0.0], allowed: [90.0]}   # sin zona prohibida (antes 65-120 por la cámara)
     gripper: {open_deg: 150.0, closed_deg: 85.0, time: 1.6}   # la pinza va a 45°/s (rampa en arm.c)
@@ -23,11 +23,11 @@ manipulation_node:
     # (motion.order_return: hombro, codo, base) y con la pinza cerrada hasta el inicio.
     grasp: {mode: pose}
     poses:
-      home:  [90.0, 80.0, 70.0]      # inicial (pinza abierta)
-      grasp: [90.0, 170.0, 70.0]     # agarre de frente (cubo a 8 cm del frontal)
+      home:  [90.0, 70.0, 70.0]      # inicial (pinza abierta)
+      grasp: [90.0, 120.0, 70.0]     # agarre de frente (cubo a 8 cm del frontal)
       # agarre de costado (approach.mode side): [30.0, 110.0, 40.0]
-      carry: [90.0, 80.0, 70.0]      # levantar y llevar el cubo (pinza cerrada, 85)
-      place: [90.0, 160.0, 70.0]     # dejarlo: hombro 160 = arriba del canasto (11/12, cae adentro); abre la pinza a 150
+      carry: [90.0, 70.0, 70.0]      # levantar y llevar el cubo (pinza cerrada, 85)
+      place: [90.0, 120.0, 70.0]     # dejarlo: baja cerrada y abre la pinza a 150
     approach_height: 0.04
     grasp_z_offset: 0.0         # perception ya da el centro del cubo
     place_height: 0.05
@@ -97,24 +97,10 @@ perception_node:
     tracker.gate_px: 60.0
     deposit.enabled: true
     deposit.min_area_px: 4000
-    deposit.strip_fallback: true      # si YOLO no ve el canasto, busca la tira de colores
-    # Canasto (medido 11/12): tira de 34 x 9.4 cm, zonas azul 11.5 | verde 11 | rojo 11.5.
-    # Hay uno solo: se queda con una tira (no el reflejo ni un recuadro de más) y además
-    # de las zonas publica el canasto entero (color vacío, deposit_id 0; panel "entero").
-    # la cámara ve el azul marino casi gris (10/12): con dos zonas a la vista se calcula
-    # la tercera por la forma de la tira (strip_order de izquierda a derecha, de frente)
-    deposit.complete_strip: true
-    deposit.strip_order: [blue, green, red]
-    deposit.cube_group_colors: 3      # tantos cubos juntos de colores distintos = el depósito (2 si ve solo una parte)
-    # m: "cubo" más ancho (proyectado al piso) = zona del canasto (cubo 2 cm, zona 11.3 x 9.4,
-    # canasto 33.7 x 9.4). APAGADO (0.0): un cubo arriba de una columna, proyectado al
-    # piso, parece mucho más ancho y lejos y se volvía "canasto" (9/12: lo perdía).
-    deposit.zone_min_width: 0.0
     detector: yolo                    # yolo (YOLO + geometría) | hsv (solo color)
     max_image_age: 0.3                # s: imágenes más viejas se saltean (evita el lag)
     yolo.model: package://caid_perception/models/best.onnx   # onnxruntime-gpu (CUDA)
     yolo.conf: 0.35
-    yolo.basket_conf: 0.15            # canasto ('caja'): en el piso sale con poca confianza
     yolo.iou: 0.5
     yolo.threads: 0                   # 0 = todos los núcleos
     yolo.hybrid.roi_pad: 0.15
@@ -189,8 +175,8 @@ mission_node:
     # brazo durante el recorrido (explorar, acercarse, volver): posición inicial; llevando
     # el cubo, carry con la pinza cerrada. De a un servo: base, hombro, codo, pinza.
     arm_hold.enabled: true
-    arm_hold.home: [90.0, 80.0, 70.0, 150.0]
-    arm_hold.carry: [90.0, 80.0, 70.0, 85.0]
+    arm_hold.home: [90.0, 70.0, 70.0, 150.0]
+    arm_hold.carry: [90.0, 70.0, 70.0, 85.0]
     # cubo de otro color pendiente a la vista: va por él aunque esté siguiendo flechas de
     # otro color, lo lleva y después retoma (false = lo ignora)
     opportunistic: true
@@ -227,10 +213,6 @@ mission_node:
     # base_link, con el robot parado donde queda al volver (AT_START). Medirlos
     # en la pista. Sin punto configurado se usa la postura fija poses.place.
     deposit.frame: base_link
-    # brazo automático: se acerca al canasto de su color antes de dejar el cubo y
-    # después vuelve marcha atrás al inicio (navigation_node deposit.*). false: lo deja
-    # desde donde frenó al volver (10/12: quedaba a ~55 cm y caía afuera).
-    deposit_approach: true
     # deposit.points.red:   [0.18, 0.08, 0.06]
     # deposit.points.green: [0.18, 0.00, 0.06]
     # deposit.points.blue:  [0.18, -0.08, 0.06]
@@ -295,9 +277,6 @@ navigation_node:
       front_stuck_dist: 0.30           # 0.15 saltaba con lecturas reales (3/12: 8 veces)
       front_stuck_tol: 0.05
       front_stuck_max: 1.0
-      # los TRES ultrasónicos fijos y a menos de esto entre sí mientras avanza (10/12:
-      # 60/56/59 cm, sin alimentación; chocó una pared): freno y espero. 0 = apagado
-      us_frozen_spread: 0.10
       # Anclaje: al sensar una celda se compara lo que se ve con lo que el mapa ya sabía.
       # Si la celda estimada contradice en anchor_min_bad lados y una sola vecina ya
       # recorrida coincide en anchor_min_good (sin contradicciones), se reubica ahí. En
@@ -306,7 +285,6 @@ navigation_node:
       anchor: true
       anchor_min_bad: 2
       anchor_min_good: 3
-      map_once: true                 # lo ya mapeado no lo cambian los sensores al volver a pasar
       # los dos laterales más lejos que esto (m) = afuera del laberinto: vuelve.
       # Debe ser más que el pasillo lateral más largo que se vea desde un cruce.
       outside_dist: 1.6
@@ -470,26 +448,21 @@ navigation_node:
       # blind_x / blind_time: de cerca la cámara lo pierde; si lo vio a menos de blind_x
       # m hace menos de blind_time s, sigue derecho hacia él hasta que el frontal lo mida.
       use_front: true
-      us_target: 0.065               # 10/12: a 8 cm quedaba lejos para la pinza
-      us_min: 0.060
-      us_max: 0.070
+      us_target: 0.080
+      us_min: 0.075
+      us_max: 0.085
       us_range: 0.25
       us_timeout: 15.0
       blind_x: 0.45
       blind_time: 3.0
       keep_going: 1.5                # s que sigue hacia el cubo sin una detección nueva
-      # la cámara también mide: x del cubo - lo avanzado - us_x (el frontal está 8 cm
-      # adelante del centro) = lo que debería leer el frontal. Si dice que llegó, frena
-      # aunque el frontal no lo mida; en el ajuste fino, si se pasó cam_margin, frena.
-      us_x: 0.0815
-      cam_margin: 0.03
       # Brazo MANUAL: frena antes del cubo y te pasa el control (no choca el soporte).
       # stop_early: el mínimo de las últimas 5 lecturas del frontal (m); un eco perdido
       # lee "lejos" y no engaña. stop_cam_x: x del cubo según la cámara (desde el centro
       # del robot) menos lo que avanzó desde que lo vio. Con brazo automático: 0.0
       # (vuelve al ajuste fino hasta us_target).
-      stop_early: 0.10               # frontal (m): ~10 cm del cubo
-      stop_cam_x: 0.16               # x del centro del cubo en base_link: ~8 cm del frente (8.15 + 8)
+      stop_early: 0.18
+      stop_cam_x: 0.30
       grasp_distance: 0.15           # x del cubo en base_link para que el brazo llegue (use_front false)
       tolerance: 0.03                # 1 cm era imposible con >= 60 % de potencia mínima
       overshoot_max: 0.05            # pasarse hasta 5 cm también vale (el brazo llega): no retrocede
@@ -502,16 +475,4 @@ navigation_node:
       fresh: 0.5                     # una detección más vieja que esto no se usa
       lost_timeout: 2.0
       min_confidence: 0.35           # igual que cube_min_confidence de mission_node (YOLO)
-    # Canasto (brazo automático, mission_node deposit_approach): en el inicio apunta a
-    # la zona de su color con la cámara, avanza y frena con el frontal a us_min..us_max
-    # de la pared del canasto; después deja el cubo con poses.place y vuelve marcha
-    # atrás lo mismo que avanzó. MEDIR: con el robot frenado así, poses.place tiene que
-    # soltar el cubo adentro del canasto. max_dist: si avanzó esto sin que el frontal
-    # lo mida, lo deja desde ahí. wait: s sin ver el canasto antes de rendirse.
-    # La cámara también mide (x de la zona - lo avanzado - us_x = lo que debería leer el
-    # frontal): si dice que llegó y el frontal no lo midió, frena igual; en el ajuste
-    # fino, si dice que se pasó más de cam_margin de us_min, frena.
-    deposit: {us_target: 0.06, us_min: 0.05, us_max: 0.07, us_range: 0.20,
-              max_speed: 0.10, max_dist: 0.80, wait: 3.0, fresh: 1.0, timeout: 15.0,
-              us_x: 0.0815, cam_margin: 0.03}
     tf: {publish: true, map_frame: map, base_frame: base_footprint}

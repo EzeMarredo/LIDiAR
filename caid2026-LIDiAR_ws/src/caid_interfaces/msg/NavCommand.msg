@@ -4,7 +4,6 @@ uint8 EXPLORE  = 1              # buscar el cubo de target_color
 uint8 APPROACH = 2              # acercarse al cubo de target_color hasta la distancia de agarre
 uint8 RETURN   = 3              # volver a la zona de inicio (celda 0,0)
 uint8 GOTO     = 4              # ir a la celda (goal_x, goal_y)
-uint8 DEPOSIT  = 5              # en el inicio: acercarse al canasto de target_color (APPROACH_DONE)
 
 uint8 mode
 string target_color             # EXPLORE / APPROACH: "red" | "green" | "blue"

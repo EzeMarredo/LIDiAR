@@ -59,7 +59,7 @@ import json
 import math
 
 from caid_interfaces.msg import (ArrowDetection, ArrowDetectionArray, CubeDetection,
-                                 DepositDetection, NavCommand, NavStatus)
+                                 NavCommand, NavStatus)
 from caid_navigation import esp_motion
 from geometry_msgs.msg import TransformStamped, Twist
 from rcl_interfaces.msg import ParameterDescriptor, SetParametersResult
@@ -165,12 +165,6 @@ class NavigationNode(Node):
         self.front_stuck_dist = float(self._p('maze.front_stuck_dist', 0.30))
         self.front_stuck_tol = float(self._p('maze.front_stuck_tol', 0.05))
         self.front_stuck_max = float(self._p('maze.front_stuck_max', 1.0))
-        # Los TRES congelados (10/12: frontal 60, izq 56, der 59 sin moverse mientras
-        # avanzaba en un pasillo; se apagó la cámara a la vez = sin alimentación): no es
-        # un frontal pegado, el robot está a ciegas. Frontal pegado + laterales que
-        # tampoco cambiaron + los tres a menos de us_frozen_spread entre sí -> pausa
-        # (como sin datos de la ESP) hasta que alguno cambie. 0 = apagado.
-        self.us_frozen_spread = float(self._p('maze.us_frozen_spread', 0.10))
         # Anclaje: al sensar una celda ya conocida se compara lo que se ve con el mapa.
         # Si la celda estimada contradice en anchor_min_bad lados y UNA sola vecina ya
         # recorrida coincide (0 contradicciones, anchor_min_good lados confirmados), el
@@ -179,12 +173,6 @@ class NavigationNode(Node):
         self.anchor = bool(self._p('maze.anchor', True))
         self.anchor_min_bad = int(self._p('maze.anchor_min_bad', 2))
         self.anchor_min_good = int(self._p('maze.anchor_min_good', 3))
-        # mapear una sola vez: lo que ya se vio de una celda en una pasada anterior no lo
-        # cambia lo que ven los sensores al volver a pasar (con la celda un poco corrida
-        # inventaba pasajes y paredes y el mapa se rearmaba mal, sobre todo a la vuelta).
-        # Solo se completan los lados que el mapa todavía no sabe; las diferencias las
-        # usa el anclaje para corregir la celda. Trabarse sigue cerrando pasos.
-        self.map_once = bool(self._p('maze.map_once', True))
         self._anchors = 0
         self.side_target = float(self._p('maze.side_target', 0.06))
         self.learn_side = bool(self._p('maze.learn_side_target', True))
@@ -363,36 +351,7 @@ class NavigationNode(Node):
         self.app_us_max = float(self._p('approach.us_max', 0.065))
         self.app_us_range = float(self._p('approach.us_range', 0.25))
         self.app_us_timeout = float(self._p('approach.us_timeout', 15.0))
-        # Brazo automático: la cámara también mide (x del cubo menos lo que avanzó desde
-        # esa detección, menos us_x = lo que debería leer el frontal). Si dice que llegó
-        # frena aunque el frontal no lo haya medido (un cubo chico se le escapa al haz);
-        # en el ajuste fino, si dice que se pasó más de cam_margin de us_min, frena.
-        self.app_us_x = float(self._p('approach.us_x', 0.0815))
-        self.app_cam_margin = float(self._p('approach.cam_margin', 0.03))
         self._app_us_t0 = None
-        # Canasto (NavCommand.DEPOSIT, en el inicio con el cubo): apunta a la zona de su
-        # color con la cámara, avanza y frena con el frontal en dep.us_min..us_max (la
-        # pared del canasto). El avance queda en offset (no pasa a otra celda): con el
-        # RETURN siguiente retrocede lo mismo y queda donde estaba.
-        self.dep_us_target = float(self._p('deposit.us_target', 0.06))
-        self.dep_us_min = float(self._p('deposit.us_min', 0.05))
-        self.dep_us_max = float(self._p('deposit.us_max', 0.07))
-        self.dep_us_range = float(self._p('deposit.us_range', 0.20))
-        self.dep_speed = float(self._p('deposit.max_speed', 0.10))
-        self.dep_max_dist = float(self._p('deposit.max_dist', 0.80))
-        self.dep_wait = float(self._p('deposit.wait', 3.0))
-        self.dep_fresh = float(self._p('deposit.fresh', 1.0))
-        self.dep_timeout = float(self._p('deposit.timeout', 15.0))
-        # La cámara también mide: x de la zona (base_link) menos lo que avanzó desde esa
-        # detección, menos us_x (el frontal está adelante del centro) = lo que debería
-        # leer el frontal. 10/12: cámara 0.59 - 0.08 = 0.51, frontal 0.52. Si la cámara
-        # dice que ya llegó (o que se pasó, en el ajuste fino) frena aunque el frontal
-        # no lo mida.
-        self.dep_us_x = float(self._p('deposit.us_x', 0.0815))
-        self.dep_cam_margin = float(self._p('deposit.cam_margin', 0.03))
-        self._dep_cam = None            # (t de la detección, x, offset en ese momento)
-        self._dep = False               # el APPROACH en curso es al canasto
-        self.deposits = {}              # color -> (t, x, y) en base_link
         self._app_yaw = None            # rumbo que apunta al cubo (agarre frontal)
         self._app_det_t = None
         # cámara sin ver el cubo de cerca: sigue derecho si lo vio a menos de blind_x m
@@ -404,11 +363,7 @@ class NavigationNode(Node):
         # llegar a us_target). Frontal: el MÍNIMO de las últimas lecturas (un eco
         # perdido lee "lejos", no "cerca"). Cámara: x del cubo cuando lo vio menos lo
         # que avanzó desde entonces. 0 = como antes (ajuste fino hasta us_target).
-        self.app_stop_early_cfg = float(self._p('approach.stop_early', 0.0))
-        # Brazo AUTOMÁTICO: la garra baja con la postura fija, el cubo tiene que quedar
-        # a us_target del frontal (no a stop_early): sin frenado temprano. arm_mode lo
-        # pasa el launch y nav_monitor lo cambia en vivo junto con el de la misión.
-        self._set_arm_mode(self._p('arm_mode', 'manual'))
+        self.app_stop_early = float(self._p('approach.stop_early', 0.0))
         self.app_stop_cam = float(self._p('approach.stop_cam_x', 0.30))
         self._app_cam = None            # (t de la detección, avance en ese momento)
         # Agarre de COSTADO (approach.mode: side): con la cámara al frente se acerca
@@ -492,7 +447,6 @@ class NavigationNode(Node):
         self._front_raw_prev = None                     # lectura frontal anterior
         self._front_stuck_ref = None                    # (lectura, avance de las ruedas)
         self._front_stuck_val = None                    # lectura pegada que se ignora
-        self._us_frozen = None                          # (f, l, r) congelados: pausa
         self._front_steady = 0                          # lecturas seguidas sin saltos
         self._us_t = None                               # última lectura ultrasónica
         self._waiting_us = False
@@ -586,7 +540,6 @@ class NavigationNode(Node):
         self.create_subscription(Imu, '/imu', self._on_imu, qos_profile_sensor_data)
         self.create_subscription(ArrowDetectionArray, '/perception/arrows', self._on_arrows, 10)
         self.create_subscription(CubeDetection, '/perception/cube', self._on_cube, 10)
-        self.create_subscription(DepositDetection, '/perception/deposit', self._on_deposit, 10)
         self.create_subscription(NavCommand, '/navigation/command', self._on_cmd, 10)
         self.create_subscription(String, '/mission/pending', self._on_pending, 10)
         self.create_timer(1.0 / self.rate, self._loop)
@@ -615,8 +568,6 @@ class NavigationNode(Node):
                     return SetParametersResult(successful=False,
                                                reason=f'fuera de rango ({lo}-{hi} m/s)')
         for p in params:
-            if p.name == 'arm_mode':
-                self._set_arm_mode(p.value)
             if p.name == 'speed.linear':
                 self.v_cruise = float(p.value)
                 # la escala de velocidad aprendida es para la velocidad de antes: se
@@ -624,12 +575,6 @@ class NavigationNode(Node):
                 self._front_prev = None
                 self.get_logger().info(f'velocidad de avance: {self.v_cruise:.2f} m/s')
         return SetParametersResult(successful=True)
-
-    def _set_arm_mode(self, mode):
-        auto = str(mode).strip().lower() == 'auto'
-        self.app_stop_early = 0.0 if auto else self.app_stop_early_cfg
-        txt = 'automático: ajuste fino hasta us_target' if auto else 'manual'
-        self.get_logger().info(f'brazo {txt} (stop_early {self.app_stop_early:.2f} m)')
 
     # ================= helpers =================
     def _p(self, name, default):
@@ -702,7 +647,6 @@ class NavigationNode(Node):
         self._visits = None
         self._reset_pose()
         self._visits = {START: 1}   # veces que se entró a cada celda (anclaje)
-        self._sensed = {}           # celda -> pasada (_visits) en que se la miró por última vez
         self.visited = {START}
         # La entrada siempre está abierta (por definición). Antes dependía del
         # frontal: con el robot un poco adelantado leía 44 cm < front_wall_max,
@@ -1030,12 +974,6 @@ class NavigationNode(Node):
         if len(msg.data) < 3:
             return
         self.front, self.left, self.right = [d if d >= 0.0 else None for d in msg.data[:3]]
-        if self._us_frozen is not None:
-            tol = self.front_stuck_tol
-            if any(v is None or abs(v - z) > tol
-                   for v, z in zip((self.front, self.left, self.right), self._us_frozen)):
-                self._us_frozen = None
-                self.get_logger().info('ultrasónicos: vuelven a medir')
         self.front = self._front_unstuck(self.front)
         self._us_t = self._now()
         self._us_count += 1
@@ -1120,15 +1058,7 @@ class NavigationNode(Node):
         d = self._enc[0] * self.enc_scale
         ref = self._front_stuck_ref
         if ref is None or ref[0] - f > self.front_stuck_tol or f - ref[0] > self.front_stuck_tol:
-            # se acercó (o saltó): medir desde acá
-            self._front_stuck_ref = (f, d, self.left, self.right)
-            return f
-        if d - ref[1] >= self.front_stuck_dist and self._us_all_frozen(f, ref):
-            self._us_frozen, self._front_stuck_ref = (f, self.left, self.right), None
-            self.get_logger().error(
-                f'ultrasónicos CONGELADOS (frontal {f * 100:.0f}, izq {self.left * 100:.0f}, '
-                f'der {self.right * 100:.0f} cm sin cambiar en {(d - ref[1]) * 100:.0f} cm de '
-                f'avance): freno — revisar la alimentación de los sensores')
+            self._front_stuck_ref = (f, d)      # se acercó (o saltó): medir desde acá
             return f
         if d - ref[1] >= self.front_stuck_dist:
             self._front_stuck_val, self._front_stuck_ref = f, None
@@ -1143,17 +1073,6 @@ class NavigationNode(Node):
                     self._us_hist[i] = (FRONT_FREE, hl, hr)
             return FRONT_FREE
         return f
-
-    def _us_all_frozen(self, f, ref):
-        """Los tres ultrasónicos fijos y casi iguales mientras avanzaba (sin alimentación)."""
-        if self.us_frozen_spread <= 0.0:
-            return False
-        l, r, l0, r0 = self.left, self.right, ref[2], ref[3]
-        if None in (l, r, l0, r0):
-            return False
-        tol = self.front_stuck_tol
-        return (abs(l - l0) <= tol and abs(r - r0) <= tol
-                and max(f, l, r) - min(f, l, r) <= self.us_frozen_spread)
 
     def _front_trusted(self):
         """
@@ -1418,11 +1337,6 @@ class NavigationNode(Node):
                     self.cube_cells[color] = cell
                     self.get_logger().info(f'Cubo {color} en {cell}')
 
-    def _on_deposit(self, msg):
-        color = msg.color.strip().lower()
-        if msg.found and msg.position_valid and color:
-            self.deposits[color] = (self._now(), msg.position.x, msg.position.y)
-
     def _point_cell(self, x, y):
         """Celda que contiene el punto (x, y) de base_link."""
         c = self.cell
@@ -1444,22 +1358,16 @@ class NavigationNode(Node):
             self.mode = m
             self.status, self.detail = NavStatus.HOLDING, 'HOLD por comando'
             self._start(Phase.HOLD)
-        elif m in (NavCommand.APPROACH, NavCommand.DEPOSIT):
-            self._dep = m == NavCommand.DEPOSIT
-            self._dep_cam = None
-            m = NavCommand.APPROACH
+        elif m == NavCommand.APPROACH:
             self.mode = m
             self._app_us_t0 = None
             self._app_yaw, self._app_det_t = None, None
             self._app_cam = None
             self._side_phase, self._side_cam_t, self._side_pulse = None, None, None
             self._side_backoff_n, self._side_track_pan, self._sf = 0, None, None
-            self.status, self.detail = NavStatus.APPROACHING, (
-                f'acercándome al canasto {self.target}' if self._dep
-                else f'acercándome al cubo {self.target}')
+            self.status, self.detail = NavStatus.APPROACHING, f'acercándome al cubo {self.target}'
             self._start(Phase.APPROACH)
         elif m in (NavCommand.EXPLORE, NavCommand.RETURN, NavCommand.GOTO):
-            self._dep = False
             self.mode = m
             if m == NavCommand.EXPLORE:
                 self.arrows_used = set()
@@ -1648,8 +1556,7 @@ class NavigationNode(Node):
         # antes de que llegue la pausa
         imu_lost = (self.turn_mode == 'imu' and imu_age is not None
                     and self.imu_timeout < imu_age <= self.imu_timeout + self.link_imu_wait)
-        frozen = self._us_frozen is not None
-        lost = us_lost or imu_lost or frozen
+        lost = us_lost or imu_lost
         if lost:
             self._phase_t0 += dt        # en pausa no corre el timeout del giro
             self._turn_prog_t += dt
@@ -1657,10 +1564,8 @@ class NavigationNode(Node):
                 self._link_paused = True
                 self._pause_detail = self.detail
                 que = ' y '.join(n for n, f in (('ultrasónicos', us_lost), ('IMU', imu_lost)) if f)
-                self.detail = (f'sin datos de la ESP32 ({que}): pausa' if que else
-                               'ultrasónicos congelados (¿alimentación?): freno y espero')
-                if que:
-                    self.get_logger().warn(f'Sin datos de la ESP32 ({que}): freno y espero')
+                self.detail = f'sin datos de la ESP32 ({que}): pausa'
+                self.get_logger().warn(f'Sin datos de la ESP32 ({que}): freno y espero')
         elif self._link_paused:
             self._link_paused = False
             self.detail = self._pause_detail
@@ -1828,20 +1733,6 @@ class NavigationNode(Node):
 
     def _arrive(self, by_wall):
         """Llegó al centro de una celda. Devuelve None si sigue de largo por un pasillo."""
-        if (by_wall and self.offset < self.cell / 2.0
-                and step(self.cell_xy, self.heading) == START
-                and self.mode in (NavCommand.RETURN, NavCommand.GOTO) and self.goal == START):
-            # volviendo, frenó con algo adelante justo antes del INICIO: es el canasto
-            # o lo que haya en la zona de inicio, no una pared (la entrada siempre está
-            # abierta). Antes sacaba ese paso del mapa, se quedaba sin camino y se
-            # perdía siguiendo la pared (9/12). Ya está en la zona de inicio.
-            self.offset = 0.0
-            self.mode = NavCommand.HOLD
-            self.status = NavStatus.AT_START
-            self.detail = 'en la zona de inicio (algo adelante: canasto)'
-            self.get_logger().info(f'Detenido: {self.detail}')
-            self._start(Phase.HOLD)
-            return Twist()
         # si una pared lo frenó antes de media celda, sigue en la misma celda (y se re-sincroniza)
         if not (by_wall and self.offset < self.cell / 2.0):
             prev = self.cell_xy
@@ -2075,8 +1966,6 @@ class NavigationNode(Node):
 
     def _step_approach(self, dt, dticks):
         now = self._now()
-        if self._dep:
-            return self._step_deposit(dt, dticks, now)
         if self.app_mode == 'side':
             return self._step_approach_side(dt, now)
         if self.app_stop_early > 0.0:
@@ -2084,27 +1973,12 @@ class NavigationNode(Node):
             if tw is not None:
                 return tw
         if self.app_us and self.app_stop_early <= 0.0:
-            det = self.cubes.get(self.target)
-            if det is not None and now - det[0] <= self.app_fresh and (
-                    self._app_cam is None or self._app_cam[0] != det[0]):
-                self._app_cam = (det[0], self.offset)
-            cam = None                      # lo que debería leer el frontal según la cámara
-            if det is not None and self._app_cam is not None and self._app_cam[0] == det[0]:
-                cam = det[1] - (self.offset - self._app_cam[1]) - self.app_us_x
             f = self.front
             if self._app_us_t0 is None and f is not None and f <= self.app_us_range \
                     and self._front_trusted():
                 self._app_us_t0 = now
                 self.detail = f'cubo {self.target} cerca: ajuste fino con el frontal'
-                cam_txt = '' if cam is None else f', cámara {cam * 100:.1f} cm'
-                self.get_logger().info(f'{self.detail} ({f * 100:.1f} cm{cam_txt})')
-            if cam is not None:
-                if self._app_us_t0 is None and cam <= self.app_us_target:
-                    return self._approach_end(True, f'cubo {self.target} a ~{cam * 100:.0f} cm '
-                                                    f'según la cámara (el frontal no lo midió)')
-                if cam <= self.app_us_min - self.app_cam_margin:
-                    return self._approach_end(True, f'cubo {self.target}: la cámara dice '
-                                                    f'{cam * 100:.0f} cm, freno')
+                self.get_logger().info(f'{self.detail} ({f * 100:.1f} cm)')
             if self._app_us_t0 is not None:
                 self.offset += self._dist_step(dt, dticks)   # pulsos de la ESP (encoders)
                 return self._step_approach_us(now)
@@ -2414,89 +2288,41 @@ class NavigationNode(Node):
 
     def _step_approach_us(self, now):
         """Ajuste fino: el frontal entre us_min y us_max (postura de agarre fija)."""
-        if self._dep:
-            what, target = f'el canasto {self.target}', self.dep_us_target
-            lo, hi = self.dep_us_min, self.dep_us_max
-        else:
-            what, target = f'el cubo {self.target}', self.app_us_target
-            lo, hi = self.app_us_min, self.app_us_max
         f = self.front
+        lo, hi = self.app_us_min, self.app_us_max
         if now - self._app_us_t0 > self.app_us_timeout:
             if f is not None and lo - 0.01 <= f <= hi + 0.01:
-                return self._approach_end(True, f'{what} a {f * 100:.1f} cm '
+                return self._approach_end(True, f'cubo {self.target} a {f * 100:.1f} cm '
                                                 f'(casi en la ventana, se acabó el tiempo)')
-            return self._approach_end(False, f'no pude dejar {what} a '
+            return self._approach_end(False, f'no pude dejar el cubo {self.target} a '
                                              f'{lo * 100:.1f}-{hi * 100:.1f} cm del frontal')
         if self._esp_alive():
             # la ESP avanza a pulsos y frena en la ventana
-            seq = self._esp_request(esp_motion.APPROACH, target, lo, hi)
+            seq = self._esp_request(esp_motion.APPROACH, self.app_us_target, lo, hi)
             st = self._esp_state[1]
             if int(st[0]) == seq and int(st[2]) == esp_motion.ST_DONE:
                 where = '' if f is None else f' a {f * 100:.1f} cm'
-                return self._approach_end(True, f'{what}{where} del frontal')
+                return self._approach_end(True, f'cubo {self.target}{where} del frontal')
             return Twist()
         # sin la ESP nueva: despacio y frena en la ventana (puede pasarse un poco)
         tw = Twist()
         if f is None or not self._front_trusted():
             return tw
         if lo <= f <= hi:
-            return self._approach_end(True, f'{what} a {f * 100:.1f} cm del frontal')
-        tw.linear.x = 0.05 if f > target else -0.05
+            return self._approach_end(True, f'cubo {self.target} a {f * 100:.1f} cm del frontal')
+        tw.linear.x = 0.05 if f > self.app_us_target else -0.05
         return tw
-
-    def _step_deposit(self, dt, dticks, now):
-        """Hasta el canasto de self.target: cámara para apuntar, frontal para frenar."""
-        self.offset += self._dist_step(dt, dticks)
-        det = self.deposits.get(self.target)
-        if det is not None and now - det[0] <= self.dep_fresh and (
-                self._dep_cam is None or self._dep_cam[0] != det[0]):
-            self._dep_cam = (det[0], det[1], self.offset)
-        cam = None                          # lo que debería leer el frontal según la cámara
-        if self._dep_cam is not None:
-            cam = self._dep_cam[1] - (self.offset - self._dep_cam[2]) - self.dep_us_x
-        f = self.front
-        if self._app_us_t0 is None and f is not None and f <= self.dep_us_range \
-                and self._front_trusted():
-            self._app_us_t0 = now
-            self.detail = f'canasto {self.target} cerca: ajuste fino con el frontal'
-            cam_txt = '' if cam is None else f', cámara {cam * 100:.1f} cm'
-            self.get_logger().info(f'{self.detail} ({f * 100:.1f} cm{cam_txt})')
-        if cam is not None:
-            if self._app_us_t0 is None and cam <= self.dep_us_target:
-                return self._approach_end(True, f'canasto {self.target} a ~{cam * 100:.0f} cm '
-                                                f'según la cámara (el frontal no lo midió)')
-            if cam <= self.dep_us_min - self.dep_cam_margin:
-                return self._approach_end(True, f'canasto {self.target}: la cámara dice '
-                                                f'{cam * 100:.0f} cm, freno')
-        if self._app_us_t0 is not None:
-            return self._step_approach_us(now)
-        if now - self._phase_t0 > self.dep_timeout:
-            return self._approach_end(False, f'no llegué al canasto {self.target} (tiempo)')
-        if self.offset > self.dep_max_dist:
-            return self._approach_end(False, f'avancé {self.offset:.2f} m y el frontal no ve '
-                                             f'el canasto {self.target}')
-        if det is not None and now - det[0] <= self.dep_fresh and det[0] != self._app_det_t:
-            self._app_det_t = det[0]
-            ang = math.atan2(det[2], max(det[1], 0.05))
-            yaw = self._yaw_now() if self._imu_ok() else 0.0
-            self._app_yaw = yaw + max(-0.6, min(0.6, ang))
-        if self._app_yaw is None:
-            if now - self._phase_t0 > self.dep_wait:
-                return self._approach_end(False, f'no veo el canasto {self.target}')
-            return Twist()                  # espera una detección
-        return self._app_drive(self.dep_speed, dt)
 
     def _approach_end(self, ok, detail):
         # El acercamiento pudo pasar a otra celda: se lleva la cuenta a la celda donde
         # quedó (si no, al volver con el cubo retrocedía hasta el centro de la celda
-        # donde empezó y el mapa quedaba corrido). Al canasto no: sale del laberinto y
-        # el RETURN siguiente retrocede todo el offset hasta donde estaba.
-        while not self._dep and self.offset > self.cell / 2.0:
+        # donde empezó y el mapa quedaba corrido).
+        while self.offset > self.cell / 2.0:
             prev, self.cell_xy = self.cell_xy, step(self.cell_xy, self.heading)
             self.edges.add(edge(prev, self.cell_xy))
             self.visited.add(self.cell_xy)
             self.offset -= self.cell
-        while not self._dep and self.offset < -self.cell / 2.0:
+        while self.offset < -self.cell / 2.0:
             prev, self.cell_xy = self.cell_xy, step(self.cell_xy, (self.heading + 2) % 4)
             self.edges.add(edge(prev, self.cell_xy))
             self.visited.add(self.cell_xy)
@@ -2637,30 +2463,6 @@ class NavigationNode(Node):
                 if d is not None:
                     obs[(self.heading + rel) % 4] = rel in opened
             self._anchor(obs)
-        if self.map_once and not at_start:
-            cell = self.cell_xy
-            visit = (self._visits or {}).get(cell, 0)
-            seen = getattr(self, '_sensed', {})
-            if cell in seen and seen[cell] < visit:
-                # celda ya mapeada en otra pasada: manda el mapa en los lados que sabe
-                merged = []
-                for rel in (0, 1, -1):
-                    e = edge(cell, self._neighbor(rel))
-                    if e in self.edges:
-                        is_open = True
-                    elif e in self.walls or e in self.blocked:
-                        is_open = False
-                    else:
-                        is_open = rel in opened          # el mapa no sabe: sensores
-                    if is_open:
-                        merged.append(rel)
-                if merged != opened:
-                    self.get_logger().info(
-                        f'celda {cell} ya mapeada: uso el mapa {merged} '
-                        f'(los sensores ven {opened})')
-                opened = merged
-            seen[cell] = visit
-            self._sensed = seen
         if (self.reactive and at_start and not inside_start and self.heading == 0
                 and 0 not in opened):
             # afuera frente a la entrada: la entrada está abierta por definición

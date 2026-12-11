@@ -65,7 +65,7 @@ STATE_NAMES = {IDLE: 'IDLE', EXPLORE: 'EXPLORE', APPROACH: 'APPROACH', GRASP: 'G
                DELIVER: 'DELIVER', DEPOSIT: 'DEPOSIT', RETURN: 'RETURN', DONE: 'DONE',
                ERROR: 'ERROR'}
 # NavCommand.mode
-NAV_HOLD, NAV_EXPLORE, NAV_APPROACH, NAV_RETURN, NAV_GOTO, NAV_DEPOSIT = 0, 1, 2, 3, 4, 5
+NAV_HOLD, NAV_EXPLORE, NAV_APPROACH, NAV_RETURN, NAV_GOTO = 0, 1, 2, 3, 4
 # NavStatus.state
 (HOLDING, EXPLORING, APPROACHING, RETURNING, GOING, AT_START, AT_GOAL, APPROACH_DONE,
  APPROACH_FAILED, EXPLORED_ALL, NO_ROUTE, TARGET_FOUND) = range(12)
@@ -97,10 +97,6 @@ class MissionParams:
     opp_window: float = 0.5            # s: ventana de confirmación...
     opp_min_hits: int = 4              # ...con al menos esta cantidad de detecciones
     deposit_retries: int = 1           # PLACE fallido: reintento con la postura fija
-    # brazo automático: en el inicio se acerca al canasto de su color (NavCommand
-    # DEPOSIT), deja el cubo y vuelve marcha atrás al inicio (RETURN). False: lo deja
-    # desde donde frenó al llegar (como antes).
-    deposit_approach: bool = False
     max_explore_attempts: int = 2      # EXPLORE de un color tras APPROACH_FAILED
     max_grasp_attempts: int = 2        # APPROACH + PICK por cubo
     retry_skipped: bool = True         # al final, una vuelta más por los colores salteados
@@ -163,9 +159,6 @@ class Mission:
         self.arrow_last: Dict[str, float] = {}
         self.cube_hits: Dict[str, List[float]] = {}   # detecciones cercanas recientes
         self.deposit_attempts = 0
-        # DEPOSIT con deposit_approach: 'approach' (yendo al canasto), 'place' (brazo),
-        # 'back' (volviendo al inicio); None = dejar desde donde está
-        self.dep_phase: Optional[str] = None
         self.delivered: List[str] = []
         self.retried_skipped = False
         self.explore_attempts = 0
@@ -298,11 +291,6 @@ class Mission:
                         self._set(DEPOSIT, t, f'DEPÓSITO MANUAL: dejá el cubo {self.color} en '
                                               f'su canasto y avisá (listo)')
                         return [Effect('nav', NAV_HOLD)]
-                    if self.p.deposit_approach:
-                        self.dep_phase = 'approach'
-                        self._set(DEPOSIT, t, f'me acerco al canasto {self.color}')
-                        return [self._nav(NAV_DEPOSIT, t, self.color)]
-                    self.dep_phase = None
                     self._set(DEPOSIT, t, f'dejando el cubo {self.color}')
                     self.action_busy = True
                     return [Effect('place', color=self.color)]
@@ -311,21 +299,7 @@ class Mission:
             if nav_state == NO_ROUTE:
                 self._set(ERROR, t, 'navegación no conoce un camino al inicio')
                 return [Effect('nav', NAV_HOLD)]
-        elif s == DEPOSIT and not self.manual:
-            if self.dep_phase == 'approach' and nav_state in (APPROACH_DONE, APPROACH_FAILED):
-                if nav_state == APPROACH_FAILED:
-                    self._note(t, f'no llegué al canasto {self.color}: lo dejo desde acá')
-                return self._dep_place(t)
-            if self.dep_phase == 'back' and nav_state in (AT_START, NO_ROUTE):
-                self.dep_phase = None
-                return self._next_color(t)
         return []
-
-    def _dep_place(self, t: float) -> List[Effect]:
-        self.dep_phase = 'place'
-        self._set(DEPOSIT, t, f'dejando el cubo {self.color}')
-        self.action_busy = True
-        return [Effect('place', color=self.color)]
 
     def _last_colors(self):
         return {c.strip().lower() for c in self.p.last.split(',') if c.strip()}
@@ -389,12 +363,6 @@ class Mission:
             self.delivered.append(self.color)
             if self.color in self.remaining:
                 self.remaining.remove(self.color)
-            if self.dep_phase == 'place':
-                # se había acercado al canasto: vuelve marcha atrás al inicio para que el
-                # próximo viaje salga de donde salía siempre
-                self.dep_phase = 'back'
-                self._set(DEPOSIT, t, f'cubo {self.color} dejado: vuelvo al inicio')
-                return [self._nav(NAV_RETURN, t)]
             return self._next_color(t)
         return []
 
@@ -585,11 +553,6 @@ class Mission:
             self.action_busy = False
             return eff + self._grasp_failed(t)
         if s == DEPOSIT:
-            if self.dep_phase == 'approach':            # no llegó: lo deja desde ahí
-                return [Effect('nav', NAV_HOLD)] + self._dep_place(t)
-            if self.dep_phase == 'back':
-                self.dep_phase = None
-                return self._next_color(t)
             self.action_busy = False
             return [Effect('cancel_action')] + self.on_action_done(False, 'timeout', t)
         self._set(ERROR, t, f'timeout en {name}: no llego al inicio')

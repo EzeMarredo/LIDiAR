@@ -90,12 +90,8 @@ class YoloDetector:
     """Carga el modelo y devuelve YoloDet en coordenadas de la imagen original."""
 
     def __init__(self, model_path: str, conf: float = 0.35, iou: float = 0.5,
-                 imgsz: int = 0, names: Optional[Sequence[str]] = None, threads: int = 0,
-                 class_conf: Optional[dict] = None):
+                 imgsz: int = 0, names: Optional[Sequence[str]] = None, threads: int = 0):
         self.conf, self.iou = float(conf), float(iou)
-        # confianza mínima propia de algunas clases (nombre del modelo -> conf). El
-        # canasto en el piso, visto desde el robot, sale con poca confianza (4/12)
-        self.class_conf = {k: float(v) for k, v in (class_conf or {}).items()}
         self.names = list(names) if names else list(DEFAULT_NAMES)
         self.backend = 'onnx' if model_path.endswith('.onnx') else 'ultralytics'
         if self.backend == 'onnx':
@@ -152,9 +148,6 @@ class YoloDetector:
         unknown = [n for n in self.names if n not in CLASS_MAP]
         if unknown:
             raise ValueError(f'clases del modelo sin traducción: {unknown}')
-        self._thr = np.array([self.class_conf.get(n, self.conf) for n in self.names],
-                             np.float32)
-        self._min_conf = float(self._thr.min()) if len(self._thr) else self.conf
 
     # ---------------------------------------------------------------- público
     def detect(self, bgr: np.ndarray) -> List[YoloDet]:
@@ -173,7 +166,7 @@ class YoloDetector:
         scores = pred[:, 4:4 + nc]
         cls = scores.argmax(1)
         conf = scores[np.arange(len(cls)), cls]
-        keep = conf >= self._thr[cls]
+        keep = conf >= self.conf
         if not keep.any():
             return []
         pred, cls, conf = pred[keep], cls[keep], conf[keep]
@@ -182,7 +175,7 @@ class YoloDetector:
         # NMS por clase (como Ultralytics): desplazar cajas según la clase
         off = cls[:, None].astype(np.float32) * 4096.0
         idx = cv2.dnn.NMSBoxes((boxes + np.c_[off, off, 0 * off, 0 * off]).tolist(),
-                               conf.tolist(), self._min_conf, self.iou)
+                               conf.tolist(), self.conf, self.iou)
         idx = np.array(idx).reshape(-1)
         kp = pred[:, 4 + nc:].reshape(len(pred), -1, 3)
         H, W = bgr.shape[:2]
@@ -202,7 +195,7 @@ class YoloDetector:
 
     # ---------------------------------------------------------------- ultralytics
     def _detect_ultralytics(self, bgr):
-        res = self.model.predict(bgr, imgsz=self.imgsz, conf=self._min_conf, iou=self.iou,
+        res = self.model.predict(bgr, imgsz=self.imgsz, conf=self.conf, iou=self.iou,
                                  device=self.device, half=self.half, verbose=False)[0]
         if res.boxes is None or len(res.boxes) == 0:
             return []
@@ -213,8 +206,7 @@ class YoloDetector:
             k = res.keypoints.data.cpu().numpy()
         else:
             k = np.zeros((len(b), 0, 3))
-        return [self._make(int(c[i]), float(s[i]), *b[i], k[i]) for i in range(len(b))
-                if s[i] >= self._thr[c[i]]]
+        return [self._make(int(c[i]), float(s[i]), *b[i], k[i]) for i in range(len(b))]
 
     def _make(self, cls_id, conf, x1, y1, x2, y2, kpts):
         kind, color = CLASS_MAP[self.names[cls_id]]
@@ -458,75 +450,6 @@ def baskets_from_cubes(dets, hsv, colors, min_aspect=1.8, min_zone_frac=0.2, bor
     return out
 
 
-def big_cubes_to_baskets(dets, projector, min_width=0.06, border_px=4, img_h=None):
-    """
-    Un "cubo" que en el piso mide más de min_width de ancho es una zona del canasto.
-
-    Los cubos miden 2 cm; cada zona del canasto 11.3 x 9.4 cm y el canasto entero
-    33.7 x 9.4 cm (medidos 9/12). YOLO ve cada zona como un cubo de su color: con el
-    ancho real (borde de abajo proyectado al piso) se separan sin depender de ver los
-    tres colores juntos. Pasa a kind 'basket' con su color. Sin proyección (sin TF) o
-    con el borde de abajo cortado por la imagen no se mide y queda como estaba.
-    """
-    if projector is None or min_width <= 0.0:
-        return dets
-    out = []
-    for d in dets:
-        if d.kind == 'cube':
-            u, v, w, h = d.box
-            if img_h is None or v + h < img_h - border_px:
-                wm = projector.metric_width(float(u), float(u + w), float(v + h))
-                if wm is not None and wm >= min_width:
-                    d = replace(d, kind='basket')
-        out.append(d)
-    return out
-
-
-def cube_groups_to_baskets(dets, min_colors=3, min_v_overlap=0.3, max_gap=1.0):
-    """
-    Tres cubos juntos de colores distintos = el depósito (pista 4/12 y 9/12).
-
-    YOLO ve las zonas del canasto como cubos sueltos (rojo, verde, azul uno al lado del
-    otro). Dos cubos son vecinos si son de colores distintos, están a la misma altura (se
-    pisan al menos min_v_overlap del más bajo en vertical) y los separa menos de max_gap
-    veces el ancho del más angosto. Un grupo de vecinos con min_colors colores
-    distintos es el canasto: cada cubo pasa a ser la zona de su color (kind 'basket' con
-    su color) y deja de ser cubo.
-    """
-    idx = [i for i, d in enumerate(dets) if d.kind == 'cube']
-    if len(idx) < min_colors:
-        return dets
-    parent = {i: i for i in idx}
-
-    def root(i):
-        while parent[i] != i:
-            i = parent[i]
-        return i
-
-    def near(a, b):
-        ua, va, wa, ha = a.box
-        ub, vb, wb, hb = b.box
-        if a.color == b.color:
-            return False
-        if min(va + ha, vb + hb) - max(va, vb) < min_v_overlap * min(ha, hb):
-            return False
-        gap = max(ua, ub) - min(ua + wa, ub + wb)
-        return gap <= max_gap * min(wa, wb)
-
-    for n, i in enumerate(idx):
-        for j in idx[n + 1:]:
-            if near(dets[i], dets[j]):
-                parent[root(i)] = root(j)
-    groups = {}
-    for i in idx:
-        groups.setdefault(root(i), []).append(i)
-    as_basket = set()
-    for members in groups.values():
-        if len({dets[i].color for i in members}) >= min_colors:
-            as_basket.update(members)
-    return [replace(d, kind='basket') if i in as_basket else d for i, d in enumerate(dets)]
-
-
 def yolo_deposits(dets, hsv, colors, projector=None, min_zone_frac=0.08, min_col_fill=0.3):
     """
     Canastos de YOLO ('caja') partidos en sus zonas de color (lo que va a /perception/deposit).
@@ -545,11 +468,7 @@ def yolo_deposits(dets, hsv, colors, projector=None, min_zone_frac=0.08, min_col
         if d.kind != 'basket':
             continue
         u, v, w, h = d.box
-        by_name = {cc.name: cc for cc in colors}
-        if d.color in by_name:
-            zones = [(by_name[d.color], u, w)]     # cubo de un grupo: ya sabe su color
-        else:
-            zones = _color_zones(hsv, colors, d.box, min_zone_frac, min_col_fill)
+        zones = _color_zones(hsv, colors, d.box, min_zone_frac, min_col_fill)
         if not zones:
             zones = [(None, u, w)]
         for cc, zu, zw in zones:

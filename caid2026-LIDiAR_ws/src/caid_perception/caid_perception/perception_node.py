@@ -40,13 +40,10 @@ from caid_interfaces.msg import (ArrowDetection, ArrowDetectionArray, CubeDetect
 from caid_perception.arrows import ArrowParams, detect_arrows
 from caid_perception.colors import colors_from_flat, DEFAULT_COLORS, flatten
 from caid_perception.cubes import CubeCandidate, CubeParams, detect_cubes
-from caid_perception.deposits import (complete_strip, DepositParams, detect_deposits,
-                                      detect_strip_deposits, one_basket, whole_basket)
+from caid_perception.deposits import DepositParams, detect_deposits
 from caid_perception.ground_projection import GroundProjector, quat_to_rot
 from caid_perception.tracking import ArrowTracker, TrackerParams
-from caid_perception.yolo_detector import (baskets_from_cubes, big_cubes_to_baskets,
-                                           cube_groups_to_baskets,
-                                           HybridParams, KptTipVote,
+from caid_perception.yolo_detector import (baskets_from_cubes, HybridParams, KptTipVote,
                                            resolve_model_path, yolo_arrows, yolo_cubes,
                                            yolo_deposits, YoloDetector)
 import cv2
@@ -127,10 +124,7 @@ class PerceptionNode(Node):
                 self.yolo = YoloDetector(
                     path, conf=float(self.declare_parameter('yolo.conf', 0.35).value),
                     iou=float(self.declare_parameter('yolo.iou', 0.5).value),
-                    threads=int(self.declare_parameter('yolo.threads', 0).value),
-                    # el canasto en el piso sale con poca confianza: umbral propio
-                    class_conf={'caja': float(self.declare_parameter(
-                        'yolo.basket_conf', 0.15).value)})
+                    threads=int(self.declare_parameter('yolo.threads', 0).value))
                 where = getattr(self.yolo, 'where', '?')
                 self.get_logger().info(
                     f'detector YOLO híbrido: {path} ({self.yolo.imgsz} px, {where})')
@@ -142,15 +136,6 @@ class PerceptionNode(Node):
         self._n_frames = 0
         self._n_stale = 0
         self._yolo_ms = 0.0
-        self._n_dep_yolo = self._n_dep_color = 0    # cuadros con canasto (YOLO / color)
-        self.dep_group_colors = int(self.declare_parameter('deposit.cube_group_colors', 3).value)
-        # cubo 2 cm, zona del canasto 11.3 cm: un "cubo" más ancho que esto es el canasto
-        self.dep_zone_min_w = float(self.declare_parameter('deposit.zone_min_width', 0.06).value)
-        self.dep_strip = bool(self.declare_parameter('deposit.strip_fallback', True).value)
-        # canasto: azul | verde | rojo; viendo dos zonas se calcula la tercera
-        self.dep_complete = bool(self.declare_parameter('deposit.complete_strip', True).value)
-        self.dep_order = [str(c) for c in self.declare_parameter(
-            'deposit.strip_order', ['blue', 'green', 'red']).value]
         self.create_timer(5.0, self._report)
 
         # alcance de las posiciones (cubos y flechas); antes fijo en 2.5 m
@@ -204,13 +189,10 @@ class PerceptionNode(Node):
             votes = self.kpt_vote.votes
             if sum(votes):
                 msg += f' | puntos clave: punta=0 {votes[0]} vs punta=1 {votes[1]}'
-        if self.deposit_enabled:
-            msg += f' | canasto: YOLO {self._n_dep_yolo} / color {self._n_dep_color} cuadros'
         if self._n_stale:
             msg += f' | {self._n_stale} salteados por viejos (> {self.max_age:.2f} s)'
         self.get_logger().info(msg)
         self._n_frames = self._n_stale = 0
-        self._n_dep_yolo = self._n_dep_color = 0
         self._yolo_ms = 0.0
 
     # ---------------- callbacks ----------------
@@ -295,10 +277,6 @@ class PerceptionNode(Node):
             dets = self.yolo.detect(sharp)
             self._yolo_ms += 1000.0 * (time.perf_counter() - t0)
             # el canasto en el piso salía como un cubo grande: se corrige antes de usarlos
-            # tres cubos juntos de colores distintos = el depósito
-            dets = big_cubes_to_baskets(dets, proj, self.dep_zone_min_w,
-                                        self.cube_p.border_px, sharp.shape[0])
-            dets = cube_groups_to_baskets(dets, min_colors=self.dep_group_colors)
             dets = baskets_from_cubes(dets, hsv, self.colors,
                                       border_px=self.cube_p.border_px)
             arrows_raw = yolo_arrows(dets, hsv, self.colors, self.arrow_p,
@@ -318,24 +296,8 @@ class PerceptionNode(Node):
                                      or any(d.kind == 'basket' for d in dets)):
                 # modelo con canastos: YOLO los ubica y el color se mira adentro
                 deposits = yolo_deposits(dets, hsv, self.colors, proj)
-                if deposits:
-                    self._n_dep_yolo += 1
-                elif self.dep_strip:
-                    # YOLO no lo vio: la tira de colores, por color
-                    seen = ([(a.u, a.v, a.w, a.h) for a in arrows_raw]
-                            + [(c.u, c.v, c.w, c.h) for c in cubes])
-                    deposits = detect_strip_deposits(hsv, self.colors, proj, exclude=seen)
-                    if deposits:
-                        self._n_dep_color += 1
             else:
                 deposits = detect_deposits(hsv, self.colors, self.dep_p, proj)
-            if deposits:
-                deposits = one_basket(deposits)          # hay un solo canasto
-            if self.dep_complete and deposits:
-                deposits = complete_strip(deposits, self.colors, proj, self.dep_order,
-                                          img_w=bgr.shape[1])
-            if deposits:
-                deposits = whole_basket(deposits, proj)  # + el canasto entero (color '')
 
         h, w = bgr.shape[:2]
         self._publish_cubes(header, cubes)
@@ -460,13 +422,8 @@ class PerceptionNode(Node):
         img = bgr.copy()
         for d in deposits:                       # zonas del canasto: recuadro de su color
             col = DRAW.get(d.color, (0, 220, 255))
-            if not d.color:                      # canasto entero: fino, por fuera de las zonas
-                cv2.rectangle(img, (d.u - 5, d.v - 5), (d.u + d.w + 5, d.v + d.h + 5), col, 1)
-                cv2.putText(img, f'CANASTO {d.confidence:.2f}', (d.u, max(14, d.v - 24)),
-                            cv2.FONT_HERSHEY_SIMPLEX, 0.5, col, 1)
-                continue
             cv2.rectangle(img, (d.u, d.v), (d.u + d.w, d.v + d.h), col, 3)
-            txt = f'{d.color} {d.confidence:.2f}'
+            txt = f'{d.color or "CANASTO ?"} {d.confidence:.2f}'
             cv2.putText(img, txt, (d.u + 2, max(14, d.v - 6)), cv2.FONT_HERSHEY_SIMPLEX, 0.5,
                         col, 2)
         for a in arrows_raw:                     # crudas: finas
