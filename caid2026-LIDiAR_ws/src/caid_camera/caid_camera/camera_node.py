@@ -41,7 +41,7 @@ import urllib.parse
 import urllib.request
 
 from ament_index_python.packages import get_package_share_directory
-from caid_camera.calib_io import Calibration, load_calibration, scaled
+from caid_camera.calib_io import Calibration, load_calibration, rotated180, scaled
 from caid_camera.mjpeg import MjpegReader
 import cv2
 import numpy as np
@@ -53,7 +53,7 @@ from rclpy.node import Node
 from rclpy.qos import qos_profile_sensor_data
 from rclpy.time import Time
 from sensor_msgs.msg import CameraInfo, CompressedImage, Image, JointState
-from std_msgs.msg import Float32
+from std_msgs.msg import Float32, Float32MultiArray
 
 
 def resolve_path(path: str) -> str:
@@ -131,8 +131,6 @@ class CameraNode(Node):
             self.pub_js = self.create_publisher(JointState, '/camera/joint_states', 10)
             self.create_subscription(Float32, '/camera/pan/command', self._on_pan, 10)
             self.create_timer(0.05, self._pan_tick)
-            threading.Thread(target=self._pan_sender, daemon=True).start()
-            self._pan_event.set()           # al arrancar: mirar adelante
 
         def on_connect():
             self._apply_sensor_settings(names, values)
@@ -143,11 +141,54 @@ class CameraNode(Node):
                     self._pan_sent = None
                 self._pan_event.set()
         self.reader = MjpegReader(self.url, logger=self.get_logger(), on_connect=on_connect)
+        self._last_frames, self._last_t = 0, time.time()
+        self.create_timer(5.0, self._report)
+        # Orden de conexión (11/12): primero la ESP principal, después la ESP32-CAM.
+        # Conectando la cámara primero había problemas: se espera a que lleguen datos de
+        # la principal (/ultrasonic) y recién ahí se abre el video y se mueve el servo.
+        # wait_main_esp_timeout s sin la principal: conecta igual (0 = espera siempre).
+        self._cam_started = False
+        self._main_esp_seen = False
+        wait = bool(self.declare_parameter('wait_main_esp', True).value)
+        self._wait_timeout = float(self.declare_parameter('wait_main_esp_timeout', 30.0).value)
+        self._wait_t0 = time.time()
+        if wait:
+            self.get_logger().info('espero a la ESP principal (/ultrasonic) antes de conectar '
+                                   'la ESP32-CAM')
+            self._sub_main = self.create_subscription(
+                Float32MultiArray, '/ultrasonic', self._on_main_esp, qos_profile_sensor_data)
+            self._wait_timer = self.create_timer(0.5, self._check_start)
+        else:
+            self._start_camera()
+
+    # ------------------------------------------------------------ orden de conexión
+    def _on_main_esp(self, _msg):
+        self._main_esp_seen = True
+
+    def _check_start(self):
+        if self._cam_started:
+            return
+        waited = time.time() - self._wait_t0
+        if self._main_esp_seen:
+            self.get_logger().info(f'ESP principal conectada ({waited:.1f} s): conecto la '
+                                   f'ESP32-CAM')
+        elif self._wait_timeout > 0.0 and waited >= self._wait_timeout:
+            self.get_logger().warn(f'{waited:.0f} s sin datos de la ESP principal: conecto la '
+                                   f'ESP32-CAM igual')
+        else:
+            return
+        self._wait_timer.cancel()
+        self.destroy_subscription(self._sub_main)
+        self._start_camera()
+
+    def _start_camera(self):
+        self._cam_started = True
+        if self.pan_enabled:
+            threading.Thread(target=self._pan_sender, daemon=True).start()
+            self._pan_event.set()           # al arrancar: mirar adelante
         self.reader.start()
         self._worker = threading.Thread(target=self._loop, daemon=True)
         self._worker.start()
-        self._last_frames, self._last_t = 0, time.time()
-        self.create_timer(5.0, self._report)
 
     # ------------------------------------------------------------ servo de la cámara
     def _pan_limits(self):
@@ -292,6 +333,8 @@ class CameraNode(Node):
                                            f'{w}x{h}: se escala K (recalibrar si cambia el FOV)')
                     warned_size = True
                 cal = scaled(cal, w, h)
+            if cal.valid and self.rotate180:
+                cal = rotated180(cal, w, h)          # el centro óptico también se espeja
             self.pub_info.publish(self._info_msg(cal, w, h, stamp))
 
     def _info_msg(self, cal: Calibration, w, h, stamp) -> CameraInfo:
@@ -306,7 +349,8 @@ class CameraNode(Node):
         now = time.time()
         fps = (self.reader.frames - self._last_frames) / (now - self._last_t)
         self._last_frames, self._last_t = self.reader.frames, now
-        state = 'conectado' if self.reader.connected else 'SIN CONEXIÓN'
+        state = ('esperando a la ESP principal' if not self._cam_started
+                 else 'conectado' if self.reader.connected else 'SIN CONEXIÓN')
         self.get_logger().info(f'{state} | {fps:.1f} fps')
 
     def destroy_node(self):

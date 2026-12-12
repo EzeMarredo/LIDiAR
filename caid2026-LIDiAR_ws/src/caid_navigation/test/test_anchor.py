@@ -134,3 +134,106 @@ def test_trail_with_a_wall_is_dropped_and_not_followed_again(node):
     node.edges.discard(edge((0, 2), (1, 2)))     # había pared: se sacó del mapa
     assert node._trail_next() is None
     assert node._trail == []
+
+
+def test_flickering_side_does_not_anchor(node):
+    # mismo caso que test_overshoot_into_known_dead_end_is_corrected, pero el
+    # derecho va y viene (eco suelto): ese lado no cuenta y no alcanza para moverlo
+    _known_map(node)
+    node._visits[(0, 3)] = 2
+    node.heading = 0
+    node._us_hist.clear()
+    for r in (OPEN, WALL, OPEN, WALL, OPEN):
+        node._us_hist.append((OPEN, WALL, r))
+    node._sense_cell()
+    assert node.cell_xy == (0, 3) and node._anchors == 0
+
+
+def test_next_trip_keeps_heading_from_imu(node):
+    # 11/12: volvía al inicio mirando al canasto (rumbo 2) y el viaje 2 tomaba eso
+    # como rumbo 0: el mapa quedaba espejado
+    import math
+    node._imu_ok = lambda: True
+    node.yaw_target, node.heading = math.pi, 2
+    node._yaw_now = lambda: math.pi + 0.2
+    node.cell_xy, node.offset = (0, 1), 0.3
+    node._on_cmd(msgs.NavCommand(mode=msgs.NavCommand.EXPLORE, target_color='green',
+                                 reset_pose=True))
+    assert node.cell_xy == START and node.offset == 0.0
+    assert node.heading == 2 and node.yaw_target == pytest.approx(math.pi)
+    # el operador lo dejó apuntando hacia adentro: rumbo 0
+    node._yaw_now = lambda: 2.0 * math.pi - 0.1
+    node._reset_pose(keep_heading=True)
+    assert node.heading == 0 and node.yaw_target == pytest.approx(2.0 * math.pi)
+
+
+def test_map_once_keeps_known_walls_on_a_later_pass(node):
+    # 11/12: al volver a pasar, la celda un poco corrida hacía ver pasajes y paredes
+    # que no existían y el mapa se rearmaba mal
+    _known_map(node)
+    node.anchor = False
+    node.cell_xy, node.heading = (0, 2), 0
+    node._visits[(0, 2)] = 1
+    _see(node, OPEN, WALL, OPEN)                 # primera pasada: lo que ve el sensor
+    assert sorted(node._sense_cell()) == [0, 1]
+    node._visits[(0, 2)] = 2
+    _see(node, WALL, OPEN, WALL)                 # segunda pasada: lecturas al revés
+    assert sorted(node._sense_cell()) == [0, 1]  # manda el mapa
+    assert edge((0, 2), (-1, 2)) in node.walls
+
+
+def test_map_once_off_uses_sensors(node):
+    _known_map(node)
+    node.anchor, node.map_once = False, False
+    node.cell_xy, node.heading = (0, 2), 0
+    node._visits[(0, 2)] = 1
+    _see(node, OPEN, WALL, OPEN)
+    node._sense_cell()
+    node._visits[(0, 2)] = 2
+    _see(node, WALL, OPEN, WALL)
+    assert node._sense_cell() == [-1]
+
+
+def test_something_in_front_of_start_on_return_is_arrival(node):
+    """Volviendo, el canasto en la entrada frena al robot en (0,1): llegó, no es pared."""
+    node._reset_map()
+    node.edges.add(edge(START, (0, 1)))
+    node.visited.add((0, 1))
+    node.cell_xy, node.heading, node.offset = (0, 1), 2, 0.05
+    node.mode, node.goal = msgs.NavCommand.RETURN, START
+    node._arrive(by_wall=True)
+    assert edge(START, (0, 1)) in node.edges
+    assert edge(START, (0, 1)) not in node.walls
+    assert node.status == msgs.NavStatus.AT_START
+    assert node.mode == msgs.NavCommand.HOLD
+
+
+def test_wall_in_front_while_exploring_is_still_a_wall(node):
+    node._reset_map()
+    node.edges.add(edge((0, 1), (0, 2)))
+    node.cell_xy, node.heading, node.offset = (0, 1), 0, 0.05
+    node._arrive(by_wall=True)
+    assert edge((0, 1), (0, 2)) in node.walls
+
+
+def test_no_data_side_uses_the_map_and_keeps_it(node):
+    # 12/12: al mover el brazo los ultrasonidos dieron SIN RESP; se tomaba como pared,
+    # se anotaba y borraba el camino al inicio
+    _known_map(node)
+    node.anchor = False
+    node.cell_xy, node.heading = (0, 2), 0
+    _see(node, None, None, None)                 # los tres sin dato
+    assert sorted(node._sense_cell()) == [0, 1]  # lo que el mapa sabe: recto y derecha
+    assert edge((0, 2), (0, 3)) in node.edges    # el mapa no se tocó
+    assert edge((0, 2), (0, 3)) not in node.walls
+    assert edge((0, 2), (1, 2)) not in node.walls
+
+
+def test_no_data_on_one_side_others_still_use_sensors(node):
+    _known_map(node)
+    node.anchor = False
+    node.cell_xy, node.heading = (0, 2), 0
+    _see(node, WALL, None, OPEN)                 # frontal ve pared, izquierdo sin dato
+    assert node._sense_cell() == [1]
+    assert edge((0, 2), (0, 3)) in node.walls    # el frontal sí se anota
+    assert edge((0, 2), (-1, 2)) in node.walls   # el izquierdo queda como estaba (pared)

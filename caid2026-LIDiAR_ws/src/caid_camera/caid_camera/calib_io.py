@@ -68,3 +68,24 @@ def scaled(c: Calibration, width: int, height: int) -> Calibration:
     P[5] *= sy
     P[6] *= sy
     return Calibration(width, height, c.name, c.distortion_model, K, list(c.D), list(c.R), P)
+
+
+def rotated180(c: Calibration, width: int, height: int) -> Calibration:
+    """
+    Calibración de la imagen girada 180° (image.rotate180).
+
+    El píxel (u, v) pasa a (W-1-u, H-1-v): el centro óptico se espeja. Con la
+    cámara dada vuelta, usar el c original corría el horizonte (cy 262 en vez
+    de 218: ~3°, unos 8 cm de error a 40 cm). La distorsión radial no cambia;
+    la tangencial (p1, p2) cambia de signo.
+    """
+    K = list(c.K)
+    K[2] = width - 1.0 - K[2]
+    K[5] = height - 1.0 - K[5]
+    P = list(c.P)
+    P[2] = width - 1.0 - P[2]
+    P[6] = height - 1.0 - P[6]
+    D = list(c.D)
+    if c.distortion_model == 'plumb_bob' and len(D) >= 4:
+        D[2], D[3] = -D[2], -D[3]
+    return Calibration(width, height, c.name, c.distortion_model, K, D, list(c.R), P)

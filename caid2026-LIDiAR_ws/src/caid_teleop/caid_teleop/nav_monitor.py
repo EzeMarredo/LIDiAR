@@ -81,12 +81,18 @@ CUBE_COLORS = {'red': '#ff3b3b', 'green': '#2ee86b', 'blue': '#3b8bff', '': MUTE
 # brazo: [base, hombro, codo, pinza] en grados de servo. Límites = los del firmware
 # (arm.c); posturas = poses.home y gripper.* de manipulation_node en caid_params.yaml
 # Base: 0 = derecha (entre 65 y 120 puede tapar la ESP32-CAM: ya no se bloquea).
-# Hombro 70 arriba / 160 abajo, codo 30 arriba / 70 abajo. Pinza libre 0-180.
-ARM_JOINTS = (('BASE', 0, 170), ('HOMBRO', 70, 160), ('CODO', 30, 70), ('PINZA', 0, 180))
+# Hombro 0-180 libre en el panel (pruebas 11/12); el brazo automático usa 90 arriba / 180 abajo.
+# Pinza libre 0-180.
+# Codo 0-180 en grados de servo, como el resto (el mismo número que "servos:", el yaml
+# y el firmware). En el recorrido está en 180.
+ARM_JOINTS = (('BASE', 0, 170), ('HOMBRO', 0, 180), ('CODO', 0, 180), ('PINZA', 0, 180))
+ARM_OFFSET = (0.0, 0.0, 0.0, 0.0)        # servo = casilla + offset
 # manejo del operador frente al cubo (ventana OPERADOR): m/s y rad/s
 OP_V, OP_W = 0.15, 1.5
-ARM_HOME = [90.0, 70.0, 70.0, 150.0]
+ARM_HOME = [90.0, 90.0, 180.0, 150.0]    # grados de servo
 GRIPPER_OPEN, GRIPPER_CLOSED = 150.0, 85.0
+# botones SUBIR / BAJAR del hombro
+SHOULDER_UP, SHOULDER_DOWN = 90.0, 130.0
 # La pinza se mueve de a poco desde el panel (pasos cada GRIPPER_TICK_MS): cerrando de
 # golpe empujaba el cubo antes de apretarlo y se le caía (4/12). No depende del firmware.
 GRIPPER_SPEED_DEG_S = 25.0
@@ -800,7 +806,10 @@ class App:
         # Ángulos escritos a mano (no sliders: arrastrar manda decenas de posiciones
         # intermedias). Se mandan recién con MOVER o Enter, y solo si son válidos.
         self.arm_vars, self.arm_boxes = [], []
-        self._arm_synced = False
+        # al abrir, las casillas quedan en HOME (90 / 90 / 90 / 150): lo que informa la ESP
+        # al arrancar no es donde está el brazo (los servos están sueltos)
+        self._arm_synced = True
+        self._arm_sync_mis = None       # estado de la misión del último sincronizado
         self._grip_sent = None          # último ángulo de pinza mandado desde el panel
         self._arm_job = None            # reenvío o rampa de la pinza pendiente
         grid = tk.Frame(a, bg=PANEL)
@@ -808,7 +817,7 @@ class App:
         for i, (name, lo, hi) in enumerate(ARM_JOINTS):
             tk.Label(grid, text=name, anchor='w', bg=PANEL, fg=MUTED,
                      font=(SANS, 9, 'bold')).grid(row=i, column=0, sticky='w')
-            v = tk.StringVar(value=f'{ARM_HOME[i]:.0f}')
+            v = tk.StringVar(value=f'{ARM_HOME[i] - ARM_OFFSET[i]:.0f}')
             box = tk.Spinbox(grid, from_=lo, to=hi, increment=1, textvariable=v, width=6,
                              font=(MONO, 11), justify='right', bg=PANEL2, fg=FG,
                              insertbackground=FG, buttonbackground=PANEL2, relief='flat')
@@ -853,6 +862,12 @@ class App:
                           ('ABRIR', lambda: self._gripper(GRIPPER_OPEN)),
                           ('CERRAR', lambda: self._gripper(GRIPPER_CLOSED))):
             flat_button(r1, text, cmd).pack(side='left', expand=True, fill='x', padx=1)
+        r3 = tk.Frame(a, bg=PANEL)
+        r3.pack(fill='x', pady=(2, 0))
+        for text, deg in ((f'▲ SUBIR (hombro {SHOULDER_UP:.0f})', SHOULDER_UP),
+                          (f'▼ BAJAR (hombro {SHOULDER_DOWN:.0f})', SHOULDER_DOWN)):
+            flat_button(r3, text, lambda d=deg: self._shoulder(d)).pack(
+                side='left', expand=True, fill='x', padx=1)
         r2 = tk.Frame(a, bg=PANEL)
         r2.pack(fill='x', pady=(6, 0))
         flat_button(r2, '✓  LISTO', lambda: self._manual(True), color=GREEN, fg=BG).pack(
@@ -921,7 +936,7 @@ class App:
             box.config(bg='#5a1a1a' if why else PANEL2)
             if why:
                 bad.append(f'{name.lower()}: {why}')
-            out.append(deg)
+            out.append(None if deg is None else deg + ARM_OFFSET[i])
         if bad:
             self.log('brazo: no se mueve — ' + '; '.join(bad), 'err')
             return None
@@ -973,12 +988,17 @@ class App:
         self.log(f'brazo: servos {"activos" if on else "sueltos"}')
 
     def _arm_home(self):
-        for v, a in zip(self.arm_vars, ARM_HOME):
-            v.set(f'{a:.0f}')
+        for v, a, o in zip(self.arm_vars, ARM_HOME, ARM_OFFSET):
+            v.set(f'{a - o:.0f}')
         self._arm_move()
 
     def _gripper(self, deg):
         self.arm_vars[3].set(f'{deg:.0f}')
+        self._arm_move()
+
+    def _shoulder(self, deg):
+        """Solo el hombro; el resto queda como está en las casillas."""
+        self.arm_vars[1].set(f'{deg:.0f}')
         self._arm_move()
 
     def _manual(self, ok):
@@ -1168,13 +1188,26 @@ class App:
         center, sign = self._cam_center()
         txt += '   cámara: ' + ('—' if pan is None else f'{center + pan * sign - 90.0:+.0f}°')
         self.arm_now.config(text=txt)
+        mis_state = snap['mis'].state if snap['mis'] is not None else None
+        if mis_state != self._arm_sync_mis:
+            # la misión movió el brazo (postura del recorrido): las casillas se ponen
+            # donde está de verdad, así un botón no lo hace saltar a un valor viejo.
+            # El primer estado (al abrir el panel) no cuenta: quedan en HOME.
+            if self._arm_sync_mis is not None:
+                self._arm_synced = False
+            self._arm_sync_mis = mis_state
         if arm is not None:
             if self._arm_job is None and len(arm) > 3:
                 self._grip_sent = float(arm[3])      # la rampa arranca de donde está
-            if not self._arm_synced:                 # casillas = donde está el brazo
+            # mientras la misión maneja el brazo (explorar, acercarse, llevar, volver:
+            # postura del recorrido) las casillas lo siguen todo el tiempo; si no, se
+            # quedaban con lo que había al cambiar de estado, antes de que se moviera
+            if mis_state in (1, 2, 4, 6):
+                self._arm_synced = False
+            if not self._arm_synced and self._arm_job is None:   # casillas = el brazo real
                 self._arm_synced = True
-                for v, a in zip(self.arm_vars, arm):
-                    v.set(f'{a:.0f}')
+                for v, a, o in zip(self.arm_vars, arm, ARM_OFFSET):
+                    v.set(f'{a - o:.0f}')
         mis = snap['mis']
         waiting = mis is not None and mis.state in (3, 5) and 'MANUAL' in mis.detail
         self.arm_wait.config(text='▶ LA MISIÓN ESPERA AL OPERADOR: mover el brazo y apretar '

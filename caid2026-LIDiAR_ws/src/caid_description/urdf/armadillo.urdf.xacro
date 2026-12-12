@@ -13,7 +13,7 @@
   <xacro:property name="wheel_y" value="0.085"/> <!-- TODO - centro chasis -> centro rueda (y) -->
   <!-- Cámara -->
   <xacro:property name="cam_x" value="0.07"/>    <!-- TODO -->
-  <xacro:property name="cam_z" value="0.11"/>    <!-- TODO - altura sobre base_link (IMPORTANTE) -->
+  <xacro:property name="cam_z" value="0.112"/>   <!-- altura sobre base_link: lente a 14,5 cm del piso - wheel_r 0.033 (cámara derecha) -->
   <!-- inclinación, + = mira abajo. Estimada el 29/11 con un cubo sobre su plataforma a
        ~0.9 m: solo con ~0 rad su altura da 0.11 m (con 0.35 daba -0.2 m y la percepción
        descartaba todos los cubos). Medir: cubo a distancia conocida, /perception/cube -->

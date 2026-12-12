@@ -47,8 +47,8 @@ CAM_HOST = '192.168.1.60'                   # IP fija en la red LIDIAR (otra red
 # pinza 0..180 (85 cerrada / 150 abierta con el horn actual).
 ARM_JOINTS = [
     ('BASE', 0, 170, 90),
-    ('HOMBRO', 70, 160, 70),
-    ('CODO', 30, 70, 70),
+    ('HOMBRO', 0, 180, 90),
+    ('CODO', 0, 180, 180),    # en el recorrido 180
     ('PINZA', 0, 180, 150),
 ]
 GRIPPER_OPEN, GRIPPER_CLOSED = 150, 85

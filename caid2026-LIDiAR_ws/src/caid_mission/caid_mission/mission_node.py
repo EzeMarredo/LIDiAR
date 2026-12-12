@@ -84,9 +84,9 @@ class MissionNode(Node):
 
         self.arm_hold = bool(self.declare_parameter('arm_hold.enabled', True).value)
         self.hold_home = [float(v) for v in self.declare_parameter(
-            'arm_hold.home', [90.0, 70.0, 70.0, 150.0], dyn).value]
+            'arm_hold.home', [90.0, 90.0, 180.0, 150.0], dyn).value]
         self.hold_carry = [float(v) for v in self.declare_parameter(
-            'arm_hold.carry', [90.0, 70.0, 70.0, 85.0], dyn).value]
+            'arm_hold.carry', [90.0, 90.0, 180.0, 85.0], dyn).value]
         self._arm_state = None
         self._hold_sent = (None, 0.0)       # (comando, t)
 
